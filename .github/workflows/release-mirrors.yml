@@ -148,7 +148,7 @@ jobs:
 
       - name: Mirror 1 - Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
       - name: Mirror 2 - Sync to Cloudflare Pages (optional when secrets configured)
         env:
