@@ -42,9 +42,9 @@ body:
     id: environment
     attributes:
       label: 环境信息
-      description: Windows 版本、CPU 架构、Go 版本、提交哈希、使用的构建包等。
+      description: 操作系统及版本、CPU 架构、Go 版本、提交哈希、使用的构建包等。
       placeholder: |
-        - Windows:
+        - 操作系统及版本:
         - 架构: amd64 / arm64
         - Go:
         - 提交/版本:
