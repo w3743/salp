@@ -1,0 +1,173 @@
+name: Publish Free Public Fallback Mirrors
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build from (e.g. v2.0.1; defaults to current ref)"
+        required: false
+        type: string
+      version:
+        description: "Release semantic version override (e.g. 2.0.1; auto-derived from tag if empty)"
+        required: false
+        type: string
+      sequence:
+        description: "Monotonic release sequence (defaults to github.run_number)"
+        required: false
+        type: string
+      signed_fallback_json_b64:
+        description: "Optional air-gapped 2/3 root-signed official-fallback.json (base64)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-sync-mirrors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_SEQUENCE: ${{ inputs.sequence }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          VER="${INPUT_VERSION:-${TAG#v}}"
+          SEQ="${INPUT_SEQUENCE:-$RUN_NUMBER}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "sequence=${SEQ}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release metadata: tag=${TAG}, version=${VER}, sequence=${SEQ}"
+
+      - name: Build static CAS mirror tree and fallback manifest
+        env:
+          REL_TAG: ${{ steps.meta.outputs.tag }}
+          REL_VER: ${{ steps.meta.outputs.version }}
+          REL_SEQ: ${{ steps.meta.outputs.sequence }}
+          SIGNED_JSON_B64: ${{ inputs.signed_fallback_json_b64 }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          mkdir -p dist mirror-site
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpd-linux-amd64 ./cmd/salpd
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpd-linux-arm64 ./cmd/salpd
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpd-windows-amd64.exe ./cmd/salpd
+          GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpd-windows-arm64.exe ./cmd/salpd
+          go build -o ./salpctl-host ./cmd/salpctl
+
+          REPO_NAME="${REPO#*/}"
+          GH_PAGES_BASE="https://${OWNER}.github.io/${REPO_NAME}"
+          GH_RELEASE_BIN="https://github.com/${REPO}/releases/download/${REL_TAG}/salpd-linux-amd64"
+
+          ./salpctl-host fallback pack-mirror \
+            --artifact=dist/salpd-linux-amd64 \
+            --version="$REL_VER" \
+            --seq="$REL_SEQ" \
+            --platform=linux \
+            --arch=amd64 \
+            --webseed="${GH_PAGES_BASE}/cas" \
+            --webseed="https://salp-fallback.pages.dev/cas" \
+            --webseed="https://${OWNER}.gitlab.io/${REPO_NAME}/cas" \
+            --artifact-url="${GH_RELEASE_BIN}" \
+            --out-dir=mirror-site
+
+          if [ -n "$SIGNED_JSON_B64" ]; then
+            echo "$SIGNED_JSON_B64" | base64 -d > mirror-site/official-fallback.json
+          fi
+
+          touch mirror-site/.nojekyll
+          cat > mirror-site/index.html <<EOF
+          <!doctype html>
+          <html lang="zh-CN">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Salp 应急更新镜像 (${REL_TAG})</title>
+            <style>
+              body { font-family: system-ui, -apple-system, sans-serif; max-width: 720px; margin: 48px auto; padding: 0 20px; line-height: 1.6; color: #1f2328; }
+              code { background: #f6f8fa; padding: 2px 6px; border-radius: 4px; }
+              a { color: #0969da; }
+            </style>
+          </head>
+          <body>
+            <h1>樽海鞘（Salp）带外应急更新镜像</h1>
+            <p>当前镜像版本：<code>${REL_VER}</code>（Tag: <code>${REL_TAG}</code>，Sequence: <code>${REL_SEQ}</code>）</p>
+            <ul>
+              <li><a href="./official-fallback.json">official-fallback.json</a>（应急更新索引清单）</li>
+              <li><a href="https://github.com/${REPO}/releases/tag/${REL_TAG}">GitHub Releases 制品与 SHA256SUMS</a></li>
+              <li>CAS WebSeed 根目录：<code>./cas/&lt;sha256&gt;</code></li>
+            </ul>
+          </body>
+          </html>
+          EOF
+
+      - name: Attach official-fallback.json to existing GitHub Release (if present)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$REL_TAG" >/dev/null 2>&1; then
+            gh release upload "$REL_TAG" mirror-site/official-fallback.json --clobber
+          else
+            echo "Release ${REL_TAG} does not exist yet (created by release.yml on v* tags); skipping release attachment."
+          fi
+
+      - name: Mirror 1 - Package static mirror tree for GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: mirror-site
+
+      - name: Mirror 1 - Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Mirror 2 - Sync to Cloudflare Pages (optional when secrets configured)
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_PAGES_PROJECT: ${{ secrets.CLOUDFLARE_PAGES_PROJECT }}
+        run: |
+          if [ -n "$CF_API_TOKEN" ] && [ -n "$CF_ACCOUNT_ID" ]; then
+            npx --yes wrangler@3 pages deploy mirror-site --project-name="${CF_PAGES_PROJECT:-salp-fallback}"
+          else
+            echo "Cloudflare Pages secrets not configured; skipping."
+          fi
+
+      - name: Mirror 3 - Sync to GitLab mirror repository (optional when GITLAB_MIRROR_URL configured)
+        env:
+          GITLAB_MIRROR_URL: ${{ secrets.GITLAB_MIRROR_URL }}
+        run: |
+          if [ -n "$GITLAB_MIRROR_URL" ]; then
+            git push --force "$GITLAB_MIRROR_URL" HEAD:refs/heads/main
+          else
+            echo "GITLAB_MIRROR_URL secret not configured; skipping."
+          fi

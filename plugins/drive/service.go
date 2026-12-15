@@ -1,0 +1,297 @@
+package drive
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"net"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/w3743/salp/pkg/pluginhost/pb"
+)
+
+// FileRecord describes a stored content-addressed file and its multi-relay
+// replica placement plan.
+type FileRecord struct {
+	FileID      string              `json:"file_id"`
+	Name        string              `json:"name"`
+	Size        int64               `json:"size"`
+	SHA256      string              `json:"sha256"`
+	ChunkHashes []string            `json:"chunk_hashes"`
+	Replicas    map[string][]string `json:"replicas,omitempty"`
+	CreatedAt   int64               `json:"created_at"`
+}
+
+type driveWireRequest struct {
+	Op     string `json:"op"` // "put_chunk" | "get_chunk" | "list"
+	Hash   string `json:"hash,omitempty"`
+	Data64 string `json:"data_b64,omitempty"`
+}
+
+// Service implements the official Salp encrypted drive and multi-relay chunk
+// distribution plugin (BuiltinPlugin + HTTP UI/API).
+type Service struct {
+	mu     sync.RWMutex
+	chunks map[string][]byte
+	files  map[string]FileRecord
+	relays []string
+}
+
+// NewService creates a drive plugin service.
+func NewService(relays []string) *Service {
+	return &Service{
+		chunks: make(map[string][]byte),
+		files:  make(map[string]FileRecord),
+		relays: append([]string(nil), relays...),
+	}
+}
+
+func (s *Service) Manifest() *pb.PluginManifest { return Manifest() }
+
+// SetRelays updates the candidate relay peer list used for ReplicaPlan.
+func (s *Service) SetRelays(relays []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.relays = append([]string(nil), relays...)
+}
+
+// StoreFile splits data into content-addressed chunks, verifies hashes, builds
+// a deterministic multi-relay replica plan, and stores the file record.
+func (s *Service) StoreFile(rawName string, data []byte, replicasPerChunk int) (FileRecord, error) {
+	if len(data) == 0 {
+		return FileRecord{}, errors.New("drive: empty file")
+	}
+	name := SanitizeFilename(rawName)
+	chunks := Split(data, DefaultChunkSize)
+	totalSum := sha256.Sum256(data)
+	fileID := hex.EncodeToString(totalSum[:])
+	hashes := make([]string, 0, len(chunks))
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range chunks {
+		cp := make([]byte, len(c.Data))
+		copy(cp, c.Data)
+		s.chunks[c.SHA256] = cp
+		hashes = append(hashes, c.SHA256)
+	}
+	var plan map[string][]string
+	if len(s.relays) > 0 && replicasPerChunk > 0 {
+		plan = ReplicaPlan(chunks, s.relays, replicasPerChunk)
+	}
+	rec := FileRecord{
+		FileID:      fileID,
+		Name:        name,
+		Size:        int64(len(data)),
+		SHA256:      fileID,
+		ChunkHashes: hashes,
+		Replicas:    plan,
+		CreatedAt:   time.Now().Unix(),
+	}
+	s.files[fileID] = rec
+	return rec, nil
+}
+
+// ReadFile reassembles and hash-verifies a stored file.
+func (s *Service) ReadFile(fileID string) (FileRecord, []byte, error) {
+	s.mu.RLock()
+	rec, ok := s.files[fileID]
+	if !ok {
+		s.mu.RUnlock()
+		return FileRecord{}, nil, fmt.Errorf("drive: unknown file %q", fileID)
+	}
+	chunks := make([]Chunk, 0, len(rec.ChunkHashes))
+	var off int64
+	for i, h := range rec.ChunkHashes {
+		data, exists := s.chunks[h]
+		if !exists {
+			s.mu.RUnlock()
+			return FileRecord{}, nil, fmt.Errorf("drive: missing chunk %s", h)
+		}
+		chunks = append(chunks, Chunk{
+			Index: i, Offset: off, Size: len(data), SHA256: h, Data: data,
+		})
+		off += int64(len(data))
+	}
+	s.mu.RUnlock()
+	out, err := Reassemble(chunks)
+	return rec, out, err
+}
+
+// ListFiles returns stored file records sorted by creation time.
+func (s *Service) ListFiles() []FileRecord {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]FileRecord, 0, len(s.files))
+	for _, f := range s.files {
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].FileID < out[j].FileID })
+	return out
+}
+
+// Serve handles /salp/official/drive/1.0 chunk/list requests over net.Conn.
+func (s *Service) Serve(ctx context.Context, conn net.Conn) error {
+	defer conn.Close()
+	r := bufio.NewReader(io.LimitReader(conn, 4<<20))
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var lenBuf [4]byte
+		if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		n := binary.BigEndian.Uint32(lenBuf[:])
+		if n == 0 || n > 4<<20 {
+			return errors.New("drive: invalid frame size")
+		}
+		raw := make([]byte, n)
+		if _, err := io.ReadFull(r, raw); err != nil {
+			return err
+		}
+		var req driveWireRequest
+		var resp map[string]any
+		if err := json.Unmarshal(raw, &req); err != nil {
+			resp = map[string]any{"ok": false, "error": err.Error()}
+		} else {
+			resp = s.handleWire(req)
+		}
+		out, _ := json.Marshal(resp)
+		var outLen [4]byte
+		binary.BigEndian.PutUint32(outLen[:], uint32(len(out)))
+		if _, err := conn.Write(outLen[:]); err != nil {
+			return err
+		}
+		if _, err := conn.Write(out); err != nil {
+			return err
+		}
+	}
+}
+
+func (s *Service) handleWire(req driveWireRequest) map[string]any {
+	switch req.Op {
+	case "put_chunk":
+		data, err := base64.StdEncoding.DecodeString(req.Data64)
+		if err != nil {
+			return map[string]any{"ok": false, "error": "invalid base64"}
+		}
+		sum := sha256.Sum256(data)
+		got := hex.EncodeToString(sum[:])
+		if req.Hash != "" && !strings.EqualFold(req.Hash, got) {
+			return map[string]any{"ok": false, "error": "chunk hash mismatch"}
+		}
+		s.mu.Lock()
+		s.chunks[got] = data
+		s.mu.Unlock()
+		return map[string]any{"ok": true, "hash": got}
+	case "get_chunk":
+		s.mu.RLock()
+		data, ok := s.chunks[strings.ToLower(req.Hash)]
+		s.mu.RUnlock()
+		if !ok {
+			return map[string]any{"ok": false, "error": "chunk not found"}
+		}
+		return map[string]any{"ok": true, "hash": strings.ToLower(req.Hash), "data_b64": base64.StdEncoding.EncodeToString(data)}
+	case "list":
+		return map[string]any{"ok": true, "files": s.ListFiles()}
+	default:
+		return map[string]any{"ok": false, "error": "unknown op"}
+	}
+}
+
+// CallStream sends one drive request over conn and decodes the response.
+func CallStream(conn net.Conn, op, hash string, data []byte) (map[string]any, error) {
+	req := driveWireRequest{Op: op, Hash: hash}
+	if len(data) > 0 {
+		req.Data64 = base64.StdEncoding.EncodeToString(data)
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(raw)))
+	if _, err := conn.Write(lenBuf[:]); err != nil {
+		return nil, err
+	}
+	if _, err := conn.Write(raw); err != nil {
+		return nil, err
+	}
+	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+		return nil, err
+	}
+	n := binary.BigEndian.Uint32(lenBuf[:])
+	if n > 4<<20 {
+		return nil, errors.New("drive: oversized response")
+	}
+	respRaw := make([]byte, n)
+	if _, err := io.ReadFull(conn, respRaw); err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	return out, json.Unmarshal(respRaw, &out)
+}
+
+// ServeHTTP serves the official Drive plugin workspace mounted at /p/drive/.
+func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/p/drive")
+	if path == "" {
+		path = "/"
+	}
+	switch {
+	case path == "/" && r.Method == http.MethodGet:
+		files := s.ListFiles()
+		var items strings.Builder
+		for _, f := range files {
+			items.WriteString(fmt.Sprintf("<li>%s (%d B, %d 分块)</li>", html.EscapeString(f.Name), f.Size, len(f.ChunkHashes)))
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Salp Drive</title></head><body><h1>Salp 官方加密云盘与多中继分片传输</h1><p>协议: %s · 已托管文件: %d</p><ul>%s</ul></body></html>", ProtocolDrive, len(files), items.String())
+	case path == "/api/files" && r.Method == http.MethodGet:
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"files": s.ListFiles()})
+	case path == "/api/upload" && r.Method == http.MethodPost:
+		var req struct {
+			Name       string `json:"name"`
+			DataBase64 string `json:"data_base64"`
+			Replicas   int    `json:"replicas"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&req); err != nil {
+			http.Error(w, "invalid upload json", http.StatusBadRequest)
+			return
+		}
+		data, err := base64.StdEncoding.DecodeString(req.DataBase64)
+		if err != nil {
+			http.Error(w, "invalid base64", http.StatusBadRequest)
+			return
+		}
+		if req.Replicas <= 0 {
+			req.Replicas = 2
+		}
+		rec, err := s.StoreFile(req.Name, data, req.Replicas)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "file": rec})
+	default:
+		http.NotFound(w, r)
+	}
+}

@@ -1,0 +1,316 @@
+package voice
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"net"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/w3743/salp/pkg/pluginhost/pb"
+	"github.com/w3743/salp/pkg/routing"
+)
+
+// RoomKeyResolver supplies the symmetric AES-256 key for a group voice room.
+type RoomKeyResolver func(groupID string, epoch uint64) ([]byte, bool)
+
+// LowLatencyRoutePolicy returns the routing policy requested for voice streams.
+func LowLatencyRoutePolicy() routing.RoutePolicy {
+	return routing.RoutePolicy{
+		MaxLatencyMs:     120,
+		MinBandwidthKbps: 64,
+	}
+}
+
+type voiceRoom struct {
+	groupID      string
+	participants map[string]VoiceParticipant
+	frames       []VoiceDecodedFrame
+	latestSeq    uint64
+}
+
+// Service implements the official Salp Voice plugin runtime (BuiltinPlugin +
+// HTTP UI/API + CBR/AES-GCM voice room frame handling).
+type Service struct {
+	mu          sync.RWMutex
+	rooms       map[string]*voiceRoom
+	keyResolver RoomKeyResolver
+	selfPub     string
+	selfAlias   string
+}
+
+// NewService creates a voice plugin service.
+func NewService(selfPub, selfAlias string, resolver RoomKeyResolver) *Service {
+	return &Service{
+		rooms:       make(map[string]*voiceRoom),
+		keyResolver: resolver,
+		selfPub:     selfPub,
+		selfAlias:   selfAlias,
+	}
+}
+
+func (s *Service) Manifest() *pb.PluginManifest { return Manifest() }
+
+// Join adds or updates a participant in a group voice room.
+func (s *Service) Join(groupID, signPub, alias, role string) VoiceRoomView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rm := s.getOrCreateRoomLocked(groupID)
+	now := time.Now().Unix()
+	p := rm.participants[signPub]
+	p.SignPub = signPub
+	if alias != "" {
+		p.Alias = alias
+	}
+	if role != "" {
+		p.Role = role
+	} else if p.Role == "" {
+		p.Role = "member"
+	}
+	if p.JoinedAt == 0 {
+		p.JoinedAt = now
+	}
+	p.LastActive = now
+	rm.participants[signPub] = p
+	return s.roomViewLocked(rm)
+}
+
+// SetMute updates mute state; moderatorRank must outrank target if server-muting.
+func (s *Service) SetMute(groupID, actorRole, targetPub string, muted, serverMute bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rm, ok := s.rooms[groupID]
+	if !ok {
+		return errors.New("voice: unknown room")
+	}
+	p, ok := rm.participants[targetPub]
+	if !ok {
+		return errors.New("voice: participant not in room")
+	}
+	if serverMute && RoleRank(actorRole) <= RoleRank(p.Role) && actorRole != "root" {
+		return errors.New("voice: insufficient role rank to server-mute")
+	}
+	if serverMute {
+		p.ServerMuted = muted
+	} else {
+		p.Muted = muted
+	}
+	rm.participants[targetPub] = p
+	return nil
+}
+
+// IngestFrame decrypts and stores an encrypted VoiceFrame into the ring buffer.
+func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
+	if frame.GroupID == "" || frame.SenderPub == "" || frame.CipherB64 == "" {
+		return nil, errors.New("voice: incomplete frame")
+	}
+	if s.keyResolver == nil {
+		return nil, errors.New("voice: no key resolver configured")
+	}
+	key, ok := s.keyResolver(frame.GroupID, frame.KeyEpoch)
+	if !ok || len(key) == 0 {
+		return nil, errors.New("voice: room key unavailable")
+	}
+	padded, err := OpenPayload(key, frame.GroupID, frame.KeyEpoch, frame.Seq, frame.SenderPub, frame.Timestamp, frame.CipherB64)
+	if err != nil {
+		return nil, err
+	}
+	mimeType, audio, err := UnpadCBR(padded)
+	if err != nil {
+		return nil, err
+	}
+	dec := VoiceDecodedFrame{
+		Seq:        frame.Seq,
+		GroupID:    frame.GroupID,
+		SenderPub:  frame.SenderPub,
+		SenderName: frame.SenderName,
+		AudioB64:   base64.RawURLEncoding.EncodeToString(audio),
+		MimeType:   mimeType,
+		BucketSize: frame.BucketSize,
+		Timestamp:  frame.Timestamp,
+	}
+	s.mu.Lock()
+	rm := s.getOrCreateRoomLocked(frame.GroupID)
+	if frame.Seq > rm.latestSeq {
+		rm.latestSeq = frame.Seq
+	}
+	rm.frames = append(rm.frames, dec)
+	if len(rm.frames) > MaxVoiceRingFrames {
+		rm.frames = rm.frames[len(rm.frames)-MaxVoiceRingFrames:]
+	}
+	s.mu.Unlock()
+	return &dec, nil
+}
+
+// RoomView returns a snapshot of a voice room.
+func (s *Service) RoomView(groupID string) VoiceRoomView {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rm, ok := s.rooms[groupID]
+	if !ok {
+		return VoiceRoomView{GroupID: groupID}
+	}
+	return s.roomViewLocked(rm)
+}
+
+func (s *Service) getOrCreateRoomLocked(groupID string) *voiceRoom {
+	rm, ok := s.rooms[groupID]
+	if !ok {
+		rm = &voiceRoom{
+			groupID:      groupID,
+			participants: make(map[string]VoiceParticipant),
+		}
+		s.rooms[groupID] = rm
+	}
+	return rm
+}
+
+func (s *Service) roomViewLocked(rm *voiceRoom) VoiceRoomView {
+	parts := make([]VoiceParticipant, 0, len(rm.participants))
+	var joined, myMuted, srvMuted bool
+	for _, p := range rm.participants {
+		parts = append(parts, p)
+		if p.SignPub == s.selfPub && s.selfPub != "" {
+			joined = true
+			myMuted = p.Muted
+			srvMuted = p.ServerMuted
+		}
+	}
+	sort.Slice(parts, func(i, j int) bool { return parts[i].SignPub < parts[j].SignPub })
+	return VoiceRoomView{
+		GroupID:      rm.groupID,
+		Joined:       joined,
+		MyMuted:      myMuted,
+		ServerMuted:  srvMuted,
+		Participants: parts,
+		LatestSeq:    rm.latestSeq,
+	}
+}
+
+// Serve handles framed VoiceFrame messages on /salp/official/voice/1.0 streams.
+func (s *Service) Serve(ctx context.Context, conn net.Conn) error {
+	defer conn.Close()
+	r := bufio.NewReader(io.LimitReader(conn, 2<<20))
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var lenBuf [4]byte
+		if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+		n := binary.BigEndian.Uint32(lenBuf[:])
+		if n == 0 || n > MaxVoiceFrameBytes+4096 {
+			return errors.New("voice: invalid stream frame size")
+		}
+		raw := make([]byte, n)
+		if _, err := io.ReadFull(r, raw); err != nil {
+			return err
+		}
+		var frame VoiceFrame
+		var resp map[string]any
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			resp = map[string]any{"ok": false, "error": err.Error()}
+		} else if dec, err := s.IngestFrame(frame); err != nil {
+			resp = map[string]any{"ok": false, "error": err.Error()}
+		} else {
+			resp = map[string]any{"ok": true, "seq": dec.Seq, "bucket_size": dec.BucketSize}
+		}
+		out, _ := json.Marshal(resp)
+		var outLen [4]byte
+		binary.BigEndian.PutUint32(outLen[:], uint32(len(out)))
+		if _, err := conn.Write(outLen[:]); err != nil {
+			return err
+		}
+		if _, err := conn.Write(out); err != nil {
+			return err
+		}
+	}
+}
+
+// SendStreamFrame sends a VoiceFrame over conn and reads the JSON ack.
+func SendStreamFrame(conn net.Conn, frame VoiceFrame) (map[string]any, error) {
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		return nil, err
+	}
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(raw)))
+	if _, err := conn.Write(lenBuf[:]); err != nil {
+		return nil, err
+	}
+	if _, err := conn.Write(raw); err != nil {
+		return nil, err
+	}
+	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+		return nil, err
+	}
+	n := binary.BigEndian.Uint32(lenBuf[:])
+	if n > 1<<20 {
+		return nil, errors.New("voice: oversized ack")
+	}
+	ackRaw := make([]byte, n)
+	if _, err := io.ReadFull(conn, ackRaw); err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	return out, json.Unmarshal(ackRaw, &out)
+}
+
+// ServeHTTP serves the official Voice plugin workspace mounted at /p/voice/.
+func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/p/voice")
+	if path == "" {
+		path = "/"
+	}
+	switch {
+	case path == "/" && r.Method == http.MethodGet:
+		s.mu.RLock()
+		roomCount := len(s.rooms)
+		var items strings.Builder
+		for id, rm := range s.rooms {
+			items.WriteString(fmt.Sprintf("<li>%s (%d 人, seq=%d)</li>", html.EscapeString(id), len(rm.participants), rm.latestSeq))
+		}
+		s.mu.RUnlock()
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Salp Voice</title></head><body><h1>Salp 官方低延迟群语音</h1><p>房间数: %d · 协议: %s · 低延迟路由上限: %dms</p><ul>%s</ul></body></html>", roomCount, ProtocolVoice, LowLatencyRoutePolicy().MaxLatencyMs, items.String())
+	case path == "/api/rooms" && r.Method == http.MethodGet:
+		s.mu.RLock()
+		views := make([]VoiceRoomView, 0, len(s.rooms))
+		for _, rm := range s.rooms {
+			views = append(views, s.roomViewLocked(rm))
+		}
+		s.mu.RUnlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"rooms": views, "route_policy": LowLatencyRoutePolicy()})
+	case path == "/api/join" && r.Method == http.MethodPost:
+		var req struct {
+			GroupID string `json:"group_id"`
+			SignPub string `json:"sign_pub"`
+			Alias   string `json:"alias"`
+			Role    string `json:"role"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil || req.GroupID == "" || req.SignPub == "" {
+			http.Error(w, "invalid join request", http.StatusBadRequest)
+			return
+		}
+		view := s.Join(req.GroupID, req.SignPub, req.Alias, req.Role)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(view)
+	default:
+		http.NotFound(w, r)
+	}
+}

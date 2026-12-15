@@ -1,0 +1,15 @@
+{
+  "inv3": "INV3:eyJuZXR3b3JrX2lkIjoic2FscC1nbG9iYWwiLCJpbnZpdGVfaWQiOiJpbnYtdmVjdG9yLTAwMSIsInRva2VuIjoidG9rZW4tdmVjdG9yLTAwMSIsInNlcnZpY2VfdXJsIjoiaHR0cHM6Ly9qb2luLnNhbHAuZXhhbXBsZS5pbnZhbGlkIiwiYm9vdHN0cmFwX3BlZXJzIjpbIjEwLjIyMy4wLjE6MTEwMTAiXSwiZXhwaXJlc19hdCI6NDEwMjQ0NDgwMCwibm9uY2UiOiJub25jZS12ZWN0b3ItMDAxIn0",
+  "inv4": "INV4:eyJuZXR3b3JrX2lkIjoic2FscC1nbG9iYWwiLCJpbnZpdGVfaWQiOiJpbnYtdmVjdG9yLTAwMSIsInRva2VuIjoidG9rZW4tdmVjdG9yLTAwMSIsInNlcnZpY2VfdXJsIjoiaHR0cHM6Ly9qb2luLnNhbHAuZXhhbXBsZS5pbnZhbGlkIiwiYm9vdHN0cmFwX3BlZXJzIjpbIjEwLjIyMy4wLjE6MTEwMTAiXSwiZXhwaXJlc19hdCI6NDEwMjQ0NDgwMCwibm9uY2UiOiJub25jZS12ZWN0b3ItMDAxIn0",
+  "invite_token": {
+    "network_id": "salp-global",
+    "invite_id": "inv-vector-001",
+    "token": "token-vector-001",
+    "service_url": "https://join.salp.example.invalid",
+    "bootstrap_peers": [
+      "10.223.0.1:11010"
+    ],
+    "expires_at": 4102444800,
+    "nonce": "nonce-vector-001"
+  }
+}

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞（私密报告）
+    url: https://github.com/w3743/salp/security/advisories/new
+    about: 请不要在公开 Issue 中披露未修复的安全漏洞。
+  - name: 当前状态与已知边界
+    url: https://github.com/w3743/salp/blob/main/docs/STATUS.md
+    about: 提交前请先了解尚未完成的验证和已知限制。

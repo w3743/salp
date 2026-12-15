@@ -1,0 +1,7 @@
+{
+  "algorithm": "Ed25519",
+  "message": "",
+  "public_hex": "e7f162a10bec559afea195e4dce84b69568d5d2cb0963eb446c0685e2b17f2f0",
+  "seed_hex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+  "signature_hex": "ea5b39f6894f7876e5a386176a5ef47b026c658f1dd2ddadfd7c91c3f36bf59faac2e0b87f5820e54c5cd49f60f9f6c9a78ecc2823ed8277e2d903240ebef402"
+}

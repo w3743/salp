@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package salp.v1;
+
+option go_package = "github.com/w3743/salp/pkg/pluginhost/pb;pb";
+
+// BlindEnvelope is an opaque ciphertext stored by relays. The host never
+// interprets Ciphertext bytes.
+message BlindEnvelope {
+  string envelope_id = 1;
+  string protocol_id = 2;
+  bytes recipient_pubkey = 3;
+  bytes sender_pubkey = 4;
+  bytes ciphertext = 5;
+  int64 expire_at = 6;
+  repeated string replica_peers = 7;
+}

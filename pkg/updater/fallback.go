@@ -1,0 +1,479 @@
+package updater
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/w3743/salp/pkg/identity"
+)
+
+const (
+	fallbackSignDomain    = "SALP-FALLBACK-V1:"
+	dohHintSignDomain     = "SALP-DOH-HINT-V1:"
+	maxFallbackBundleSize = 512 * 1024        // 512 KiB max signed fallback JSON
+	maxFallbackBinarySize = 256 * 1024 * 1024 // 256 MiB max core binary size
+)
+
+// ErrFallbackDowngrade indicates a mirror served an older or equal sequence than required.
+var ErrFallbackDowngrade = errors.New("updater: fallback bundle sequence is not newer than local floor")
+
+// ErrFallbackUntrusted indicates threshold root signature verification failed.
+var ErrFallbackUntrusted = errors.New("updater: fallback bundle failed root threshold verification")
+
+// FallbackAction describes what out-of-band recovery step was taken.
+type FallbackAction string
+
+const (
+	FallbackActionNone               FallbackAction = "none_p2p_healthy"
+	FallbackActionBootstrapRecovered FallbackAction = "bootstrap_peers_recovered"
+	FallbackActionArtifactStaged     FallbackAction = "artifact_staged"
+)
+
+// FallbackBundle is hosted on untrusted free public static mirrors (Cloudflare Pages,
+// GitHub Pages, GitLab Pages, Cloudflare R2). Authenticity and anti-downgrade are
+// enforced strictly via 2/3 offline root threshold signatures and monotonic Sequence.
+type FallbackBundle struct {
+	Schema           string   `json:"schema"`
+	CoreVersion      string   `json:"core_version"`
+	Sequence         uint64   `json:"sequence"`
+	MinCompatibleSeq uint64   `json:"min_compatible_seq"`
+	Platform         string   `json:"platform"`
+	Arch             string   `json:"arch"`
+	BootstrapPeers   []string `json:"bootstrap_peers,omitempty"`
+	ArtifactSHA256   string   `json:"artifact_sha256,omitempty"`
+	ArtifactSize     uint64   `json:"artifact_size,omitempty"`
+	ChunkHashes      []string `json:"chunk_hashes,omitempty"`
+	ArtifactURLs     []string `json:"artifact_urls,omitempty"`
+	WebSeedBaseURLs  []string `json:"web_seed_base_urls,omitempty"`
+	IssuedAtUnix     int64    `json:"issued_at_unix"`
+	ExpiresAtUnix    int64    `json:"expires_at_unix"`
+	RootSignatures   []string `json:"root_signatures"` // base64url Ed25519 signatures
+}
+
+type canonicalFallbackPayload struct {
+	Schema           string   `json:"schema"`
+	CoreVersion      string   `json:"core_version"`
+	Sequence         uint64   `json:"sequence"`
+	MinCompatibleSeq uint64   `json:"min_compatible_seq"`
+	Platform         string   `json:"platform"`
+	Arch             string   `json:"arch"`
+	BootstrapPeers   []string `json:"bootstrap_peers"`
+	ArtifactSHA256   string   `json:"artifact_sha256"`
+	ArtifactSize     uint64   `json:"artifact_size"`
+	ChunkHashes      []string `json:"chunk_hashes"`
+	ArtifactURLs     []string `json:"artifact_urls"`
+	WebSeedBaseURLs  []string `json:"web_seed_base_urls"`
+	IssuedAtUnix     int64    `json:"issued_at_unix"`
+	ExpiresAtUnix    int64    `json:"expires_at_unix"`
+}
+
+// CanonicalFallbackBytes returns the domain-separated canonical bytes signed by offline roots.
+func CanonicalFallbackBytes(b *FallbackBundle) ([]byte, error) {
+	if b == nil {
+		return nil, errors.New("updater: nil fallback bundle")
+	}
+	raw, err := json.Marshal(canonicalFallbackPayload{
+		Schema:           "salp-fallback-v1",
+		CoreVersion:      b.CoreVersion,
+		Sequence:         b.Sequence,
+		MinCompatibleSeq: b.MinCompatibleSeq,
+		Platform:         b.Platform,
+		Arch:             b.Arch,
+		BootstrapPeers:   append([]string(nil), b.BootstrapPeers...),
+		ArtifactSHA256:   strings.ToLower(strings.TrimSpace(b.ArtifactSHA256)),
+		ArtifactSize:     b.ArtifactSize,
+		ChunkHashes:      append([]string(nil), b.ChunkHashes...),
+		ArtifactURLs:     append([]string(nil), b.ArtifactURLs...),
+		WebSeedBaseURLs:  append([]string(nil), b.WebSeedBaseURLs...),
+		IssuedAtUnix:     b.IssuedAtUnix,
+		ExpiresAtUnix:    b.ExpiresAtUnix,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(fallbackSignDomain), raw...), nil
+}
+
+// SignFallbackBundle signs b with one or more offline root Ed25519 private keys.
+func SignFallbackBundle(b *FallbackBundle, rootPrivs ...ed25519.PrivateKey) error {
+	if b == nil || len(rootPrivs) == 0 {
+		return errors.New("updater: bundle and at least one root key required")
+	}
+	b.Schema = "salp-fallback-v1"
+	payload, err := CanonicalFallbackBytes(b)
+	if err != nil {
+		return err
+	}
+	b.RootSignatures = make([]string, 0, len(rootPrivs))
+	for _, priv := range rootPrivs {
+		sig := ed25519.Sign(priv, payload)
+		b.RootSignatures = append(b.RootSignatures, base64.RawURLEncoding.EncodeToString(sig))
+	}
+	return nil
+}
+
+// VerifyFallbackBundle verifies >= 2/3 threshold offline root signatures, expiry window,
+// and anti-downgrade floor (b.Sequence >= minAllowedSeq).
+func VerifyFallbackBundle(b *FallbackBundle, trust *identity.TrustStore, minAllowedSeq uint64, now time.Time) error {
+	if b == nil || trust == nil {
+		return ErrFallbackUntrusted
+	}
+	if b.Schema != "salp-fallback-v1" {
+		return fmt.Errorf("%w: unsupported schema %q", ErrFallbackUntrusted, b.Schema)
+	}
+	roots := trust.Roots()
+	if len(roots) == 0 {
+		return fmt.Errorf("%w: empty trust store", ErrFallbackUntrusted)
+	}
+	payload, err := CanonicalFallbackBytes(b)
+	if err != nil {
+		return err
+	}
+	decodedSigs := make([][]byte, 0, len(b.RootSignatures))
+	for _, s := range b.RootSignatures {
+		raw, dErr := base64.RawURLEncoding.DecodeString(strings.TrimSpace(s))
+		if dErr == nil && len(raw) == ed25519.SignatureSize {
+			decodedSigs = append(decodedSigs, raw)
+		}
+	}
+	valid := 0
+	for _, root := range roots {
+		for _, sig := range decodedSigs {
+			if ed25519.Verify(root, payload, sig) {
+				valid++
+				break
+			}
+		}
+	}
+	threshold := (2*len(roots) + 2) / 3
+	if threshold < 1 {
+		threshold = 1
+	}
+	if valid < threshold {
+		return fmt.Errorf("%w: valid=%d/%d need=%d", ErrFallbackUntrusted, valid, len(roots), threshold)
+	}
+
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowU := now.Unix()
+	if b.IssuedAtUnix <= 0 || b.ExpiresAtUnix <= b.IssuedAtUnix {
+		return fmt.Errorf("%w: invalid validity window", ErrFallbackUntrusted)
+	}
+	if nowU < b.IssuedAtUnix-300 || nowU > b.ExpiresAtUnix+300 {
+		return fmt.Errorf("%w: fallback bundle expired or not yet valid", ErrFallbackUntrusted)
+	}
+	if b.Sequence < minAllowedSeq {
+		return fmt.Errorf("%w: got seq=%d < min=%d", ErrFallbackDowngrade, b.Sequence, minAllowedSeq)
+	}
+	return nil
+}
+
+// SignDoHTXTHint creates a compact root-signed DNS TXT record value
+// ("v=salpfb1;seq=<N>;url=<HTTPS_MIRROR_URL>;sig=<b64url>") for emergency DoH lookup.
+func SignDoHTXTHint(seq uint64, manifestURL string, rootPriv ed25519.PrivateKey) string {
+	manifestURL = strings.TrimSpace(manifestURL)
+	msg := fmt.Sprintf("%s%d|%s", dohHintSignDomain, seq, manifestURL)
+	sig := ed25519.Sign(rootPriv, []byte(msg))
+	return fmt.Sprintf("v=salpfb1;seq=%d;url=%s;sig=%s", seq, manifestURL, base64.RawURLEncoding.EncodeToString(sig))
+}
+
+// ParseAndVerifyDoHTXTHint verifies a DNS TXT hint against any pinned offline root key.
+func ParseAndVerifyDoHTXTHint(txt string, trust *identity.TrustStore, minSeq uint64) (seq uint64, manifestURL string, err error) {
+	if trust == nil || len(trust.Roots()) == 0 {
+		return 0, "", ErrFallbackUntrusted
+	}
+	fields := map[string]string{}
+	for _, part := range strings.Split(strings.Trim(txt, `"`), ";") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if ok {
+			fields[k] = v
+		}
+	}
+	if fields["v"] != "salpfb1" || fields["url"] == "" || fields["sig"] == "" {
+		return 0, "", errors.New("updater: malformed DoH TXT hint")
+	}
+	if _, err := fmt.Sscanf(fields["seq"], "%d", &seq); err != nil {
+		return 0, "", err
+	}
+	if seq < minSeq {
+		return 0, "", ErrFallbackDowngrade
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(fields["sig"])
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return 0, "", ErrFallbackUntrusted
+	}
+	msg := []byte(fmt.Sprintf("%s%d|%s", dohHintSignDomain, seq, fields["url"]))
+	for _, root := range trust.Roots() {
+		if ed25519.Verify(root, msg, sig) {
+			return seq, fields["url"], nil
+		}
+	}
+	return 0, "", ErrFallbackUntrusted
+}
+
+// FallbackResult summarizes an out-of-band recovery run.
+type FallbackResult struct {
+	Action         FallbackAction `json:"action"`
+	MirrorUsed     string         `json:"mirror_used,omitempty"`
+	Sequence       uint64         `json:"sequence,omitempty"`
+	CoreVersion    string         `json:"core_version,omitempty"`
+	BootstrapPeers []string       `json:"bootstrap_peers,omitempty"`
+	StagedPath     string         `json:"staged_path,omitempty"`
+}
+
+// FallbackClient queries free public mirrors ONLY when P2P is isolated or manually requested.
+type FallbackClient struct {
+	Trust      *identity.TrustStore
+	Mirrors    []string
+	StageDir   string
+	ChunkStore *ChunkStore
+	HTTPClient *http.Client
+	NowFn      func() time.Time
+}
+
+// CheckAndRecover enforces Salp's 3-stage out-of-band update rule:
+//   - If p2pHealthy && !forceManual: returns immediately with zero external HTTP traffic.
+//   - Otherwise polls shuffled free public mirrors, verifies 2/3 root signatures and
+//     anti-downgrade sequence, and either hot-recovers signed bootstrap peers (if protocol
+//     compatible and no newer binary is needed) or downloads & verifies the new binary.
+func (c *FallbackClient) CheckAndRecover(ctx context.Context, p2pHealthy bool, forceManual bool, localSeq uint64) (*FallbackResult, error) {
+	if p2pHealthy && !forceManual {
+		return &FallbackResult{Action: FallbackActionNone, Sequence: localSeq}, nil
+	}
+	if c.Trust == nil {
+		return nil, ErrFallbackUntrusted
+	}
+	if len(c.Mirrors) == 0 {
+		return nil, errors.New("updater: no fallback public mirrors configured")
+	}
+	hc := c.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 12 * time.Second}
+	}
+	now := time.Now()
+	if c.NowFn != nil {
+		now = c.NowFn()
+	}
+
+	// Shuffle public mirrors so no single free provider becomes a hard point of failure.
+	order := append([]string(nil), c.Mirrors...)
+	rand.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
+
+	var lastErr error
+	for _, mirrorURL := range order {
+		mirrorURL = strings.TrimSpace(mirrorURL)
+		if mirrorURL == "" {
+			continue
+		}
+		bundle, err := fetchFallbackManifest(ctx, hc, mirrorURL)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if err := VerifyFallbackBundle(bundle, c.Trust, localSeq, now); err != nil {
+			lastErr = err
+			continue
+		}
+
+		// Case 1: Current binary version is still up-to-date (or compatible when only P2P seeds moved)
+		// and no newer sequence binary is published -> hot-recover bootstrap peers in 2 KB!
+		if bundle.Sequence == localSeq || (bundle.ArtifactSHA256 == "" && localSeq >= bundle.MinCompatibleSeq) {
+			return &FallbackResult{
+				Action:         FallbackActionBootstrapRecovered,
+				MirrorUsed:     mirrorURL,
+				Sequence:       bundle.Sequence,
+				CoreVersion:    bundle.CoreVersion,
+				BootstrapPeers: append([]string(nil), bundle.BootstrapPeers...),
+			}, nil
+		}
+
+		// Case 2: Newer sequence binary exists -> fetch via WebSeed chunks or full mirror URL,
+		// strictly verifying SHA-256 before staging to disk for A/B slot activation.
+		artifact, err := c.downloadVerifiedArtifact(ctx, hc, bundle)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		var stagedPath string
+		if c.StageDir != "" {
+			if err := os.MkdirAll(c.StageDir, 0o700); err != nil {
+				return nil, err
+			}
+			stagedPath = filepath.Join(c.StageDir, fmt.Sprintf("salp-core-seq-%d.bin", bundle.Sequence))
+			if err := atomicWriteFallbackArtifact(stagedPath, artifact); err != nil {
+				return nil, err
+			}
+		}
+		return &FallbackResult{
+			Action:         FallbackActionArtifactStaged,
+			MirrorUsed:     mirrorURL,
+			Sequence:       bundle.Sequence,
+			CoreVersion:    bundle.CoreVersion,
+			BootstrapPeers: append([]string(nil), bundle.BootstrapPeers...),
+			StagedPath:     stagedPath,
+		}, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("updater: all fallback mirrors failed")
+	}
+	return nil, lastErr
+}
+
+func fetchFallbackManifest(ctx context.Context, hc *http.Client, url string) (*FallbackBundle, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mirror %s HTTP %d", url, resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxFallbackBundleSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxFallbackBundleSize {
+		return nil, errors.New("fallback manifest exceeds max size")
+	}
+	var b FallbackBundle
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+func (c *FallbackClient) downloadVerifiedArtifact(ctx context.Context, hc *http.Client, b *FallbackBundle) ([]byte, error) {
+	wantHash := strings.ToLower(strings.TrimSpace(b.ArtifactSHA256))
+	if !ValidChunkHash(wantHash) {
+		return nil, errors.New("updater: invalid artifact_sha256 in fallback bundle")
+	}
+
+	// Prefer chunk-by-chunk WebSeed download (reuses local cached P2P chunks!).
+	if len(b.ChunkHashes) > 0 && len(b.WebSeedBaseURLs) > 0 {
+		var assembled bytes.Buffer
+		allOK := true
+		for _, ch := range b.ChunkHashes {
+			ch = strings.ToLower(strings.TrimSpace(ch))
+			if c.ChunkStore != nil {
+				if cached, err := c.ChunkStore.Get(ch); err == nil {
+					assembled.Write(cached)
+					continue
+				}
+			}
+			var gotChunk []byte
+			for _, ws := range b.WebSeedBaseURLs {
+				ws = strings.TrimRight(strings.TrimSpace(ws), "/")
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, ws+"/"+ch, nil)
+				if err != nil {
+					continue
+				}
+				resp, err := hc.Do(req)
+				if err != nil {
+					continue
+				}
+				raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
+				_ = resp.Body.Close()
+				if rErr != nil || resp.StatusCode != http.StatusOK {
+					continue
+				}
+				sum := sha256.Sum256(raw)
+				if hex.EncodeToString(sum[:]) == ch {
+					gotChunk = raw
+					if c.ChunkStore != nil {
+						_, _ = c.ChunkStore.Put(raw)
+					}
+					break
+				}
+			}
+			if gotChunk == nil {
+				allOK = false
+				break
+			}
+			assembled.Write(gotChunk)
+		}
+		if allOK {
+			data := assembled.Bytes()
+			sum := sha256.Sum256(data)
+			if hex.EncodeToString(sum[:]) == wantHash && (b.ArtifactSize == 0 || uint64(len(data)) == b.ArtifactSize) {
+				return data, nil
+			}
+		}
+	}
+
+	// Fallback to whole-binary mirror URLs (e.g. GitHub Releases / GitLab Releases).
+	for _, u := range b.ArtifactURLs {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSpace(u), nil)
+		if err != nil {
+			continue
+		}
+		resp, err := hc.Do(req)
+		if err != nil {
+			continue
+		}
+		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxFallbackBinarySize+1))
+		_ = resp.Body.Close()
+		if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > maxFallbackBinarySize {
+			continue
+		}
+		if b.ArtifactSize != 0 && uint64(len(raw)) != b.ArtifactSize {
+			continue
+		}
+		sum := sha256.Sum256(raw)
+		if hex.EncodeToString(sum[:]) == wantHash {
+			return raw, nil
+		}
+	}
+	return nil, errors.New("updater: failed downloading verified artifact from fallback mirrors")
+}
+
+func atomicWriteFallbackArtifact(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".fb-stage-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		_ = tmp.Close()
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o700); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}

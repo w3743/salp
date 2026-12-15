@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package salp.v1;
+
+option go_package = "github.com/w3743/salp/pkg/pluginhost/pb;pb";
+
+import "salp/v1/plugin.proto";
+
+// OfficialIndexEntry is anchored by the offline root key chain. It carries
+// core releases, official plugin manifests and the network-wide emergency
+// revocation lists.
+message OfficialIndexEntry {
+  string core_version = 1;
+  uint64 core_sequence = 2;
+  repeated PluginManifest plugins = 3;
+  repeated string revoked_plugin_hashes = 4;
+  repeated bytes revoked_pubkeys = 5;
+  bytes root_signature = 6;
+  repeated bytes cosignatures = 7;
+  int64 timestamp_unix = 8;
+  uint64 sequence = 9;
+}
+
+// CommunityIndexEntry is published by any admitted user and gossiped across
+// backbone and leaf nodes.
+message CommunityIndexEntry {
+  PluginManifest manifest = 1;
+  repeated string chunk_hashes = 2;
+  int64 published_at_unix = 3;
+  bytes admission_cert = 4;
+  bytes nonce = 5;
+  bytes publisher_sig = 6;
+}

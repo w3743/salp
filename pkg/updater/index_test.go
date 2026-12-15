@@ -1,0 +1,297 @@
+package updater
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/w3743/salp/pkg/identity"
+	"github.com/w3743/salp/pkg/pluginhost"
+	"github.com/w3743/salp/pkg/pluginhost/pb"
+)
+
+func TestPublisherRevocationVerifyAndStore(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := identity.NewTrustStore(rootPub)
+	ident, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := ident.PublicKey()
+	priv, _ := ident.PrivateKey()
+	cert, err := identity.IssueAdmissionCert(identity.AdmissionCert{
+		SubjectPubKey: ident.SignPublic,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
+	}, rootPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("artifact"))
+	rec := &PublisherRevocation{
+		PluginID: "echo", Version: "0.1.0", ArtifactSHA256: hex.EncodeToString(sum[:]),
+		PublisherPubkey: pub, AdmissionCert: cert, Nonce: []byte("revoke-nonce"),
+		TimestampUnix: time.Now().Unix(),
+	}
+	if err := SignPublisherRevocation(rec, priv); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPublisherRevocation(rec, trust, time.Now()); err != nil {
+		t.Fatalf("verify valid revocation: %v", err)
+	}
+	tampered := *rec
+	tampered.Version = "0.2.0"
+	if err := VerifyPublisherRevocation(&tampered, trust, time.Now()); err == nil {
+		t.Fatal("tampered revocation accepted")
+	}
+	dir := t.TempDir()
+	store, err := OpenRevocationStore(dir, trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(rec, time.Now()); err != nil {
+		t.Fatalf("add revocation: %v", err)
+	}
+	if !trust.IsRevokedHash(rec.ArtifactSHA256) {
+		t.Fatal("revocation hash not applied to trust store")
+	}
+	if err := store.Add(rec, time.Now()); !errors.Is(err, ErrReplay) {
+		t.Fatalf("expected duplicate rejection, got %v", err)
+	}
+	reloaded, err := OpenRevocationStore(dir, identity.NewTrustStore(rootPub))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.List()) != 1 {
+		t.Fatalf("reloaded revocations = %d", len(reloaded.List()))
+	}
+}
+
+func TestOfficialIndexThreshold(t *testing.T) {
+	var pubs []ed25519.PublicKey
+	var privs []ed25519.PrivateKey
+	for i := 0; i < 3; i++ {
+		p, s, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubs = append(pubs, p)
+		privs = append(privs, s)
+	}
+	trust := identity.NewTrustStore(pubs[0], pubs[1], pubs[2])
+	entry := &pb.OfficialIndexEntry{
+		CoreVersion: "2.0.0", CoreSequence: 1, TimestampUnix: time.Now().Unix(), Sequence: 1,
+		RevokedPluginHashes: []string{"deadbeef"},
+	}
+	if err := SignOfficialIndex(entry, privs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyOfficialIndex(entry, trust, time.Now()); err == nil {
+		t.Fatal("1/3 signatures should not pass")
+	}
+	if err := SignOfficialIndex(entry, privs[0], privs[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyOfficialIndex(entry, trust, time.Now()); err != nil {
+		t.Fatalf("2/3 signatures should pass: %v", err)
+	}
+	ApplyOfficialRevocations(entry, trust)
+	if !trust.IsRevokedHash("deadbeef") {
+		t.Fatal("revocation not applied")
+	}
+}
+
+func TestCommunityGuardValidationAndReplay(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := identity.NewTrustStore(rootPub)
+	ident, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := ident.PublicKey()
+	priv, _ := ident.PrivateKey()
+	cert, err := identity.IssueAdmissionCert(identity.AdmissionCert{
+		SubjectPubKey: ident.SignPublic,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
+	}, rootPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("wasm-bytes")
+	sum := sha256.Sum256(raw)
+	manifest := &pb.PluginManifest{
+		PluginId: "echo", Name: "Echo", Version: "0.1.0",
+		RuntimeType:    pb.RuntimeType_RUNTIME_WASM_SANDBOX,
+		ProtocolIds:    []string{"/pub/" + pluginhost.PublisherKeyPrefix(pub) + "/echo/0.1.0/echo"},
+		ArtifactSha256: hex.EncodeToString(sum[:]), ArtifactSize: uint64(len(raw)),
+		PublisherPubkey: pub, AdmissionCert: cert,
+	}
+	if err := pluginhost.SignPluginManifestCommunity(manifest, priv); err != nil {
+		t.Fatal(err)
+	}
+	entry := &pb.CommunityIndexEntry{
+		Manifest: manifest, ChunkHashes: []string{hex.EncodeToString(sum[:])},
+		PublishedAtUnix: time.Now().Unix(), AdmissionCert: cert, Nonce: []byte("nonce-1"),
+	}
+	if err := SignCommunityEntry(entry, priv, pub); err != nil {
+		t.Fatal(err)
+	}
+	guard := NewCommunityGuard(trust, CommunityLimits{MaxPublishesPerDay: 1})
+	idx := NewCommunityPluginIndex(guard)
+	now := time.Now()
+	if err := idx.Add(entry, now); err != nil {
+		t.Fatalf("valid entry rejected: %v", err)
+	}
+	if err := idx.Add(entry, now); err == nil {
+		t.Fatal("replay should be rejected")
+	}
+	// Tampered chunk list invalidates publisher signature.
+	bad := &pb.CommunityIndexEntry{
+		Manifest: manifest, ChunkHashes: []string{hex.EncodeToString(sum[:])},
+		PublishedAtUnix: entry.PublishedAtUnix, AdmissionCert: cert, Nonce: []byte("nonce-2"),
+	}
+	if err := SignCommunityEntry(bad, priv, pub); err != nil {
+		t.Fatal(err)
+	}
+	bad.ChunkHashes = append(bad.ChunkHashes, hex.EncodeToString(sum[:]))
+	if err := idx.Add(bad, now); err == nil {
+		t.Fatal("tampered entry should be rejected")
+	}
+}
+
+func makeValidEntry(t *testing.T) (*pb.CommunityIndexEntry, *identity.TrustStore) {
+	t.Helper()
+	rootPub, rootPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := identity.NewTrustStore(rootPub)
+	ident, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := ident.PublicKey()
+	priv, _ := ident.PrivateKey()
+	cert, err := identity.IssueAdmissionCert(identity.AdmissionCert{
+		SubjectPubKey: ident.SignPublic,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
+	}, rootPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("wasm-bytes")
+	sum := sha256.Sum256(raw)
+	manifest := &pb.PluginManifest{
+		PluginId: "echo", Name: "Echo", Version: "0.2.0",
+		RuntimeType:    pb.RuntimeType_RUNTIME_WASM_SANDBOX,
+		ProtocolIds:    []string{"/pub/" + pluginhost.PublisherKeyPrefix(pub) + "/echo/0.2.0/echo"},
+		ArtifactSha256: hex.EncodeToString(sum[:]), ArtifactSize: uint64(len(raw)),
+		PublisherPubkey: pub, AdmissionCert: cert,
+	}
+	if err := pluginhost.SignPluginManifestCommunity(manifest, priv); err != nil {
+		t.Fatal(err)
+	}
+	entry := &pb.CommunityIndexEntry{
+		Manifest: manifest, ChunkHashes: []string{hex.EncodeToString(sum[:])},
+		PublishedAtUnix: time.Now().Unix(), AdmissionCert: cert, Nonce: []byte("nonce-persist"),
+	}
+	if err := SignCommunityEntry(entry, priv, pub); err != nil {
+		t.Fatal(err)
+	}
+	return entry, trust
+}
+
+func TestIndexStorePersistAndReloadRestoresReplayState(t *testing.T) {
+	entry, trust := makeValidEntry(t)
+	dir := t.TempDir()
+	guard := NewCommunityGuard(trust, CommunityLimits{})
+	store, err := OpenIndexStore(dir, guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(entry, time.Now()); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	// File must exist and be readable JSON.
+	raw, err := os.ReadFile(filepath.Join(dir, "community-index.json"))
+	if err != nil || len(raw) == 0 {
+		t.Fatalf("persisted index missing: %v", err)
+	}
+	guard2 := NewCommunityGuard(trust, CommunityLimits{})
+	store2, err := OpenIndexStore(dir, guard2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(store2.List()); got != 1 {
+		t.Fatalf("reloaded entries = %d", got)
+	}
+	// Reloaded replay state must reject the same entry again.
+	if err := store2.Add(entry, time.Now()); err == nil {
+		t.Fatal("reloaded guard accepted a replayed entry")
+	}
+}
+
+func TestOfficialIndexStoreApplyPersistAndRollback(t *testing.T) {
+	var pubs []ed25519.PublicKey
+	var privs []ed25519.PrivateKey
+	for i := 0; i < 3; i++ {
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubs = append(pubs, pub)
+		privs = append(privs, priv)
+	}
+	trust := identity.NewTrustStore(pubs[0], pubs[1], pubs[2])
+	dir := t.TempDir()
+	store, err := OpenOfficialIndexStore(dir, trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := &pb.OfficialIndexEntry{
+		CoreVersion: "2.0.0", CoreSequence: 2, Sequence: 2,
+		TimestampUnix: time.Now().Unix(), RevokedPluginHashes: []string{"deadbeef"},
+	}
+	if err := SignOfficialIndex(entry, privs[0], privs[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Apply(entry, time.Now()); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if !trust.IsRevokedHash("deadbeef") {
+		t.Fatal("revocation not applied")
+	}
+	// Sequence rollback must be rejected.
+	older := &pb.OfficialIndexEntry{
+		CoreVersion: "2.0.0", CoreSequence: 1, Sequence: 1,
+		TimestampUnix: time.Now().Unix(),
+	}
+	if err := SignOfficialIndex(older, privs[0], privs[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Apply(older, time.Now()); !errors.Is(err, ErrReplay) {
+		t.Fatalf("expected rollback rejection, got %v", err)
+	}
+	// Reopen must reload and verify the persisted index.
+	reopened, err := OpenOfficialIndexStore(dir, identity.NewTrustStore(pubs[0], pubs[1], pubs[2]))
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if cur := reopened.Current(); cur == nil || cur.GetSequence() != 2 {
+		t.Fatalf("reloaded current = %+v", cur)
+	}
+}

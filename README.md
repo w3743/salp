@@ -1,0 +1,44 @@
+# 樽海鞘（Salp）
+
+[贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全策略](SECURITY.md) · [发布与外部托管](docs/RELEASE_AND_HOSTING.md) · [许可证（AGPL-3.0）](LICENSE)
+
+樽海鞘（Salp）是一个基于 Go 与 `wazero` 的跨平台、无中心网络基础设施与插件平台。所有节点默认接入同一全局网络，支持官方与社区插件、IPv6 终端流量卸载、多终端 CAS 分片分发、WASM 去中心化建站（`*.salp.localhost`）以及基于免费公开托管的带外应急更新。
+
+> 历史说明：早期 v1 Windows 单体实现（`pioneer-hub` 及 W8/W9 验收脚本）已归档在 Git 历史（标签 `v2.0.1` / 提交 `094ef26`），主分支当前仅保留精简后的 Salp 2.0 跨平台模块化源码。
+
+## 仓库结构
+
+| 目录 | 说明 |
+|---|---|
+| [`cmd/salpd`](cmd/salpd) | 跨平台无头守护进程（Linux / Windows `amd64` / `arm64`） |
+| [`cmd/salpctl`](cmd/salpctl) | 命令行运维、插件管理与离线应急镜像签名/验签工具 |
+| [`cmd/salp-desktop`](cmd/salp-desktop) | 桌面宿主进程（内嵌 WebUI 与官方插件包） |
+| [`pkg/`](pkg/) | 核心底座库（身份准入、IPv6/EasyTier 传输、五级选路与流控、CAS 分片、盲存信箱、HTTP-over-Salp 网关、WASM 插件宿主、带外应急更新） |
+| [`plugins/`](plugins/) | 官方插件实现（`im`、`voice`、`drive`、`ledger`、`socks5`、`tunnel`、`webui`） |
+| [`proto/`](proto/) | Protobuf 协议定义 |
+| [`specs/`](specs/) | Salp 2.0 协议规格与测试向量 |
+| [`examples/salp-site-wasm`](examples/salp-site-wasm) | WASM 去中心化网站示范工程 |
+| [`scripts/`](scripts/) | 跨平台构建与回归检查脚本 |
+| [`deploy/`](deploy/) | Docker 与 systemd 部署模板 |
+| [`docs/`](docs/) | 架构状态、路由策略、发布与外部托管说明 |
+
+## 本地开发与校验
+
+需要 Go 1.24+：
+
+```bash
+# 格式、静态检查与全量单元测试
+./scripts/regression.sh          # Linux / macOS
+pwsh ./scripts/regression.ps1    # Windows
+
+# 四平台交叉编译（产物输出到 dist/cross，不进入 Git）
+./scripts/build-cross.sh
+```
+
+## 源码与外部托管约定
+
+本仓库仅保留源代码、测试、文档与构建脚本，不提交编译产物。正式制品与应急镜像全部由 GitHub Actions 自动构建并分发：
+
+- **CI 校验**：[`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+- **GitHub Releases 制品**：[`.github/workflows/release.yml`](.github/workflows/release.yml)（推送 `v*` 标签自动发布各平台二进制与 `SHA256SUMS`）
+- **外部应急更新镜像**：[`.github/workflows/release-mirrors.yml`](.github/workflows/release-mirrors.yml)（同步 GitHub Pages、Cloudflare Pages 与 GitLab 镜像，详见 [docs/RELEASE_AND_HOSTING.md](docs/RELEASE_AND_HOSTING.md)）

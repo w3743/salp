@@ -1,0 +1,59 @@
+# 编译产物与打包文件（Git 仓库仅保留源码，二进制与镜像制品统一通过 GitHub Releases / Pages 托管）
+*.exe
+*.dll
+*.so
+*.dylib
+*.wasm
+*.bin
+*.zip
+*.tar.gz
+*.tgz
+*.7z
+*.dmg
+*.msi
+*.deb
+*.rpm
+*.AppImage
+/dist/
+/bin/
+/build/
+/out/
+/release/
+/mirror-site/
+/salpd
+/salpctl
+/salpctl-host
+/salp-desktop
+/salp-rootterm
+/交付包/
+/验收包/
+
+# 历史快照（体量大，保留在磁盘，不进入版本库）
+/归档/
+
+# 运行时、数据库、测试覆盖率与生成物
+/rtk/
+/ui/payload.bin
+/test-run.log
+*.test
+*.out
+*.log
+*.db
+*.sqlite
+*.sqlite3
+coverage.*
+
+# 本地/生产内置组网与固定网络配置及密钥（含私网地址、network_secret 或私钥，严禁提交）
+/mesh.json
+/mesh.*.json
+/fixed-network.json
+.env
+.env.*
+*.key
+*.pem
+
+# 编辑器与系统文件
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

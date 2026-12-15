@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package salp.v1;
+
+option go_package = "github.com/w3743/salp/pkg/pluginhost/pb;pb";
+
+// SiteMode distinguishes a locally installed web app from a publicly reachable
+// HTTP-over-Salp decentralized website served over /pub/<pubkey_prefix>/<site>/1.0.
+enum SiteMode {
+  SITE_MODE_LOCAL = 0;
+  SITE_MODE_PUBLIC = 1;
+}
+
+message HTTPHeader {
+  string key = 1;
+  string value = 2;
+}
+
+// SalpHTTPRequest encapsulates an HTTP request routed over a Salp mTLS stream.
+// Host console session cookies and loopback credentials are stripped by the gateway.
+message SalpHTTPRequest {
+  uint32 request_id = 1;
+  string method = 2;
+  string host = 3;
+  string path_and_query = 4;
+  repeated HTTPHeader headers = 5;
+  bytes body_chunk = 6;
+  bool eof = 7;
+}
+
+// SalpHTTPResponse streams the website's HTTP response back to the visitor's gateway.
+message SalpHTTPResponse {
+  uint32 request_id = 1;
+  int32 status_code = 2;
+  repeated HTTPHeader headers = 3;
+  bytes body_chunk = 4;
+  bool eof = 5;
+}

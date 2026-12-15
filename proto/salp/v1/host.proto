@@ -1,0 +1,160 @@
+syntax = "proto3";
+
+package salp.v1;
+
+option go_package = "github.com/w3743/salp/pkg/pluginhost/pb;pb";
+
+import "salp/v1/envelope.proto";
+
+message SelfIdentityRequest {}
+
+message SelfIdentityResponse {
+  string peer_id = 1;
+  bytes sign_public_key = 2;
+  bytes kem_public_key = 3;
+  string network_id = 4;
+}
+
+message VerifyPeerRequest {
+  string peer_id = 1;
+  bytes admission_cert = 2;
+}
+
+message VerifyPeerResponse {
+  bool admitted = 1;
+  string reason = 2;
+  bytes subject_public_key = 3;
+}
+
+message DialStreamRequest {
+  string peer_id = 1;
+  string protocol_id = 2;
+  string policy = 3;
+}
+
+message DialStreamResponse {
+  uint64 stream_handle = 1;
+  string error = 2;
+}
+
+message ListenProtocolRequest {
+  string protocol_id = 1;
+}
+
+message ListenProtocolResponse {
+  bool ok = 1;
+  string error = 2;
+}
+
+message MailboxPutRequest {
+  BlindEnvelope envelope = 1;
+}
+
+message MailboxPutResponse {
+  bool ok = 1;
+  string error = 2;
+}
+
+message MailboxPullRequest {
+  string protocol_id = 1;
+  bytes recipient_pubkey = 2;
+  string cursor = 3;
+  int32 limit = 4;
+}
+
+message MailboxPullResponse {
+  repeated BlindEnvelope envelopes = 1;
+  string next_cursor = 2;
+  string error = 3;
+}
+
+message MailboxAckRequest {
+  string envelope_id = 1;
+}
+
+message MailboxAckResponse {
+  bool ok = 1;
+  string error = 2;
+}
+
+message KVGetRequest {
+  string key = 1;
+}
+
+message KVGetResponse {
+  bytes value = 1;
+  bool found = 2;
+}
+
+message KVPutRequest {
+  string key = 1;
+  bytes value = 2;
+}
+
+message KVPutResponse {
+  bool ok = 1;
+  string error = 2;
+}
+
+message KVDeleteRequest {
+  string key = 1;
+}
+
+message KVDeleteResponse {
+  bool ok = 1;
+}
+
+message KVScanRequest {
+  string prefix = 1;
+  string cursor = 2;
+  int32 limit = 3;
+}
+
+message KVEntry {
+  string key = 1;
+  bytes value = 2;
+}
+
+message KVScanResponse {
+  repeated KVEntry entries = 1;
+  string next_cursor = 2;
+}
+
+message RegisterUIRouteRequest {
+  string route_prefix = 1;
+}
+
+message RegisterUIRouteResponse {
+  bool ok = 1;
+  string error = 2;
+}
+
+message SubscribeEventsRequest {
+  repeated string event_types = 1;
+}
+
+message HostEvent {
+  string type = 1;
+  string protocol_id = 2;
+  string peer_id = 3;
+  string payload_json = 4;
+  int64 timestamp_unix = 5;
+}
+
+// CoreHostService is the sole controlled capability surface exposed by the
+// Salp host to plugins. Implementations enforce namespaces and capabilities.
+service CoreHostService {
+  rpc SelfIdentity(SelfIdentityRequest) returns (SelfIdentityResponse);
+  rpc VerifyPeer(VerifyPeerRequest) returns (VerifyPeerResponse);
+  rpc DialStream(DialStreamRequest) returns (DialStreamResponse);
+  rpc ListenProtocol(ListenProtocolRequest) returns (ListenProtocolResponse);
+  rpc MailboxPut(MailboxPutRequest) returns (MailboxPutResponse);
+  rpc MailboxPull(MailboxPullRequest) returns (MailboxPullResponse);
+  rpc MailboxAck(MailboxAckRequest) returns (MailboxAckResponse);
+  rpc KVGet(KVGetRequest) returns (KVGetResponse);
+  rpc KVPut(KVPutRequest) returns (KVPutResponse);
+  rpc KVDelete(KVDeleteRequest) returns (KVDeleteResponse);
+  rpc KVScan(KVScanRequest) returns (KVScanResponse);
+  rpc RegisterUIRoute(RegisterUIRouteRequest) returns (RegisterUIRouteResponse);
+  rpc SubscribeEvents(SubscribeEventsRequest) returns (stream HostEvent);
+}

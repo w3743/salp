@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    ignore:
+      # easytier-go 通过提交伪版本固定；上游发行标签不包含 Go 宿主包，
+      # 交给 Dependabot 解析会报 dependency_file_not_resolvable。
+      - dependency-name: github.com/easytier/easytier/easytier-go
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

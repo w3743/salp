@@ -1,0 +1,68 @@
+name: Bug 报告
+description: 报告可复现的功能、构建或测试问题（不要用于安全漏洞）
+title: "[Bug]: "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢你的报告。提交前请先搜索已有 Issue。
+
+        **安全漏洞请勿在此提交**，请按照仓库的 `SECURITY.md` 使用私密报告渠道。
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: 提交前检查
+      options:
+        - label: 我已搜索现有 Issue，没有发现重复
+          required: true
+        - label: 这不是安全漏洞；如果是，我会按 SECURITY.md 私下报告
+          required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题描述
+      description: 发生了什么？你期望发生什么？
+      placeholder: 请尽量具体地描述问题、预期行为和实际行为。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 请提供最小化、可重复的操作步骤或测试命令。
+      placeholder: |
+        1. 在 ... 运行 ...
+        2. 执行 ...
+        3. 观察到 ...
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境信息
+      description: Windows 版本、CPU 架构、Go 版本、提交哈希、使用的构建包等。
+      placeholder: |
+        - Windows:
+        - 架构: amd64 / arm64
+        - Go:
+        - 提交/版本:
+        - 是否使用内嵌 EasyTier:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图
+      description: 请先移除密钥、口令、邀请码、`network_secret` 和个人数据。
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 补充确认
+      options:
+        - label: 我已移除日志和附件中的密钥、口令、邀请码与个人数据
+          required: false

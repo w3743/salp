@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package salp.v1;
+
+option go_package = "github.com/w3743/salp/pkg/pluginhost/pb;pb";
+
+// TrustTier classifies a plugin's cryptographic provenance.
+enum TrustTier {
+  TRUST_TIER_UNSPECIFIED = 0;
+  TRUST_TIER_OFFICIAL = 1;
+  TRUST_TIER_COMMUNITY = 2;
+  TRUST_TIER_REVOKED = 3;
+}
+
+// RuntimeType selects how the host executes a plugin.
+enum RuntimeType {
+  RUNTIME_UNSPECIFIED = 0;
+  RUNTIME_BUILTIN = 1;
+  RUNTIME_WASM_SANDBOX = 2;
+  RUNTIME_NATIVE_IPC = 3;
+}
+
+// Capability is one explicitly granted plugin permission. scope is a protocol
+// prefix or a byte quota depending on type.
+message Capability {
+  string type = 1;
+  string scope = 2;
+}
+
+// PluginManifest is the signed metadata distributed for every plugin.
+message PluginManifest {
+  string plugin_id = 1;
+  string name = 2;
+  string version = 3;
+  RuntimeType runtime_type = 4;
+  repeated string protocol_ids = 5;
+  repeated Capability capabilities = 6;
+  string min_core_version = 7;
+  string artifact_sha256 = 8;
+  uint64 artifact_size = 9;
+  bytes publisher_pubkey = 10;
+  bytes admission_cert = 11;
+  repeated bytes official_sig_chain = 12;
+  bytes publisher_sig = 13;
+}
+
+// PluginRecord is the host-side installation record.
+message PluginRecord {
+  string plugin_id = 1;
+  string version = 2;
+  TrustTier trust_tier = 3;
+  RuntimeType runtime_type = 4;
+  string artifact_path = 5;
+  string artifact_sha256 = 6;
+  repeated Capability granted_capabilities = 7;
+  bool enabled = 8;
+  PluginManifest manifest = 9;
+}
+
+message GetManifestRequest {
+  string plugin_id = 1;
+}
+
+message StartRequest {
+  string plugin_id = 1;
+}
+
+message StartResponse {
+  bool ok = 1;
+  string error = 2;
+}
+
+message StopRequest {
+  string plugin_id = 1;
+}
+
+message StopResponse {
+  bool ok = 1;
+}
+
+message HealthCheckRequest {
+  string plugin_id = 1;
+}
+
+message HealthCheckResponse {
+  bool healthy = 1;
+  string detail = 2;
+}
+
+message StreamOpenedNotification {
+  string protocol_id = 1;
+  string peer_id = 2;
+  uint64 stream_handle = 3;
+}
+
+// PluginLifecycle is implemented by every plugin runtime (builtin, IPC and
+// WASM over gRPC).
+service PluginLifecycle {
+  rpc GetManifest(GetManifestRequest) returns (PluginManifest);
+  rpc Start(StartRequest) returns (StartResponse);
+  rpc Stop(StopRequest) returns (StopResponse);
+  rpc HealthCheck(HealthCheckRequest) returns (HealthCheckResponse);
+  rpc OnStreamOpened(StreamOpenedNotification) returns (StartResponse);
+}

@@ -1,0 +1,301 @@
+// Package mailbox implements a business-agnostic blind envelope store. It only
+// stores opaque ciphertext addressed to a recipient public key; it never
+// interprets chat, file or other application payloads.
+package mailbox
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+)
+
+// BlindEnvelope is an opaque, encrypted message stored by relays.
+type BlindEnvelope struct {
+	EnvelopeID      string   `json:"envelope_id"`
+	ProtocolID      string   `json:"protocol_id"`
+	RecipientPubKey []byte   `json:"recipient_pubkey"`
+	SenderPubKey    []byte   `json:"sender_pubkey"`
+	Ciphertext      []byte   `json:"ciphertext"`
+	ExpireAt        int64    `json:"expire_at"`
+	ReplicaPeers    []string `json:"replica_peers,omitempty"`
+}
+
+// ErrNotFound is returned when an envelope does not exist.
+var ErrNotFound = errors.New("mailbox: envelope not found")
+
+// ErrExpired is returned when an envelope is past its expiry.
+var ErrExpired = errors.New("mailbox: envelope expired")
+
+// ErrInvalid is returned for structurally invalid envelopes.
+var ErrInvalid = errors.New("mailbox: invalid envelope")
+
+// Store persists blind envelopes to an optional directory and enforces
+// per-recipient and total capacity limits.
+type Store struct {
+	mu              sync.Mutex
+	dir             string
+	envs            map[string]BlindEnvelope
+	maxPerRecipient int
+	maxTotal        int
+	now             func() time.Time
+}
+
+// NewStore opens or creates a store. A blank dir creates an in-memory store.
+func NewStore(dir string) (*Store, error) {
+	s := &Store{
+		dir:             dir,
+		envs:            make(map[string]BlindEnvelope),
+		maxPerRecipient: 1024,
+		maxTotal:        100000,
+		now:             time.Now,
+	}
+	if dir == "" {
+		return s, nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "mailbox.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return s, nil
+		}
+		return nil, err
+	}
+	var persisted struct {
+		Envelopes []BlindEnvelope `json:"envelopes"`
+	}
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		return nil, fmt.Errorf("mailbox: decode state: %w", err)
+	}
+	for _, env := range persisted.Envelopes {
+		s.envs[env.EnvelopeID] = env
+	}
+	return s, nil
+}
+
+// DefaultStore is an in-memory store used by package-level helpers.
+var DefaultStore = &Store{envs: make(map[string]BlindEnvelope), maxPerRecipient: 1024, maxTotal: 100000, now: time.Now}
+
+// PutEnvelope validates and persists an envelope.
+func (s *Store) PutEnvelope(ctx context.Context, env BlindEnvelope) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if env.EnvelopeID == "" || env.ProtocolID == "" || len(env.RecipientPubKey) == 0 || len(env.Ciphertext) == 0 {
+		return fmt.Errorf("%w: missing required field", ErrInvalid)
+	}
+	now := s.now().Unix()
+	if env.ExpireAt != 0 && env.ExpireAt <= now {
+		return ErrExpired
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.envs[env.EnvelopeID]; ok {
+		if string(existing.Ciphertext) == string(env.Ciphertext) && existing.ProtocolID == env.ProtocolID {
+			return nil
+		}
+		return fmt.Errorf("%w: envelope id collision", ErrInvalid)
+	}
+	if s.maxTotal > 0 && len(s.envs) >= s.maxTotal {
+		return fmt.Errorf("%w: store capacity reached", ErrInvalid)
+	}
+	if s.maxPerRecipient > 0 {
+		count := 0
+		for _, e := range s.envs {
+			if string(e.RecipientPubKey) == string(env.RecipientPubKey) {
+				count++
+			}
+		}
+		if count >= s.maxPerRecipient {
+			return fmt.Errorf("%w: recipient capacity reached", ErrInvalid)
+		}
+	}
+	env.ReplicaPeers = append([]string(nil), env.ReplicaPeers...)
+	s.envs[env.EnvelopeID] = env
+	return s.persistLocked()
+}
+
+// PullEnvelopes returns envelopes for protocolID and recipientPub sorted by
+// EnvelopeID, starting strictly after cursor, up to limit.
+func (s *Store) PullEnvelopes(ctx context.Context, protocolID string, recipientPub []byte, cursor string, limit int) ([]BlindEnvelope, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	now := s.now().Unix()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	matched := make([]BlindEnvelope, 0)
+	for _, env := range s.envs {
+		if env.ProtocolID != protocolID {
+			continue
+		}
+		if string(env.RecipientPubKey) != string(recipientPub) {
+			continue
+		}
+		if env.ExpireAt != 0 && env.ExpireAt <= now {
+			continue
+		}
+		matched = append(matched, env)
+	}
+	sort.Slice(matched, func(i, j int) bool { return matched[i].EnvelopeID < matched[j].EnvelopeID })
+	start := 0
+	if cursor != "" {
+		start = sort.Search(len(matched), func(i int) bool { return matched[i].EnvelopeID > cursor })
+	}
+	if start >= len(matched) {
+		return []BlindEnvelope{}, nil
+	}
+	end := start + limit
+	if end > len(matched) {
+		end = len(matched)
+	}
+	out := make([]BlindEnvelope, end-start)
+	copy(out, matched[start:end])
+	return out, nil
+}
+
+// AckEnvelope removes an envelope after it has been delivered and
+// acknowledged by the recipient.
+func (s *Store) AckEnvelope(ctx context.Context, envelopeID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if envelopeID == "" {
+		return fmt.Errorf("%w: empty envelope id", ErrInvalid)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.envs[envelopeID]; !ok {
+		return ErrNotFound
+	}
+	delete(s.envs, envelopeID)
+	return s.persistLocked()
+}
+
+// DeleteExpired removes all expired envelopes and returns the count removed.
+func (s *Store) DeleteExpired(now int64) int {
+	if now == 0 {
+		now = s.now().Unix()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := 0
+	for id, env := range s.envs {
+		if env.ExpireAt != 0 && env.ExpireAt <= now {
+			delete(s.envs, id)
+			removed++
+		}
+	}
+	if removed > 0 {
+		_ = s.persistLocked()
+	}
+	return removed
+}
+
+// PutReplica stores a replicated copy; replicas are not re-replicated because
+// ReplicaPeers is preserved but the envelope is not forwarded by this call.
+func (s *Store) PutReplica(ctx context.Context, env BlindEnvelope) error {
+	return s.PutEnvelope(ctx, env)
+}
+
+// Len returns the number of stored envelopes.
+func (s *Store) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.envs)
+}
+
+// CursorFor returns an opaque cursor for an envelope, allowing callers that
+// only track the last delivered envelope to continue paging.
+func CursorFor(env BlindEnvelope) string { return env.EnvelopeID }
+
+// IDForCiphertext derives a deterministic envelope ID from ciphertext and
+// recipient key, useful for idempotent submissions.
+func IDForCiphertext(recipientPub, ciphertext []byte) string {
+	h := sha256.New()
+	h.Write(recipientPub)
+	h.Write([]byte{0})
+	h.Write(ciphertext)
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+func (s *Store) persistLocked() error {
+	if s.dir == "" {
+		return nil
+	}
+	ids := make([]string, 0, len(s.envs))
+	for id := range s.envs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	persisted := struct {
+		Envelopes []BlindEnvelope `json:"envelopes"`
+	}{Envelopes: make([]BlindEnvelope, 0, len(ids))}
+	for _, id := range ids {
+		persisted.Envelopes = append(persisted.Envelopes, s.envs[id])
+	}
+	raw, err := json.Marshal(persisted)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.dir, "mailbox.json")
+	tmp, err := os.CreateTemp(s.dir, ".mailbox-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		_ = tmp.Close()
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(raw); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+// Package-level helpers operate on DefaultStore.
+
+// PutEnvelope stores an envelope in DefaultStore.
+func PutEnvelope(ctx context.Context, env BlindEnvelope) error {
+	return DefaultStore.PutEnvelope(ctx, env)
+}
+
+// PullEnvelopes pulls from DefaultStore.
+func PullEnvelopes(ctx context.Context, protocolID string, recipientPub []byte, cursor string, limit int) ([]BlindEnvelope, error) {
+	return DefaultStore.PullEnvelopes(ctx, protocolID, recipientPub, cursor, limit)
+}
+
+// AckEnvelope acknowledges an envelope in DefaultStore.
+func AckEnvelope(ctx context.Context, envelopeID string) error {
+	return DefaultStore.AckEnvelope(ctx, envelopeID)
+}

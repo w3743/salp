@@ -1,0 +1,20 @@
+[Unit]
+Description=Salp headless relay/seed daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=salp
+Group=salp
+ExecStart=/usr/local/bin/salpd --config /etc/salp/salpd.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/salp /etc/salp
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
