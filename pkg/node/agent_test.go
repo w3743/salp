@@ -99,7 +99,7 @@ func TestAgentScopedRoutes(t *testing.T) {
 	agentRequest(t, s, "GET", "/api/cas/"+hash, read, nil, 403)
 	agentRequest(t, s, "GET", "/_cas/"+hash, "", nil, 404)
 	audit := agentRequest(t, s, "GET", "/api/audit", admin, nil, 200)
-	if !bytes.Contains(audit, []byte(`"status":403`)) || bytes.Contains(audit, []byte(netToken)) || bytes.Contains(audit, []byte(".42")) {
+	if !bytes.Contains(audit, []byte(`"status":403`)) || bytes.Contains(audit, []byte(netToken)) || bytes.Contains(audit, []byte(`"max_relay_ratio"`)) {
 		t.Fatal("incorrect audit redaction/coverage")
 	}
 	agentRequest(t, s, "DELETE", "/api/tokens", admin, map[string]string{"id": id}, 200)

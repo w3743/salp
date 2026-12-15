@@ -244,6 +244,10 @@ func (s *Service) DecryptDM(peerID string, env *RatchetEnvelope) ([]byte, error)
 	if env == nil || env.Hdr.V != RatchetProtoVersion {
 		return nil, errors.New("im: unsupported ratchet envelope")
 	}
+	nonce, err := base64.RawURLEncoding.DecodeString(env.Nonce)
+	if err != nil || len(nonce) != 12 {
+		return nil, errors.New("im: invalid ratchet nonce")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.sessions[peerID]
@@ -551,19 +555,9 @@ func (s *Service) handleFrame(frame StreamFrame) map[string]any {
 	case "dm":
 		var env RatchetEnvelope
 		if err := json.Unmarshal(frame.Payload, &env); err == nil && env.Hdr.V == RatchetProtoVersion {
-			if pt, derr := s.DecryptDM(frame.From, &env); derr == nil {
-				return map[string]any{"ok": true, "decrypted": true, "preview": TruncateMsgPreview(string(pt))}
+			if _, derr := s.DecryptDM(frame.From, &env); derr == nil {
+				return map[string]any{"ok": true, "decrypted": true}
 			}
-		}
-		var plain struct {
-			Text string `json:"text"`
-		}
-		_ = json.Unmarshal(frame.Payload, &plain)
-		if plain.Text != "" {
-			s.mu.Lock()
-			s.appendDMLocked(DMRecord{PeerID: frame.From, From: frame.From, Text: plain.Text, SentAt: frame.SentAt})
-			s.mu.Unlock()
-			return map[string]any{"ok": true, "preview": TruncateMsgPreview(plain.Text)}
 		}
 		return map[string]any{"ok": false, "error": "undecryptable dm"}
 	case "group_msg":

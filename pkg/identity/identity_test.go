@@ -207,8 +207,7 @@ func TestJoinRelayViaPeer(t *testing.T) {
 	}
 }
 
-func TestJoinRelayHTTPForwarding(t *testing.T) {
-	var gotPayload []byte
+func TestJoinRelayHTTPBlocksLocalDestination(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("service-ok"))
 	}))
@@ -234,8 +233,7 @@ func TestJoinRelayHTTPForwarding(t *testing.T) {
 	if err := json.Unmarshal(bytes.TrimSpace(buf[:n]), &relayResp); err != nil {
 		t.Fatalf("decode relay response: %v (%q)", err, buf[:n])
 	}
-	if string(relayResp.Payload) != "service-ok" {
-		t.Fatalf("unexpected response payload %q", relayResp.Payload)
+	if len(relayResp.Payload) != 0 || !strings.Contains(relayResp.Error, "permitted public Internet") {
+		t.Fatalf("unexpected relay result: %+v", relayResp)
 	}
-	_ = gotPayload
 }

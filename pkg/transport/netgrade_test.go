@@ -24,9 +24,10 @@ func TestEvaluateNodeGradeDynamicPromotionAndSafetyDemotion(t *testing.T) {
 
 	// 1. Home dual-stack PC with real Global IPv6 (2408::/32 China Unicom example), AC power, unmetered -> RoleEdgeRelay
 	prof, role, err := EvaluateNodeGradeWithOptions(ctx, GradeOptions{
-		OnACPower:     boolPtr(true),
-		IsMeteredLink: boolPtr(false),
-		MeasuredUpBps: 5 * 1024 * 1024,
+		AllowEdgeRelay: true,
+		OnACPower:      boolPtr(true),
+		IsMeteredLink:  boolPtr(false),
+		MeasuredUpBps:  5 * 1024 * 1024,
 		ListAddrsFn: func() ([]net.Addr, error) {
 			return []net.Addr{
 				mustCIDRAddr(t, "192.168.1.25/24"),
@@ -49,9 +50,10 @@ func TestEvaluateNodeGradeDynamicPromotionAndSafetyDemotion(t *testing.T) {
 
 	// 2. Same IPv6 address on metered mobile hotspot or battery -> strictly demoted to RoleLeaf
 	_, roleMetered, err := EvaluateNodeGradeWithOptions(ctx, GradeOptions{
-		OnACPower:     boolPtr(true),
-		IsMeteredLink: boolPtr(true),
-		MeasuredUpBps: 5 * 1024 * 1024,
+		AllowEdgeRelay: true,
+		OnACPower:      boolPtr(true),
+		IsMeteredLink:  boolPtr(true),
+		MeasuredUpBps:  5 * 1024 * 1024,
 		ListAddrsFn: func() ([]net.Addr, error) {
 			return []net.Addr{mustCIDRAddr(t, "2409:8a00:1111:2222::1/64")}, nil
 		},

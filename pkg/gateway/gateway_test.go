@@ -365,3 +365,42 @@ func TestWASMHostedDecentralizedWebsiteSubdomainIsolationAndHTTPRemoteTunnel(t *
 		t.Fatalf("CAS static asset fetch failed: code=%d body=%q", recCAS.Code, recCAS.Body.String())
 	}
 }
+
+func TestSiteGatewayPrivacyHeaders(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "http://demo.salp.localhost/", nil)
+	r.Header.Set("Accept", "text/html")
+	r.Header.Set("User-Agent", "unique-browser")
+	r.Header.Set("Accept-Language", "zh-CN")
+	r.Header.Set("Referer", "https://example.com/")
+	r.Header.Set("Forwarded", "for=192.0.2.1")
+	r.Header.Set("Sec-CH-UA", "fingerprint")
+	clean := sanitizePluginRequest(r)
+	if clean.Header.Get("Accept") != "text/html" || clean.Header.Get("User-Agent") != "Salp-Gateway/1" || clean.RemoteAddr != "" {
+		t.Fatalf("unexpected sanitized request: %v", clean.Header)
+	}
+	for _, key := range []string{"Accept-Language", "Referer", "Forwarded", "Sec-CH-UA"} {
+		if clean.Header.Get(key) != "" {
+			t.Errorf("forwarded %s", key)
+		}
+	}
+	for _, tc := range []struct {
+		location string
+		want     int
+	}{{"/asset", 302}, {"https://example.com/", 502}, {"//example.com/", 502}, {"/\\example.com/", 502}} {
+		rec := newBufferedResponseWriter()
+		rec.WriteHeader(http.StatusFound)
+		rec.Header().Set("Location", tc.location)
+		rec.Header().Set("Refresh", "0; url=https://example.com/")
+		rec.Header().Add("Set-Cookie", "prefs=1; Path=/")
+		rec.Header().Add("Set-Cookie", "outside=1; Domain=example.com")
+		rec.Header().Add("Set-Cookie", "salp_admin=1")
+		w := httptest.NewRecorder()
+		writeIsolatedSiteResponse(w, rec, pb.TrustTier_TRUST_TIER_COMMUNITY, "")
+		if w.Code != tc.want || w.Header().Get("Refresh") != "" || (tc.want == 502 && w.Header().Get("Location") != "") {
+			t.Fatalf("redirect %q: %d %v", tc.location, w.Code, w.Header())
+		}
+		if tc.want == 302 && (len(w.Header().Values("Set-Cookie")) != 1 || !strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'self';") || w.Header().Get("Referrer-Policy") != "no-referrer") {
+			t.Fatalf("isolation headers: %v", w.Header())
+		}
+	}
+}

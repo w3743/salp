@@ -224,7 +224,7 @@ func TestDaemonNetGradeTrafficShaperAndFallbackRecoveryAPIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	mirror := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		b := &updater.FallbackBundle{
 			CoreVersion:      "2.1.0",
 			Sequence:         20,
@@ -250,6 +250,7 @@ func TestDaemonNetGradeTrafficShaperAndFallbackRecoveryAPIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	d.fallback.HTTPClient = mirror.Client()
 	srv := httptest.NewServer(d.routes())
 	defer srv.Close()
 

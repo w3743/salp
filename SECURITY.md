@@ -31,3 +31,10 @@
 - 需要物理接触已解锁设备、或依赖未修补的操作系统/硬件漏洞的攻击场景。请在报告中明确说明前提条件。
 
 安全审计范围与重点验证性质见 [docs/CRYPTO_AUDIT_SCOPE.md](docs/CRYPTO_AUDIT_SCOPE.md)。
+
+## Overlay 加固版迁移说明（草案）
+
+- 设置 `network_name` 的节点必须先配置 `root_public_keys` 和 `admission_cert_file`。文件为受信根签发的 Salp AdmissionCert JSON，网络名和 Ed25519 公钥须与本机配置及身份匹配。离线签发后再启用 overlay；节点不自动签发或续签。现有 JoinRelay 不作为无证节点的冷启动入口。仅运行本地 CLI/MCP 不需要证书。
+- 应用层连接使用双向 TLS 1.3，不回退旧明文协议；通信双方均需升级。知道预期身份时，拨号目标使用 `peerID@address`，否则只验证对端属于当前信任网络。
+- `allow_lan` 和自动角色选举的 `allow_edge_relay` 默认为关闭；Bridge 还需在双栈边缘中继配置明确的 `bridge_destinations`。DoH 恢复提示使用 v2 并要求至少两把受信根签名。
+- 这些改动并不隐藏底层 IP、全局流量模式或 EasyTier 自身的元数据。独立 UDP 打洞辅助函数未接入生产路径；离线私信保留原信封格式，不声称发件人匿名。站点网关的浏览器防护也不等同于完整匿名环境。

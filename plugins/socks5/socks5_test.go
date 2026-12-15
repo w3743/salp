@@ -3,8 +3,10 @@ package socks5
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -65,7 +67,13 @@ func TestSOCKS5ConnectAndPolicy(t *testing.T) {
 	handler, err := NewHandler(Config{
 		Authorize:    func(peer string) bool { return peer == "admitted-peer" },
 		AllowedPorts: map[uint16]bool{port: true},
-		AllowPrivate: true,
+		Dialer: func(ctx context.Context, network, address string) (net.Conn, error) {
+			want := net.JoinHostPort("8.8.8.8", strconv.Itoa(int(port)))
+			if address != want {
+				return nil, fmt.Errorf("unexpected target %q", address)
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, targetAddr)
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -89,11 +97,9 @@ func TestSOCKS5ConnectAndPolicy(t *testing.T) {
 	if greet[0] != 0x05 || greet[1] != 0x00 {
 		t.Fatalf("greeting reply = %v", greet)
 	}
-	host, portStr, _ := net.SplitHostPort(targetAddr)
-	ip := net.ParseIP(host).To4()
+	ip := net.ParseIP("8.8.8.8").To4()
 	req := []byte{0x05, 0x01, 0x00, 0x01, ip[0], ip[1], ip[2], ip[3], 0, 0}
 	binary.BigEndian.PutUint16(req[8:10], port)
-	_ = portStr
 	if _, err := stream.Write(req); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +126,6 @@ func TestSOCKS5RejectsDisallowedPort(t *testing.T) {
 	handler, err := NewHandler(Config{
 		Authorize:    func(string) bool { return true },
 		AllowedPorts: map[uint16]bool{443: true},
-		AllowPrivate: true,
 	})
 	if err != nil {
 		t.Fatal(err)

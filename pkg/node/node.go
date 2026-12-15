@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -53,22 +54,26 @@ var DefaultFallbackMirrors = []string{
 
 // Config is the salpd JSON configuration file format.
 type Config struct {
-	Mode            string   `json:"mode,omitempty"`
-	Listen          string   `json:"listen,omitempty"`
-	Role            string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
-	NetworkName     string   `json:"network_name"`
-	NetworkSecret   string   `json:"network_secret"`
-	Peers           []string `json:"peers"`
-	OverlayPort     uint16   `json:"overlay_port"`
-	APIPort         int      `json:"api_port"`
-	DataDir         string   `json:"data_dir"`
-	RootPublicKeys  []string `json:"root_public_keys"`
-	AllowLAN        bool     `json:"allow_lan"`
-	MaxRelayRatio   float64  `json:"max_relay_ratio"`
-	CoreSequence    uint64   `json:"core_sequence"`
-	FallbackMirrors []string `json:"fallback_mirrors"`
-	SyncPeers       []string `json:"sync_peers,omitempty"`
-	SyncIntervalSec int      `json:"sync_interval_sec,omitempty"`
+	Mode              string   `json:"mode,omitempty"`
+	Listen            string   `json:"listen,omitempty"`
+	Role              string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
+	NetworkName       string   `json:"network_name"`
+	NetworkSecret     string   `json:"network_secret"`
+	Peers             []string `json:"peers"`
+	OverlayPort       uint16   `json:"overlay_port"`
+	APIPort           int      `json:"api_port"`
+	DataDir           string   `json:"data_dir"`
+	RootPublicKeys    []string `json:"root_public_keys"`
+	AdmissionCertFile string   `json:"admission_cert_file,omitempty"`
+	AllowEdgeRelay    bool     `json:"allow_edge_relay,omitempty"`
+	AllowLAN          bool     `json:"allow_lan"`
+	MaxRelayRatio     float64  `json:"max_relay_ratio"`
+	CoreSequence      uint64   `json:"core_sequence"`
+	FallbackMirrors   []string `json:"fallback_mirrors"`
+	SyncPeers         []string `json:"sync_peers,omitempty"`
+	SyncIntervalSec   int      `json:"sync_interval_sec,omitempty"`
+	// BridgeDestinations opts an edge relay in to exact public IPv6 host:port targets.
+	BridgeDestinations []string `json:"bridge_destinations,omitempty"`
 }
 
 type Node struct {
@@ -106,7 +111,6 @@ func LoadConfig(path string) (Config, error) {
 		Role:            "auto",
 		OverlayPort:     8800,
 		APIPort:         8848,
-		AllowLAN:        true,
 		MaxRelayRatio:   0.30,
 		FallbackMirrors: append([]string(nil), DefaultFallbackMirrors...),
 	}
@@ -220,7 +224,7 @@ func New(cfg Config) (*Node, error) {
 		return nil, err
 	}
 
-	netProf, autoRole, _ := transport.EvaluateNodeGrade(context.Background(), cfg.Peers)
+	netProf, autoRole, _ := transport.EvaluateNodeGradeWithOptions(context.Background(), transport.GradeOptions{Seeds: cfg.Peers, AllowEdgeRelay: cfg.AllowEdgeRelay})
 	effectiveRole := routing.NodeRole(cfg.Role)
 	if cfg.Role == "" || cfg.Role == "auto" {
 		effectiveRole = autoRole
@@ -275,14 +279,33 @@ func New(cfg Config) (*Node, error) {
 		started:     time.Now(),
 	}
 	if cfg.NetworkName != "" {
+		if cfg.AdmissionCertFile == "" {
+			return nil, errors.New("overlay requires admission_cert_file and root_public_keys")
+		}
+		admission, err := os.ReadFile(cfg.AdmissionCertFile)
+		if err != nil {
+			return nil, fmt.Errorf("load overlay admission: %w", err)
+		}
+		priv, err := ident.PrivateKey()
+		if err != nil {
+			return nil, err
+		}
+		cert, verify, err := identity.AdmissionTLS(priv, admission, trust, cfg.NetworkName)
+		if err != nil {
+			return nil, fmt.Errorf("verify local overlay admission: %w", err)
+		}
+		hostname, err := randomSecret()
+		if err != nil {
+			return nil, err
+		}
 		adapter := easytier.NewAdapter()
-		m.mux = transport.NewStreamMux(adapter, cfg.OverlayPort)
+		m.mux = transport.NewStreamMux(adapter, cfg.OverlayPort, cert, verify)
 		if err := m.mux.Start(context.Background(), transport.GlobalMeshConfig{
 			NetworkName:   cfg.NetworkName,
 			NetworkSecret: cfg.NetworkSecret,
 			Peers:         cfg.Peers,
 			IPv4:          "",
-			Hostname:      "salpd-" + ident.PeerID[:8],
+			Hostname:      hostname[:16],
 		}); err != nil {
 			return nil, err
 		}
@@ -298,8 +321,11 @@ func New(cfg Config) (*Node, error) {
 		_ = m.mux.RegisterProtocol(updater.OfficialIndexProtocolID, func(ctx context.Context, stream transport.Stream) error {
 			return m.official.HandleGossipStream(ctx, stream)
 		})
-		if effectiveRole == routing.RoleEdgeRelay && netProf.IsDualStack {
-			_ = ipv6.ServeDualStackBridge(context.Background(), m.mux, nil)
+		if effectiveRole == routing.RoleEdgeRelay && netProf.IsDualStack && len(cfg.BridgeDestinations) > 0 {
+			if err := ipv6.ServeDualStackBridge(context.Background(), m.mux, nil, cfg.BridgeDestinations...); err != nil {
+				_ = m.mux.Close()
+				return nil, err
+			}
 		}
 		if priv, err := ident.PrivateKey(); err == nil {
 			_ = m.mux.RegisterProtocol(transport.ProbeProtocolID, func(ctx context.Context, stream transport.Stream) error {
@@ -342,7 +368,7 @@ func (d *Node) Run(ctx context.Context) error {
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()
-	log.Printf("salp listening api=%s role=%s ipv6_gua=%v peer=%s", ln.Addr().String(), d.cfg.Role, d.netProf.HasGlobalIPv6, d.ident.PeerID)
+	log.Printf("salp listening api=%s role=%s ipv6_gua=%v", ln.Addr().String(), d.cfg.Role, d.netProf.HasGlobalIPv6)
 	d.startSyncLoop(ctx)
 	err = srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
@@ -370,13 +396,13 @@ func (d *Node) startSyncLoop(ctx context.Context) {
 		interval = 30 * time.Second
 	}
 	go func() {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		timer := time.NewTimer(jitteredSync(interval))
+		defer timer.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-timer.C:
 				for _, peer := range d.cfg.SyncPeers {
 					_, _ = d.community.SyncWithPeer(ctx, d.mux, peer)
 					applied, err := d.official.SyncWithPeer(ctx, d.mux, peer)
@@ -387,9 +413,18 @@ func (d *Node) startSyncLoop(ctx context.Context) {
 						_ = d.manager.PurgeRevoked(ctx)
 					}
 				}
+				timer.Reset(jitteredSync(interval))
 			}
 		}
 	}()
+}
+
+func jitteredSync(interval time.Duration) time.Duration {
+	spread := interval / 10 * 3
+	if spread <= 0 {
+		return interval
+	}
+	return interval - spread + rand.N(2*spread+1)
 }
 
 // Handler exposes the shared HTTP gateway and local API.
@@ -475,7 +510,7 @@ func (d *Node) handleNetGrade(w http.ResponseWriter, r *http.Request) {
 	d.mu.RLock()
 	peers := append([]string(nil), d.cfg.Peers...)
 	d.mu.RUnlock()
-	prof, autoRole, err := transport.EvaluateNodeGrade(r.Context(), peers)
+	prof, autoRole, err := transport.EvaluateNodeGradeWithOptions(r.Context(), transport.GradeOptions{Seeds: peers, AllowEdgeRelay: d.cfg.AllowEdgeRelay})
 	if err != nil {
 		if r.Context().Err() != nil {
 			http.Error(w, "network assessment timed out", http.StatusGatewayTimeout)
@@ -495,7 +530,7 @@ func (d *Node) handleNetGrade(w http.ResponseWriter, r *http.Request) {
 		"recommended_role":  autoRole,
 		"connectivity":      prof,
 		"probe_available":   err == nil,
-		"dual_stack_bridge": d.router.Role().Role == routing.RoleEdgeRelay && prof.IsDualStack,
+		"dual_stack_bridge": d.mux != nil && len(d.cfg.BridgeDestinations) > 0 && d.router.Role().Role == routing.RoleEdgeRelay && prof.IsDualStack,
 	})
 }
 

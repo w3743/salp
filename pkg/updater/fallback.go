@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,7 +30,7 @@ const (
 	FallbackSchemaV2      = "salp-fallback-v2"
 	fallbackV2SignDomain  = "SALP-FALLBACK-V2:"
 	fallbackSignDomain    = "SALP-FALLBACK-V1:"
-	dohHintSignDomain     = "SALP-DOH-HINT-V1:"
+	dohHintSignDomain     = "SALP-DOH-HINT-V2:"
 	maxFallbackBundleSize = 512 * 1024        // 512 KiB max signed fallback JSON
 	maxFallbackBinarySize = 256 * 1024 * 1024 // 256 MiB max core binary size
 )
@@ -116,8 +117,7 @@ func validateFallbackV2(b *FallbackBundle) error {
 			}
 		}
 		for _, ref := range append(append([]string(nil), a.ArtifactURLs...), a.WebSeeds...) {
-			u, err := url.Parse(ref)
-			if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+			if !validFallbackURL(ref) {
 				return fmt.Errorf("updater: invalid HTTPS mirror URL for %q", target)
 			}
 		}
@@ -233,28 +233,8 @@ func VerifyFallbackBundle(b *FallbackBundle, trust *identity.TrustStore, minAllo
 	if err != nil {
 		return err
 	}
-	decodedSigs := make([][]byte, 0, len(b.RootSignatures))
-	for _, s := range b.RootSignatures {
-		raw, dErr := base64.RawURLEncoding.DecodeString(strings.TrimSpace(s))
-		if dErr == nil && len(raw) == ed25519.SignatureSize {
-			decodedSigs = append(decodedSigs, raw)
-		}
-	}
-	valid := 0
-	for _, root := range roots {
-		for _, sig := range decodedSigs {
-			if ed25519.Verify(root, payload, sig) {
-				valid++
-				break
-			}
-		}
-	}
-	threshold := (2*len(roots) + 2) / 3
-	if threshold < 1 {
-		threshold = 1
-	}
-	if valid < threshold {
-		return fmt.Errorf("%w: valid=%d/%d need=%d", ErrFallbackUntrusted, valid, len(roots), threshold)
+	if !hasFallbackThreshold(roots, payload, b.RootSignatures) {
+		return ErrFallbackUntrusted
 	}
 
 	if now.IsZero() {
@@ -273,47 +253,104 @@ func VerifyFallbackBundle(b *FallbackBundle, trust *identity.TrustStore, minAllo
 	return nil
 }
 
-// SignDoHTXTHint creates a compact root-signed DNS TXT record value
-// ("v=salpfb1;seq=<N>;url=<HTTPS_MIRROR_URL>;sig=<b64url>") for emergency DoH lookup.
-func SignDoHTXTHint(seq uint64, manifestURL string, rootPriv ed25519.PrivateKey) string {
+// SignDoHTXTHint creates a DNS TXT value signed by offline roots.
+// Publish enough distinct signatures to satisfy the recovery root threshold.
+func SignDoHTXTHint(seq uint64, manifestURL string, rootPrivs ...ed25519.PrivateKey) string {
 	manifestURL = strings.TrimSpace(manifestURL)
-	msg := fmt.Sprintf("%s%d|%s", dohHintSignDomain, seq, manifestURL)
-	sig := ed25519.Sign(rootPriv, []byte(msg))
-	return fmt.Sprintf("v=salpfb1;seq=%d;url=%s;sig=%s", seq, manifestURL, base64.RawURLEncoding.EncodeToString(sig))
+	if !validFallbackURL(manifestURL) || strings.Contains(manifestURL, ";") || len(rootPrivs) == 0 {
+		return ""
+	}
+	msg := []byte(fmt.Sprintf("%s%d|%s", dohHintSignDomain, seq, manifestURL))
+	signatures := make([]string, 0, len(rootPrivs))
+	for _, key := range rootPrivs {
+		if len(key) != ed25519.PrivateKeySize {
+			return ""
+		}
+		signatures = append(signatures, base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, msg)))
+	}
+	return fmt.Sprintf("v=salpfb2;seq=%d;url=%s;sig=%s", seq, manifestURL, strings.Join(signatures, ","))
 }
 
-// ParseAndVerifyDoHTXTHint verifies a DNS TXT hint against any pinned offline root key.
-func ParseAndVerifyDoHTXTHint(txt string, trust *identity.TrustStore, minSeq uint64) (seq uint64, manifestURL string, err error) {
-	if trust == nil || len(trust.Roots()) == 0 {
+func ParseAndVerifyDoHTXTHint(txt string, trust *identity.TrustStore, minSeq uint64) (uint64, string, error) {
+	if trust == nil || len(txt) > 4096 {
+		return 0, "", ErrFallbackUntrusted
+	}
+	roots := trust.Roots()
+	if len(roots) < 2 {
 		return 0, "", ErrFallbackUntrusted
 	}
 	fields := map[string]string{}
 	for _, part := range strings.Split(strings.Trim(txt, `"`), ";") {
 		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
-		if ok {
-			fields[k] = v
+		if _, exists := fields[k]; !ok || exists {
+			return 0, "", ErrFallbackUntrusted
 		}
+		fields[k] = v
 	}
-	if fields["v"] != "salpfb1" || fields["url"] == "" || fields["sig"] == "" {
-		return 0, "", errors.New("updater: malformed DoH TXT hint")
+	if len(fields) != 4 || fields["v"] != "salpfb2" || !validFallbackURL(fields["url"]) {
+		return 0, "", ErrFallbackUntrusted
 	}
-	if _, err := fmt.Sscanf(fields["seq"], "%d", &seq); err != nil {
-		return 0, "", err
+	seq, err := strconv.ParseUint(fields["seq"], 10, 64)
+	if err != nil {
+		return 0, "", ErrFallbackUntrusted
 	}
 	if seq < minSeq {
 		return 0, "", ErrFallbackDowngrade
 	}
-	sig, err := base64.RawURLEncoding.DecodeString(fields["sig"])
-	if err != nil || len(sig) != ed25519.SignatureSize {
+	msg := []byte(fmt.Sprintf("%s%d|%s", dohHintSignDomain, seq, fields["url"]))
+	if !hasFallbackThreshold(roots, msg, strings.Split(fields["sig"], ",")) {
 		return 0, "", ErrFallbackUntrusted
 	}
-	msg := []byte(fmt.Sprintf("%s%d|%s", dohHintSignDomain, seq, fields["url"]))
-	for _, root := range trust.Roots() {
-		if ed25519.Verify(root, msg, sig) {
-			return seq, fields["url"], nil
+	return seq, fields["url"], nil
+}
+
+func hasFallbackThreshold(roots []ed25519.PublicKey, payload []byte, sigs []string) bool {
+	if len(roots) == 0 {
+		return false
+	}
+	decoded := make([][]byte, 0, len(sigs))
+	for _, sig := range sigs {
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(sig))
+		if err == nil && len(raw) == ed25519.SignatureSize {
+			decoded = append(decoded, raw)
 		}
 	}
-	return 0, "", ErrFallbackUntrusted
+	valid := 0
+	for _, root := range roots {
+		for _, sig := range decoded {
+			if ed25519.Verify(root, payload, sig) {
+				valid++
+				break
+			}
+		}
+	}
+	return valid >= (2*len(roots)+2)/3
+}
+
+func validFallbackURL(ref string) bool {
+	u, err := url.Parse(ref)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
+}
+
+func fallbackHTTPClient(hc *http.Client, timeout time.Duration, noRedirect bool) *http.Client {
+	if hc == nil {
+		hc = &http.Client{Timeout: timeout}
+	}
+	result := *hc
+	check := hc.CheckRedirect
+	result.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if noRedirect || !validFallbackURL(req.URL.String()) {
+			return http.ErrUseLastResponse
+		}
+		if len(via) >= 10 {
+			return errors.New("updater: too many fallback redirects")
+		}
+		if check != nil {
+			return check(req, via)
+		}
+		return nil
+	}
+	return &result
 }
 
 // FallbackResult summarizes an out-of-band recovery run.
@@ -351,10 +388,7 @@ func (c *FallbackClient) CheckAndRecover(ctx context.Context, p2pHealthy bool, f
 	if len(c.Mirrors) == 0 {
 		return nil, errors.New("updater: no fallback public mirrors configured")
 	}
-	hc := c.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 12 * time.Second}
-	}
+	hc := fallbackHTTPClient(c.HTTPClient, 12*time.Second, false)
 	now := time.Now()
 	if c.NowFn != nil {
 		now = c.NowFn()
@@ -436,6 +470,9 @@ func (c *FallbackClient) CheckAndRecover(ctx context.Context, p2pHealthy bool, f
 }
 
 func fetchFallbackManifest(ctx context.Context, hc *http.Client, url string) (*FallbackBundle, error) {
+	if !validFallbackURL(url) {
+		return nil, errors.New("updater: fallback mirror requires HTTPS")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -491,6 +528,9 @@ func (c *FallbackClient) downloadVerifiedArtifact(ctx context.Context, hc *http.
 			var gotChunk []byte
 			for _, ws := range b.WebSeedBaseURLs {
 				ws = strings.TrimRight(strings.TrimSpace(ws), "/")
+				if !validFallbackURL(ws) {
+					continue
+				}
 				req, err := http.NewRequestWithContext(ctx, http.MethodGet, ws+"/"+ch, nil)
 				if err != nil {
 					continue
@@ -530,6 +570,9 @@ func (c *FallbackClient) downloadVerifiedArtifact(ctx context.Context, hc *http.
 
 	// Fallback to whole-binary mirror URLs (e.g. GitHub Releases / GitLab Releases).
 	for _, u := range b.ArtifactURLs {
+		if !validFallbackURL(strings.TrimSpace(u)) {
+			continue
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSpace(u), nil)
 		if err != nil {
 			continue
@@ -594,10 +637,7 @@ func (c *FallbackClient) CheckMirrors(ctx context.Context, localSeq uint64) (map
 		return nil, ErrFallbackUntrusted
 	}
 	var best *FallbackBundle
-	hc := c.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	}
+	hc := fallbackHTTPClient(c.HTTPClient, 3*time.Second, true)
 	now := time.Now()
 	if c.NowFn != nil {
 		now = c.NowFn()

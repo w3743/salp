@@ -27,6 +27,7 @@ type ConnectivityProfile struct {
 type GradeOptions struct {
 	Seeds            []string
 	ForcedCoreSeed   bool
+	AllowEdgeRelay   bool
 	OnACPower        *bool
 	IsMeteredLink    *bool
 	MeasuredUpBps    uint64
@@ -106,7 +107,7 @@ func DiscoverGlobalIPv6(listFn func() ([]net.Addr, error)) ([]string, bool, erro
 }
 
 // EvaluateNodeGrade inspects the host's IPv6 reachability, dual-stack capability,
-// power/metered state, and promotes capable home terminals to routing.RoleEdgeRelay.
+// and power/metered state. Relay promotion requires explicit opt-in via options.
 func EvaluateNodeGrade(ctx context.Context, seeds []string) (ConnectivityProfile, routing.NodeRole, error) {
 	return EvaluateNodeGradeWithOptions(ctx, GradeOptions{Seeds: seeds})
 }
@@ -166,7 +167,7 @@ func EvaluateNodeGradeWithOptions(ctx context.Context, opts GradeOptions) (Conne
 		return prof, routing.RoleCoreSeed, nil
 	}
 	// Never burden battery-powered, metered-hotspot, or low-uplink terminals with 3rd-party relay load.
-	if !prof.OnACPower || prof.IsMeteredLink || prof.MeasuredUpBps < minEdgeRelayUploadBps {
+	if !opts.AllowEdgeRelay || !prof.OnACPower || prof.IsMeteredLink || prof.MeasuredUpBps < minEdgeRelayUploadBps {
 		return prof, routing.RoleLeaf, nil
 	}
 	if prof.HasGlobalIPv6 && (prof.IPv6InboundDirect || prof.IPv6Punchable) {
