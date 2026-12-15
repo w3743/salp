@@ -1,6 +1,6 @@
 # 樽海鞘（Salp）
 
-[贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全策略](SECURITY.md) · [发布与外部托管](docs/RELEASE_AND_HOSTING.md) · [许可证（AGPL-3.0）](LICENSE)
+[项目管理](docs/PROJECT_MANAGEMENT.md) · [贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全策略](SECURITY.md) · [发布与外部托管](docs/RELEASE_AND_HOSTING.md) · [许可证（AGPL-3.0）](LICENSE)
 
 樽海鞘（Salp）是一个基于 Go 与 `wazero` 的跨平台、无中心网络基础设施与插件平台。所有节点默认接入同一全局网络，支持官方与社区插件、IPv6 终端流量卸载、多终端 CAS 分片分发、WASM 去中心化建站（`*.salp.localhost`）以及基于免费公开托管的带外应急更新。
 
