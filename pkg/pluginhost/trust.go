@@ -38,17 +38,18 @@ var ErrOfficialThresholdNotMet = errors.New("pluginhost: official signature thre
 var ErrRevoked = errors.New("pluginhost: revoked")
 
 type canonicalManifest struct {
-	PluginID        string         `json:"plugin_id"`
-	Name            string         `json:"name"`
-	Version         string         `json:"version"`
-	RuntimeType     int32          `json:"runtime_type"`
-	ProtocolIDs     []string       `json:"protocol_ids"`
-	Capabilities    []canonicalCap `json:"capabilities"`
-	MinCoreVersion  string         `json:"min_core_version"`
-	ArtifactSHA256  string         `json:"artifact_sha256"`
-	ArtifactSize    uint64         `json:"artifact_size"`
-	PublisherPubkey string         `json:"publisher_pubkey"`
-	AdmissionCert   string         `json:"admission_cert"`
+	PluginID        string          `json:"plugin_id"`
+	Name            string          `json:"name"`
+	Version         string          `json:"version"`
+	RuntimeType     int32           `json:"runtime_type"`
+	ProtocolIDs     []string        `json:"protocol_ids"`
+	Capabilities    []canonicalCap  `json:"capabilities"`
+	MinCoreVersion  string          `json:"min_core_version"`
+	ArtifactSHA256  string          `json:"artifact_sha256"`
+	ArtifactSize    uint64          `json:"artifact_size"`
+	PublisherPubkey string          `json:"publisher_pubkey"`
+	AdmissionCert   string          `json:"admission_cert"`
+	AgentTools      []*pb.AgentTool `json:"agent_tools,omitempty"`
 }
 
 type canonicalCap struct {
@@ -78,6 +79,7 @@ func CanonicalManifestBytes(m *pb.PluginManifest) ([]byte, error) {
 		ArtifactSize:    m.GetArtifactSize(),
 		PublisherPubkey: base64.RawURLEncoding.EncodeToString(m.GetPublisherPubkey()),
 		AdmissionCert:   base64.RawURLEncoding.EncodeToString(m.GetAdmissionCert()),
+		AgentTools:      m.GetAgentTools(),
 	})
 }
 

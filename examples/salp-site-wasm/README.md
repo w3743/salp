@@ -12,6 +12,6 @@
 
 ```bash
 tinygo build -o plugin.wasm -target=wasm .
-salpctl plugin pack --dir . --id myblog --version 1.0.0
-salpctl plugin publish --dir .
+salp plugin pack --dir . --id myblog --version 1.0.0
+salp plugin publish --dir .
 ```

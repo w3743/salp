@@ -13,8 +13,11 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -22,6 +25,9 @@ import (
 )
 
 const (
+	FallbackSchemaV1      = "salp-fallback-v1"
+	FallbackSchemaV2      = "salp-fallback-v2"
+	fallbackV2SignDomain  = "SALP-FALLBACK-V2:"
 	fallbackSignDomain    = "SALP-FALLBACK-V1:"
 	dohHintSignDomain     = "SALP-DOH-HINT-V1:"
 	maxFallbackBundleSize = 512 * 1024        // 512 KiB max signed fallback JSON
@@ -47,21 +53,90 @@ const (
 // GitHub Pages, GitLab Pages, Cloudflare R2). Authenticity and anti-downgrade are
 // enforced strictly via 2/3 offline root threshold signatures and monotonic Sequence.
 type FallbackBundle struct {
-	Schema           string   `json:"schema"`
-	CoreVersion      string   `json:"core_version"`
-	Sequence         uint64   `json:"sequence"`
-	MinCompatibleSeq uint64   `json:"min_compatible_seq"`
-	Platform         string   `json:"platform"`
-	Arch             string   `json:"arch"`
-	BootstrapPeers   []string `json:"bootstrap_peers,omitempty"`
-	ArtifactSHA256   string   `json:"artifact_sha256,omitempty"`
-	ArtifactSize     uint64   `json:"artifact_size,omitempty"`
-	ChunkHashes      []string `json:"chunk_hashes,omitempty"`
-	ArtifactURLs     []string `json:"artifact_urls,omitempty"`
-	WebSeedBaseURLs  []string `json:"web_seed_base_urls,omitempty"`
-	IssuedAtUnix     int64    `json:"issued_at_unix"`
-	ExpiresAtUnix    int64    `json:"expires_at_unix"`
-	RootSignatures   []string `json:"root_signatures"` // base64url Ed25519 signatures
+	Schema           string                      `json:"schema"`
+	CoreVersion      string                      `json:"core_version"`
+	Sequence         uint64                      `json:"sequence"`
+	MinCompatibleSeq uint64                      `json:"min_compatible_seq"`
+	Platform         string                      `json:"platform"`
+	Arch             string                      `json:"arch"`
+	BootstrapPeers   []string                    `json:"bootstrap_peers,omitempty"`
+	ArtifactSHA256   string                      `json:"artifact_sha256,omitempty"`
+	ArtifactSize     uint64                      `json:"artifact_size,omitempty"`
+	ChunkHashes      []string                    `json:"chunk_hashes,omitempty"`
+	ArtifactURLs     []string                    `json:"artifact_urls,omitempty"`
+	WebSeedBaseURLs  []string                    `json:"web_seed_base_urls,omitempty"`
+	IssuedAtUnix     int64                       `json:"issued_at_unix"`
+	ExpiresAtUnix    int64                       `json:"expires_at_unix"`
+	Artifacts        map[string]FallbackArtifact `json:"artifacts,omitempty"`
+	RootSignatures   []string                    `json:"root_signatures"` // base64url Ed25519 signatures
+}
+
+// FallbackArtifact is a platform-specific binary in a signed v2 manifest.
+type FallbackArtifact struct {
+	SHA256       string   `json:"artifact_sha256"`
+	Size         uint64   `json:"artifact_size"`
+	ChunkHashes  []string `json:"chunk_hashes,omitempty"`
+	ArtifactURLs []string `json:"artifact_urls,omitempty"`
+	WebSeeds     []string `json:"webseeds,omitempty"`
+}
+
+type canonicalFallbackV2 struct {
+	Schema           string                      `json:"schema"`
+	CoreVersion      string                      `json:"core_version"`
+	Sequence         uint64                      `json:"sequence"`
+	MinCompatibleSeq uint64                      `json:"min_compatible_seq"`
+	BootstrapPeers   []string                    `json:"bootstrap_peers"`
+	Artifacts        map[string]FallbackArtifact `json:"artifacts"`
+	IssuedAtUnix     int64                       `json:"issued_at_unix"`
+	ExpiresAtUnix    int64                       `json:"expires_at_unix"`
+}
+
+func FallbackTargetSupported(target string) bool {
+	switch target {
+	case "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64", "darwin/arm64":
+		return true
+	}
+	return false
+}
+
+func validateFallbackV2(b *FallbackBundle) error {
+	if b.Platform != "" || b.Arch != "" || b.ArtifactSHA256 != "" || b.ArtifactSize != 0 || len(b.ChunkHashes)+len(b.ArtifactURLs)+len(b.WebSeedBaseURLs) != 0 {
+		return errors.New("updater: v2 must not contain legacy artifact fields")
+	}
+	if b.Sequence == 0 || b.MinCompatibleSeq > b.Sequence || b.CoreVersion == "" || len(b.Artifacts) == 0 {
+		return errors.New("updater: v2 requires a version, valid sequence and at least one artifact")
+	}
+	for target, a := range b.Artifacts {
+		if !FallbackTargetSupported(target) || a.Size == 0 || a.Size > maxFallbackBinarySize || !ValidChunkHash(a.SHA256) || (len(a.ArtifactURLs) == 0 && (len(a.ChunkHashes) == 0 || len(a.WebSeeds) == 0)) {
+			return fmt.Errorf("updater: invalid fallback artifact for %q", target)
+		}
+		for _, h := range a.ChunkHashes {
+			if !ValidChunkHash(h) {
+				return fmt.Errorf("updater: invalid chunk hash for %q", target)
+			}
+		}
+		for _, ref := range append(append([]string(nil), a.ArtifactURLs...), a.WebSeeds...) {
+			u, err := url.Parse(ref)
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+				return fmt.Errorf("updater: invalid HTTPS mirror URL for %q", target)
+			}
+		}
+	}
+	return nil
+}
+
+func (b *FallbackBundle) artifactFor(platform, arch string) (*FallbackBundle, bool) {
+	if b.Schema == FallbackSchemaV1 {
+		return b, (b.Platform == "" || b.Platform == platform) && (b.Arch == "" || b.Arch == arch)
+	}
+	a, ok := b.Artifacts[platform+"/"+arch]
+	if !ok {
+		return b, false
+	}
+	local := *b
+	local.ArtifactSHA256, local.ArtifactSize = a.SHA256, a.Size
+	local.ChunkHashes, local.ArtifactURLs, local.WebSeedBaseURLs = a.ChunkHashes, a.ArtifactURLs, a.WebSeeds
+	return &local, true
 }
 
 type canonicalFallbackPayload struct {
@@ -85,6 +160,19 @@ type canonicalFallbackPayload struct {
 func CanonicalFallbackBytes(b *FallbackBundle) ([]byte, error) {
 	if b == nil {
 		return nil, errors.New("updater: nil fallback bundle")
+	}
+	if b.Schema == FallbackSchemaV2 {
+		if err := validateFallbackV2(b); err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(canonicalFallbackV2{Schema: b.Schema, CoreVersion: b.CoreVersion, Sequence: b.Sequence, MinCompatibleSeq: b.MinCompatibleSeq, BootstrapPeers: append([]string(nil), b.BootstrapPeers...), Artifacts: b.Artifacts, IssuedAtUnix: b.IssuedAtUnix, ExpiresAtUnix: b.ExpiresAtUnix})
+		if err != nil {
+			return nil, err
+		}
+		return append([]byte(fallbackV2SignDomain), raw...), nil
+	}
+	if (b.Schema != "" && b.Schema != FallbackSchemaV1) || len(b.Artifacts) != 0 {
+		return nil, errors.New("updater: invalid v1 fallback schema")
 	}
 	raw, err := json.Marshal(canonicalFallbackPayload{
 		Schema:           "salp-fallback-v1",
@@ -113,7 +201,9 @@ func SignFallbackBundle(b *FallbackBundle, rootPrivs ...ed25519.PrivateKey) erro
 	if b == nil || len(rootPrivs) == 0 {
 		return errors.New("updater: bundle and at least one root key required")
 	}
-	b.Schema = "salp-fallback-v1"
+	if b.Schema == "" {
+		b.Schema = FallbackSchemaV1
+	}
 	payload, err := CanonicalFallbackBytes(b)
 	if err != nil {
 		return err
@@ -132,7 +222,7 @@ func VerifyFallbackBundle(b *FallbackBundle, trust *identity.TrustStore, minAllo
 	if b == nil || trust == nil {
 		return ErrFallbackUntrusted
 	}
-	if b.Schema != "salp-fallback-v1" {
+	if b.Schema != FallbackSchemaV1 && b.Schema != FallbackSchemaV2 {
 		return fmt.Errorf("%w: unsupported schema %q", ErrFallbackUntrusted, b.Schema)
 	}
 	roots := trust.Roots()
@@ -273,6 +363,12 @@ func (c *FallbackClient) CheckAndRecover(ctx context.Context, p2pHealthy bool, f
 	// Shuffle public mirrors so no single free provider becomes a hard point of failure.
 	order := append([]string(nil), c.Mirrors...)
 	rand.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
+	// Prefer the v2 manifest across providers; only then try legacy mirrors.
+	isV2 := func(ref string) bool {
+		u, err := url.Parse(strings.TrimSpace(ref))
+		return err == nil && filepath.Base(u.Path) == "official-fallback-v2.json"
+	}
+	sort.SliceStable(order, func(i, j int) bool { return isV2(order[i]) && !isV2(order[j]) })
 
 	var lastErr error
 	for _, mirrorURL := range order {
@@ -292,7 +388,8 @@ func (c *FallbackClient) CheckAndRecover(ctx context.Context, p2pHealthy bool, f
 
 		// Case 1: Current binary version is still up-to-date (or compatible when only P2P seeds moved)
 		// and no newer sequence binary is published -> hot-recover bootstrap peers in 2 KB!
-		if bundle.Sequence == localSeq || (bundle.ArtifactSHA256 == "" && localSeq >= bundle.MinCompatibleSeq) {
+		selected, targetMatch := bundle.artifactFor(runtime.GOOS, runtime.GOARCH)
+		if bundle.Sequence == localSeq || ((!targetMatch || selected.ArtifactSHA256 == "") && localSeq >= bundle.MinCompatibleSeq) {
 			return &FallbackResult{
 				Action:         FallbackActionBootstrapRecovered,
 				MirrorUsed:     mirrorURL,
@@ -304,7 +401,11 @@ func (c *FallbackClient) CheckAndRecover(ctx context.Context, p2pHealthy bool, f
 
 		// Case 2: Newer sequence binary exists -> fetch via WebSeed chunks or full mirror URL,
 		// strictly verifying SHA-256 before staging to disk for A/B slot activation.
-		artifact, err := c.downloadVerifiedArtifact(ctx, hc, bundle)
+		if !targetMatch {
+			lastErr = fmt.Errorf("updater: fallback artifact not found for %s/%s", runtime.GOOS, runtime.GOARCH)
+			continue
+		}
+		artifact, err := c.downloadVerifiedArtifact(ctx, hc, selected)
 		if err != nil {
 			lastErr = err
 			continue
@@ -363,7 +464,7 @@ func fetchFallbackManifest(ctx context.Context, hc *http.Client, url string) (*F
 
 func (c *FallbackClient) downloadVerifiedArtifact(ctx context.Context, hc *http.Client, b *FallbackBundle) ([]byte, error) {
 	wantHash := strings.ToLower(strings.TrimSpace(b.ArtifactSHA256))
-	if !ValidChunkHash(wantHash) {
+	if !ValidChunkHash(wantHash) || b.ArtifactSize > maxFallbackBinarySize {
 		return nil, errors.New("updater: invalid artifact_sha256 in fallback bundle")
 	}
 
@@ -373,8 +474,16 @@ func (c *FallbackClient) downloadVerifiedArtifact(ctx context.Context, hc *http.
 		allOK := true
 		for _, ch := range b.ChunkHashes {
 			ch = strings.ToLower(strings.TrimSpace(ch))
+			if !ValidChunkHash(ch) {
+				allOK = false
+				break
+			}
 			if c.ChunkStore != nil {
 				if cached, err := c.ChunkStore.Get(ch); err == nil {
+					if len(cached) > maxFallbackBinarySize-assembled.Len() {
+						allOK = false
+						break
+					}
 					assembled.Write(cached)
 					continue
 				}
@@ -392,7 +501,7 @@ func (c *FallbackClient) downloadVerifiedArtifact(ctx context.Context, hc *http.
 				}
 				raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
 				_ = resp.Body.Close()
-				if rErr != nil || resp.StatusCode != http.StatusOK {
+				if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > 4<<20 {
 					continue
 				}
 				sum := sha256.Sum256(raw)
@@ -404,7 +513,7 @@ func (c *FallbackClient) downloadVerifiedArtifact(ctx context.Context, hc *http.
 					break
 				}
 			}
-			if gotChunk == nil {
+			if gotChunk == nil || len(gotChunk) > maxFallbackBinarySize-assembled.Len() {
 				allOK = false
 				break
 			}
@@ -476,4 +585,38 @@ func atomicWriteFallbackArtifact(path string, data []byte) error {
 	}
 	cleanup = false
 	return nil
+}
+
+// CheckMirrors verifies configured manifests without downloading artifacts,
+// altering bootstrap peers or writing to disk.
+func (c *FallbackClient) CheckMirrors(ctx context.Context, localSeq uint64) (map[string]any, error) {
+	if c.Trust == nil {
+		return nil, ErrFallbackUntrusted
+	}
+	var best *FallbackBundle
+	hc := c.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	now := time.Now()
+	if c.NowFn != nil {
+		now = c.NowFn()
+	}
+	for _, ref := range c.Mirrors {
+		if ctx.Err() != nil {
+			break
+		}
+		b, err := fetchFallbackManifest(ctx, hc, ref)
+		if err != nil || VerifyFallbackBundle(b, c.Trust, localSeq, now) != nil {
+			continue
+		}
+		if best == nil || b.Sequence > best.Sequence || (b.Sequence == best.Sequence && len(b.Artifacts) > len(best.Artifacts)) {
+			best = b
+		}
+	}
+	if best == nil {
+		return nil, ErrFallbackUntrusted
+	}
+	_, match := best.artifactFor(runtime.GOOS, runtime.GOARCH)
+	return map[string]any{"sequence": best.Sequence, "version": best.CoreVersion, "platform": runtime.GOOS + "/" + runtime.GOARCH, "artifact_available": match}, nil
 }

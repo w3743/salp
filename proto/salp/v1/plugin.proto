@@ -27,6 +27,15 @@ message Capability {
   string scope = 2;
 }
 
+// AgentTool declares a signed WASM JSON tool and its entry point.
+message AgentTool {
+  string name = 1;
+  string description = 2;
+  string input_schema = 3;
+  string risk_level = 4;
+  string entry = 5;
+}
+
 // PluginManifest is the signed metadata distributed for every plugin.
 message PluginManifest {
   string plugin_id = 1;
@@ -42,6 +51,7 @@ message PluginManifest {
   bytes admission_cert = 11;
   repeated bytes official_sig_chain = 12;
   bytes publisher_sig = 13;
+  repeated AgentTool agent_tools = 14;
 }
 
 // PluginRecord is the host-side installation record.

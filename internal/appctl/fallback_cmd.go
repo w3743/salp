@@ -1,4 +1,4 @@
-package main
+package appctl
 
 import (
 	"crypto/ed25519"
@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -49,6 +50,7 @@ func fallbackDevCommand(args []string) error {
 func fallbackPackMirror(args []string) error {
 	fs := flag.NewFlagSet("fallback pack-mirror", flag.ContinueOnError)
 	artifactPath := fs.String("artifact", "", "path to sealed release binary")
+	buildDir := fs.String("build-dir", "", "multi-platform build directory with <os>-<arch>/salp[.exe]")
 	version := fs.String("version", "", "release semantic version")
 	seq := fs.Uint64("seq", 0, "monotonically increasing release sequence")
 	minCompat := fs.Uint64("min-compat-seq", 0, "minimum compatible sequence for bootstrap-only recovery")
@@ -66,60 +68,127 @@ func fallbackPackMirror(args []string) error {
 	if *version == "" || *seq == 0 || *outDir == "" {
 		return errors.New("--version, --seq, and --out-dir are required")
 	}
+	if fs.NArg() != 0 || *ttlDays < 1 || *ttlDays > 3650 || *minCompat > *seq {
+		return errors.New("invalid trailing arguments, validity window, or compatibility sequence")
+	}
+	if *buildDir != "" && (*artifactPath != "" || len(artifactURLs) != 0 || len(webSeeds) == 0) {
+		return errors.New("--build-dir requires --webseed and cannot be combined with --artifact or --artifact-url")
+	}
 	if err := os.MkdirAll(filepath.Join(*outDir, "cas"), 0o755); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
 	b := updater.FallbackBundle{
-		Schema:           "salp-fallback-v1",
-		CoreVersion:      *version,
-		Sequence:         *seq,
-		MinCompatibleSeq: *minCompat,
-		Platform:         *platform,
-		Arch:             *arch,
-		BootstrapPeers:   peers,
-		ArtifactURLs:     artifactURLs,
-		WebSeedBaseURLs:  webSeeds,
-		IssuedAtUnix:     now.Unix(),
-		ExpiresAtUnix:    now.Add(time.Duration(*ttlDays) * 24 * time.Hour).Unix(),
+		Schema: updater.FallbackSchemaV1, CoreVersion: *version, Sequence: *seq, MinCompatibleSeq: *minCompat,
+		BootstrapPeers: peers, IssuedAtUnix: now.Unix(), ExpiresAtUnix: now.AddDate(0, 0, *ttlDays).Unix(),
 	}
-	if *artifactPath != "" {
-		raw, err := os.ReadFile(*artifactPath)
+	filename := "official-fallback.json"
+	chunkCount := 0
+	if *buildDir != "" {
+		filename = "official-fallback-v2.json"
+		b.Schema = updater.FallbackSchemaV2
+		b.Artifacts = make(map[string]updater.FallbackArtifact)
+		entries, err := os.ReadDir(*buildDir)
 		if err != nil {
 			return err
 		}
-		sum := sha256.Sum256(raw)
-		b.ArtifactSHA256 = hex.EncodeToString(sum[:])
-		b.ArtifactSize = uint64(len(raw))
-		const chunkSz = 256 * 1024
-		for off := 0; off < len(raw); off += chunkSz {
-			end := off + chunkSz
-			if end > len(raw) {
-				end = len(raw)
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
 			}
-			cSum := sha256.Sum256(raw[off:end])
-			cHash := hex.EncodeToString(cSum[:])
-			b.ChunkHashes = append(b.ChunkHashes, cHash)
-			if err := os.WriteFile(filepath.Join(*outDir, "cas", cHash), raw[off:end], 0o644); err != nil {
+			target := strings.Replace(entry.Name(), "-", "/", 1)
+			if !updater.FallbackTargetSupported(target) {
+				continue
+			}
+			binary := "salp"
+			if strings.HasPrefix(target, "windows/") {
+				binary += ".exe"
+			}
+			a, err := packFallbackArtifact(filepath.Join(*buildDir, entry.Name(), binary), *outDir)
+			if err != nil {
+				return fmt.Errorf("%s: %w", target, err)
+			}
+			a.WebSeeds = webSeeds
+			b.Artifacts[target] = a
+			chunkCount += len(a.ChunkHashes)
+		}
+	} else {
+		b.Platform, b.Arch = *platform, *arch
+		b.ArtifactURLs, b.WebSeedBaseURLs = artifactURLs, webSeeds
+		if *artifactPath != "" {
+			a, err := packFallbackArtifact(*artifactPath, *outDir)
+			if err != nil {
 				return err
 			}
+			b.ArtifactSHA256, b.ArtifactSize, b.ChunkHashes = a.SHA256, a.Size, a.ChunkHashes
+			chunkCount = len(a.ChunkHashes)
 		}
+	}
+	if _, err := updater.CanonicalFallbackBytes(&b); err != nil {
+		return err
 	}
 	outJSON, err := json.MarshalIndent(b, "", "  ")
 	if err != nil {
 		return err
 	}
-	dst := filepath.Join(*outDir, "official-fallback.json")
+	dst := filepath.Join(*outDir, filename)
 	if err := os.WriteFile(dst, append(outJSON, '\n'), 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("packed fallback mirror tree -> %s (%d CAS chunks)\n", dst, len(b.ChunkHashes))
+	fmt.Printf("packed fallback mirror tree -> %s (%d CAS chunks)\n", dst, chunkCount)
 	return nil
+}
+
+func packFallbackArtifact(path, outDir string) (updater.FallbackArtifact, error) {
+	var a updater.FallbackArtifact
+	f, err := os.Open(path)
+	if err != nil {
+		return a, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return a, err
+	}
+	const limit = 256 << 20
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
+		return a, errors.New("expected a non-empty binary no larger than 256 MiB")
+	}
+	full := sha256.New()
+	buf := make([]byte, 256<<10)
+	for {
+		n, err := io.ReadFull(f, buf)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return a, err
+		}
+		if n > 0 {
+			a.Size += uint64(n)
+			if a.Size > limit {
+				return a, errors.New("binary exceeds 256 MiB")
+			}
+			chunk := buf[:n]
+			_, _ = full.Write(chunk)
+			sum := sha256.Sum256(chunk)
+			hash := hex.EncodeToString(sum[:])
+			if err := os.WriteFile(filepath.Join(outDir, "cas", hash), chunk, 0o644); err != nil {
+				return a, err
+			}
+			a.ChunkHashes = append(a.ChunkHashes, hash)
+		}
+		if err != nil {
+			break
+		}
+	}
+	if a.Size != uint64(info.Size()) {
+		return a, errors.New("binary size changed during packing")
+	}
+	a.SHA256 = hex.EncodeToString(full.Sum(nil))
+	return a, nil
 }
 
 func fallbackSignMirror(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: salpctl fallback sign-mirror <official-fallback.json> --key=<seed>...")
+		return errors.New("usage: salp fallback sign-mirror <official-fallback.json> --key=<seed>...")
 	}
 	manifestPath := args[0]
 	fs := flag.NewFlagSet("fallback sign-mirror", flag.ContinueOnError)
@@ -174,7 +243,7 @@ func fallbackSignMirror(args []string) error {
 
 func fallbackVerifyMirror(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: salpctl fallback verify-mirror <official-fallback.json> --root=<pubkey>...")
+		return errors.New("usage: salp fallback verify-mirror <official-fallback.json> --root=<pubkey>...")
 	}
 	manifestPath := args[0]
 	fs := flag.NewFlagSet("fallback verify-mirror", flag.ContinueOnError)

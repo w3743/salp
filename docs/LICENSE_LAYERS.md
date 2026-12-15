@@ -8,7 +8,7 @@ reuse without copyleft obligations.
 | :--- | :--- | :--- |
 | `proto/` | Apache-2.0 (see `proto/LICENSE`) | Protobuf contracts are a stable public interface. |
 | `specs/` | Apache-2.0 (see `specs/LICENSE`) | Protocol specifications and test vectors are public standards material. |
-| Plugin development SDK / templates (`examples/`, `salpctl plugin init` output) | Apache-2.0 | Community developers must be able to build and publish plugins freely. |
+| Plugin development SDK / templates (`examples/`, `salp plugin init` output) | Apache-2.0 | Community developers must be able to build and publish plugins freely. |
 | `pkg/transport/easytier/` | LGPL-3.0 | Stays strictly at the EasyTier adapter boundary; no EasyTier types leak into other packages. |
 | `plugins/im`, `voice`, `drive`, `ledger`, `webui`, `tunnel`, `socks5` and the integrated desktop distribution | AGPL-3.0 (see root `LICENSE`) | Official collaboration features and the integrated single-file distribution. |
 | Remaining root host/backbone code | AGPL-3.0 | Host implementation that combines with the official plugins. |

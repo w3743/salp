@@ -8,9 +8,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -54,8 +56,8 @@ func TestFallbackSilentWhenP2PHealthyAndRecoversDespiteCompromisedMirror(t *test
 		forged := &FallbackBundle{
 			CoreVersion:    "9.9.9-trojan",
 			Sequence:       99,
-			Platform:       "linux",
-			Arch:           "amd64",
+			Platform:       runtime.GOOS,
+			Arch:           runtime.GOARCH,
 			ArtifactSHA256: strings.Repeat("a", 64),
 			IssuedAtUnix:   now.Add(-time.Hour).Unix(),
 			ExpiresAtUnix:  now.Add(24 * time.Hour).Unix(),
@@ -89,8 +91,8 @@ func TestFallbackSilentWhenP2PHealthyAndRecoversDespiteCompromisedMirror(t *test
 			CoreVersion:      "2.1.0",
 			Sequence:         18,
 			MinCompatibleSeq: 17,
-			Platform:         "linux",
-			Arch:             "amd64",
+			Platform:         runtime.GOOS,
+			Arch:             runtime.GOARCH,
 			BootstrapPeers:   []string{"udp://[2408:8207:1::1]:11010"},
 			ArtifactSHA256:   binHash,
 			ArtifactSize:     uint64(len(newBinary)),
@@ -166,5 +168,69 @@ func TestFallbackSilentWhenP2PHealthyAndRecoversDespiteCompromisedMirror(t *test
 	gotSeq, gotURL, err := ParseAndVerifyDoHTXTHint(txt, trust, 17)
 	if err != nil || gotSeq != 18 || gotURL != goodMirror.URL+"/index.json" {
 		t.Fatalf("DoH TXT hint verify failed: seq=%d url=%s err=%v", gotSeq, gotURL, err)
+	}
+}
+
+func TestFallbackV2SelectsAndVerifiesHostArtifact(t *testing.T) {
+	target := runtime.GOOS + "/" + runtime.GOARCH
+	if !FallbackTargetSupported(target) {
+		t.Skip("host is outside the release matrix")
+	}
+	trust := identity.NewTrustStore()
+	var signers []ed25519.PrivateKey
+	for i := 0; i < 3; i++ {
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := trust.AddRoot(pub); err != nil {
+			t.Fatal(err)
+		}
+		if i < 2 {
+			signers = append(signers, key)
+		}
+	}
+	local := []byte("local platform binary")
+	other := []byte("different platform binary")
+	otherTarget := "windows/amd64"
+	if target == otherTarget {
+		otherTarget = "linux/arm64"
+	}
+	var legacyHits, otherHits atomic.Int32
+	var manifest []byte
+	mux := http.NewServeMux()
+	mux.HandleFunc("/official-fallback-v2.json", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(manifest) })
+	mux.HandleFunc("/official-fallback.json", func(w http.ResponseWriter, r *http.Request) { legacyHits.Add(1); http.NotFound(w, r) })
+	mux.HandleFunc("/right", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(local) })
+	mux.HandleFunc("/wrong", func(w http.ResponseWriter, r *http.Request) { otherHits.Add(1); _, _ = w.Write(other) })
+	server := httptest.NewTLSServer(mux)
+	defer server.Close()
+	makeArtifact := func(data []byte, path string) FallbackArtifact {
+		h := sha256.Sum256(data)
+		return FallbackArtifact{SHA256: hex.EncodeToString(h[:]), Size: uint64(len(data)), ArtifactURLs: []string{server.URL + path}}
+	}
+	now := time.Now()
+	b := FallbackBundle{Schema: FallbackSchemaV2, CoreVersion: "2.2.0", Sequence: 5, MinCompatibleSeq: 4, IssuedAtUnix: now.Unix(), ExpiresAtUnix: now.Add(time.Hour).Unix(),
+		Artifacts: map[string]FallbackArtifact{target: makeArtifact(local, "/right"), otherTarget: makeArtifact(other, "/wrong")}}
+	if err := SignFallbackBundle(&b, signers...); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if manifest, err = json.Marshal(b); err != nil {
+		t.Fatal(err)
+	}
+	client := FallbackClient{Trust: trust, HTTPClient: server.Client(), StageDir: t.TempDir(), Mirrors: []string{server.URL + "/official-fallback.json", server.URL + "/official-fallback-v2.json"}}
+	got, err := client.CheckAndRecover(context.Background(), false, true, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(got.StagedPath)
+	if err != nil || !bytes.Equal(data, local) || got.Action != FallbackActionArtifactStaged || legacyHits.Load() != 0 || otherHits.Load() != 0 {
+		t.Fatalf("result=%+v, data=%q, error=%v (legacy=%d other=%d)", got, data, err, legacyHits.Load(), otherHits.Load())
+	}
+	// Even a non-local entry must be covered by the signature.
+	b.Artifacts[otherTarget] = makeArtifact(other, "/changed")
+	if err := VerifyFallbackBundle(&b, trust, 4, now); !errors.Is(err, ErrFallbackUntrusted) {
+		t.Fatalf("tampered entry accepted: %v", err)
 	}
 }

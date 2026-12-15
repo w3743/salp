@@ -1,36 +1,20 @@
-# Cross-build Salp 2.0 daemon, CLI and desktop single-file binary.
-# Usage (from repository root): pwsh ./scripts/build-cross.ps1 [-OutDir dist/cross]
 param([string]$OutDir = "dist/cross")
-
 $ErrorActionPreference = "Stop"
-$moduleRoot = Split-Path -Parent $PSScriptRoot
-Push-Location $moduleRoot
+$old = @($env:GOOS,$env:GOARCH,$env:CGO_ENABLED)
+$version = if ($env:SALP_VERSION) { $env:SALP_VERSION } else { "dev" }
+Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
-    $targets = @(
-        @{ OS = "linux"; Arch = "amd64" },
-        @{ OS = "linux"; Arch = "arm64" },
-        @{ OS = "windows"; Arch = "amd64" },
-        @{ OS = "windows"; Arch = "arm64" }
-    )
-    foreach ($t in $targets) {
-        $env:GOOS = $t.OS
-        $env:GOARCH = $t.Arch
-        $dir = Join-Path $OutDir ($t.OS + "-" + $t.Arch)
+    $env:CGO_ENABLED = "0"
+    foreach ($target in @("linux/amd64","linux/arm64","windows/amd64","windows/arm64","darwin/arm64")) {
+        $env:GOOS,$env:GOARCH = $target.Split("/")
+        $dir = Join-Path $OutDir ($target.Replace("/","-"))
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        $ext = if ($t.OS -eq "windows") { ".exe" } else { "" }
-        go build -trimpath -ldflags "-s -w" -o (Join-Path $dir ("salpd" + $ext)) ./cmd/salpd
-        if ($LASTEXITCODE -ne 0) { throw "salpd build failed for $($t.OS)/$($t.Arch)" }
-        go build -trimpath -ldflags "-s -w" -o (Join-Path $dir ("salpctl" + $ext)) ./cmd/salpctl
-        if ($LASTEXITCODE -ne 0) { throw "salpctl build failed for $($t.OS)/$($t.Arch)" }
-        $desktopArgs = @("build", "-trimpath", "-ldflags", "-s -w", "-o", (Join-Path $dir ("salp-desktop" + $ext)))
-        if ($t.OS -eq "windows") { $desktopArgs += "-tags"; $desktopArgs += "builtin_official_plugins" }
-        $desktopArgs += "./cmd/salp-desktop"
-        go @desktopArgs
-        if ($LASTEXITCODE -ne 0) { throw "salp-desktop build failed for $($t.OS)/$($t.Arch)" }
-        Write-Host "OK $($t.OS)/$($t.Arch) -> $dir"
+        $name = if ($env:GOOS -eq "windows") { "salp.exe" } else { "salp" }
+        go build -trimpath -tags builtin_official_plugins -ldflags "-s -w -X github.com/w3743/salp/internal/agentcli.Version=$version" -o (Join-Path $dir $name) ./cmd/salp
+        if ($LASTEXITCODE -ne 0) { throw "salp build failed for $target" }
+        Write-Host "OK $target -> $dir"
     }
 } finally {
-    Remove-Item Env:GOOS -ErrorAction SilentlyContinue
-    Remove-Item Env:GOARCH -ErrorAction SilentlyContinue
+    $env:GOOS,$env:GOARCH,$env:CGO_ENABLED = $old
     Pop-Location
 }
