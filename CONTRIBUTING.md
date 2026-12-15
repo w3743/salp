@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢你关注樽海鞘（Salp）。在开始贡献前，请先阅读 [README.md](README.md) 与 [docs/STATUS.md](docs/STATUS.md)。项目目前仍处于验收前阶段：独立密码学审计与 W8 实机验收尚未完成，请不要将当前代码或候选包用于真实敏感数据、真实资产或对外生产环境。
+感谢你关注樽海鞘（Salp）。在开始贡献前，请先阅读 [README.md](README.md) 与 [项目管理](docs/PROJECT_MANAGEMENT.md)。在独立密码学审计和目标场景验收均有可核查证据前，请不要将当前代码或候选包用于真实敏感数据、真实资产或对外生产环境。
 
 参与本项目即表示你同意遵守 [行为准则](CODE_OF_CONDUCT.md)，并同意你的贡献以 [AGPL-3.0](LICENSE) 许可证发布。
 
@@ -8,26 +8,18 @@
 
 - **安全漏洞不要提交公开 Issue**。请按 [SECURITY.md](SECURITY.md) 通过 GitHub 私密漏洞报告渠道提交。
 - 提交前搜索现有 Issue 与 Pull Request，避免重复。
-- 本项目仅支持 Windows（amd64/arm64）；其他平台可以通过 Issue 讨论移植需求，但当前 CI 只在 Windows 上验证。
+- 当前构建目标为 Linux 和 Windows（amd64/arm64）。CI 在 Linux 和 Windows 上运行；交叉编译不等于目标机验证。
 
 ## 开发环境
 
-需要 Windows 10/11 与 Go 1.24+（开发机当前使用 Go 1.27.4）。在仓库根目录下：
+需要 Go 1.24 或更高版本。在仓库根目录运行对应的检查脚本：
 
-```powershell
-.\check.ps1              # gofmt + go vet + 全量测试
-.\check.ps1 -SkipTest    # 只跑格式与静态检查
+```text
+./scripts/regression.sh        # Linux / macOS
+pwsh ./scripts/regression.ps1   # Windows
 ```
 
-也可以单独运行：
-
-```powershell
-gofmt -l .
-go vet ./...
-go test -count=1 -timeout 1200s ./...
-```
-
-部分 W8 现场彩排测试依赖未入库的大夹具；夹具缺失时相关测试会显式 `SKIP`。请不要为了通过测试而绕过这些跳过逻辑或伪造夹具。
+遇到跳过的测试，请记录原因和影响，不要算成通过。
 
 ## 提交变更
 
@@ -37,8 +29,8 @@ go test -count=1 -timeout 1200s ./...
 4. 提交前确保：
    - `gofmt -l .` 没有输出；
    - `go vet ./...` 通过；
-   - 相关测试通过（完整检查请运行 `.\check.ps1`）；
-   - 文档、[README.md](README.md)、[docs/STATUS.md](docs/STATUS.md) 或安全边界说明已按需更新。
+   - 相关测试通过（完整检查请运行上面的回归脚本）；
+   - 文档、[README.md](README.md)、发布说明或安全边界说明已按需更新。
 5. 不要提交以下内容：
    - `dist/`、`*.exe`、`*.zip` 等构建产物；
    - `mesh.json`、`mesh.*.json`、`fixed-network.json`（含私有地址或 `network_secret`）；
