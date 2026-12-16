@@ -132,3 +132,8 @@ details[open] > summary.panel-head { margin-bottom: 12px; }
   .nav-foot { display: none; }
   .ab-grid { grid-template-columns: 1fr; }
 }
+
+.plugin-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.7rem}
+.plugin-card{display:grid;align-content:space-between;gap:.7rem;border:1px solid var(--border,#364152);border-radius:.5rem;padding:.8rem}
+.nav-section{padding:.5rem .7rem}
+.plugin-frame{width:100%;min-height:65vh;border:1px solid var(--border,#364152);border-radius:.5rem;background:#fff}

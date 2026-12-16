@@ -11,9 +11,9 @@ import (
 // produced only by host/plugin-shell code and never by plugin front-end code.
 func TierLabel(t pb.TrustTier) string {
 	if t == pb.TrustTier_TRUST_TIER_OFFICIAL {
-		return "官方"
+		return "推荐"
 	}
-	return "非官方"
+	return "社区"
 }
 
 // TierBadgeClass returns the host-rendered CSS class for a trust tier.

@@ -54,27 +54,30 @@ var DefaultFallbackMirrors = []string{
 
 // Config is the salpd JSON configuration file format.
 type Config struct {
-	OfflineContactsFile string   `json:"offline_contacts_file,omitempty"`
-	OfflineMailboxPeers []string `json:"offline_mailbox_peers,omitempty"`
-	ServeOfflineMailbox bool     `json:"serve_offline_mailbox,omitempty"`
-	Mode                string   `json:"mode,omitempty"`
-	Listen              string   `json:"listen,omitempty"`
-	Role                string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
-	NetworkName         string   `json:"network_name"`
-	NetworkSecret       string   `json:"network_secret"`
-	Peers               []string `json:"peers"`
-	OverlayPort         uint16   `json:"overlay_port"`
-	APIPort             int      `json:"api_port"`
-	DataDir             string   `json:"data_dir"`
-	RootPublicKeys      []string `json:"root_public_keys"`
-	AdmissionCertFile   string   `json:"admission_cert_file,omitempty"`
-	AllowEdgeRelay      bool     `json:"allow_edge_relay,omitempty"`
-	AllowLAN            bool     `json:"allow_lan"`
-	MaxRelayRatio       float64  `json:"max_relay_ratio"`
-	CoreSequence        uint64   `json:"core_sequence"`
-	FallbackMirrors     []string `json:"fallback_mirrors"`
-	SyncPeers           []string `json:"sync_peers,omitempty"`
-	SyncIntervalSec     int      `json:"sync_interval_sec,omitempty"`
+	SealerRequireHardware bool     `json:"sealer_require_hardware,omitempty"`
+	SealerPassphraseFile  string   `json:"sealer_passphrase_file,omitempty"`
+	DesktopStartupArgs    []string `json:"-"`
+	OfflineContactsFile   string   `json:"offline_contacts_file,omitempty"`
+	OfflineMailboxPeers   []string `json:"offline_mailbox_peers,omitempty"`
+	ServeOfflineMailbox   bool     `json:"serve_offline_mailbox,omitempty"`
+	Mode                  string   `json:"mode,omitempty"`
+	Listen                string   `json:"listen,omitempty"`
+	Role                  string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
+	NetworkName           string   `json:"network_name"`
+	NetworkSecret         string   `json:"network_secret"`
+	Peers                 []string `json:"peers"`
+	OverlayPort           uint16   `json:"overlay_port"`
+	APIPort               int      `json:"api_port"`
+	DataDir               string   `json:"data_dir"`
+	RootPublicKeys        []string `json:"root_public_keys"`
+	AdmissionCertFile     string   `json:"admission_cert_file,omitempty"`
+	AllowEdgeRelay        bool     `json:"allow_edge_relay,omitempty"`
+	AllowLAN              bool     `json:"allow_lan"`
+	MaxRelayRatio         float64  `json:"max_relay_ratio"`
+	CoreSequence          uint64   `json:"core_sequence"`
+	FallbackMirrors       []string `json:"fallback_mirrors"`
+	SyncPeers             []string `json:"sync_peers,omitempty"`
+	SyncIntervalSec       int      `json:"sync_interval_sec,omitempty"`
 	// BridgeDestinations opts an edge relay in to exact public IPv6 host:port targets.
 	BridgeDestinations []string `json:"bridge_destinations,omitempty"`
 }
@@ -170,7 +173,7 @@ func New(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	seal, err := sealer.NewPlatformSealer(sealer.SealerConfig{Dir: filepath.Join(cfg.DataDir, "sealer")})
+	seal, err := nodeSealer(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -365,14 +368,26 @@ func (d *Node) Run(ctx context.Context) error {
 	if addr == "" {
 		addr = fmt.Sprintf("127.0.0.1:%d", d.cfg.APIPort)
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer d.Close(context.Background())
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
+		_ = d.Close(context.Background())
 		return err
 	}
-	srv := &http.Server{Handler: d.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
+	return d.RunListener(ctx, ln, nil)
+}
+
+// RunListener serves on an already-bound listener, so selecting a desktop
+// fallback port never leaves an unbound gap.
+func (d *Node) RunListener(ctx context.Context, ln net.Listener, wrap func(http.Handler) http.Handler) error {
+	defer d.Close(context.Background())
+	defer ln.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	handler := d.Handler()
+	if wrap != nil {
+		handler = wrap(handler)
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -382,7 +397,7 @@ func (d *Node) Run(ctx context.Context) error {
 	log.Printf("salp listening api=%s role=%s ipv6_gua=%v", ln.Addr().String(), d.cfg.Role, d.netProf.HasGlobalIPv6)
 	d.startSyncLoop(ctx)
 	d.startOfflineLoop(ctx)
-	err = srv.Serve(ln)
+	err := srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -451,16 +466,14 @@ func (d *Node) routes() http.Handler {
 func (d *Node) consoleMux() http.Handler {
 	mux := http.NewServeMux()
 	if d.shell != nil {
-		if d.cfg.Mode == "desktop" {
-			mux.HandleFunc("/", d.handleIndex)
-		} else {
-			mux.HandleFunc("/", d.shell.ServeConsole)
-		}
+		mux.HandleFunc("/", d.shell.ServeConsole)
 		mux.HandleFunc("/api/mounted-plugins", d.shell.ServeMountedPlugins)
 		mux.Handle("/p", d.shell)
 		mux.Handle("/p/", d.shell)
 	}
 	mux.HandleFunc("/api/status", d.handleStatus)
+	mux.HandleFunc("/api/settings", d.handleDesktopSettings)
+	mux.HandleFunc("/api/settings/autostart", d.handleDesktopSettings)
 	mux.HandleFunc("/api/capabilities", d.handleCapabilities)
 	mux.HandleFunc("/api/tokens", d.handleTokens)
 	mux.HandleFunc("/api/audit", d.handleAudit)

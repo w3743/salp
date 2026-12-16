@@ -132,7 +132,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/" && r.Method == http.MethodGet:
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprintf(w, "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Salp Ledger</title></head><body><h1>Salp 官方贡献值账本与配额策略</h1><p>协议: %s · QuotaHook 已就绪</p></body></html>", ProtocolLedger)
+		_, _ = fmt.Fprintf(w, "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Salp Ledger</title></head><body><h1>Salp 推荐 · 贡献值账本与配额策略</h1><p>协议: %s · QuotaHook 已就绪</p></body></html>", ProtocolLedger)
 	case path == "/api/balance" && r.Method == http.MethodGet:
 		peer := r.URL.Query().Get("peer")
 		w.Header().Set("Content-Type", "application/json")

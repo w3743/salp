@@ -117,41 +117,36 @@ func TestSelectRoutesPrefersIPv6AndEdgeRelayTerminalsOverCoreSeed(t *testing.T) 
 	}
 }
 
-func TestIdleUploadShaperYieldsImmediatelyOnForegroundTraffic(t *testing.T) {
+func TestIdleUploadShaperRampsWithoutAbruptDrop(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	shaper := NewIdleUploadShaper(10*1024*1024, 0.30) // 10 MiB/s uplink, 30% (3 MiB/s) idle cap
-	shaper.nowFn = func() time.Time { return now }
-	shaper.fgWindowStart = now
-	shaper.lastRefill = now
-
-	snapIdle := shaper.Snapshot()
-	if snapIdle.ForegroundBusy {
-		t.Fatal("expected idle state initially")
+	s := NewIdleUploadShaper(10*1024*1024, .30)
+	s.nowFn = func() time.Time { return now }
+	s.fgWindowStart, s.lastRefill = now, now
+	idle := s.Snapshot().AllowedRelayBps
+	s.RecordForegroundEgress(512 * 1024)
+	if got := s.Snapshot(); !got.ForegroundBusy || got.AllowedRelayBps != idle {
+		t.Fatalf("foreground start caused unexpected step: %+v", got)
 	}
-	if snapIdle.AllowedRelayBps != uint64(3*1024*1024) {
-		t.Fatalf("unexpected idle relay cap: got %d", snapIdle.AllowedRelayBps)
+	last := idle
+	for range relaySteps {
+		now = now.Add(relayStepInterval)
+		s.RecordForegroundEgress(512 * 1024)
+		got := s.Snapshot().AllowedRelayBps
+		if got >= last || got < keepaliveRelayFloorBps {
+			t.Fatalf("invalid ramp step: %d -> %d", last, got)
+		}
+		last = got
 	}
-
-	// Simulate local user initiating heavy foreground traffic (200 KiB within 50ms -> 4 MiB/s > 12% of 10 MiB/s).
-	now = now.Add(50 * time.Millisecond)
-	shaper.RecordForegroundEgress(200 * 1024)
-
-	snapBusy := shaper.Snapshot()
-	if !snapBusy.ForegroundBusy {
-		t.Fatal("expected ForegroundBusy=true immediately after foreground burst")
+	if last != keepaliveRelayFloorBps {
+		t.Fatalf("expected floor, got %d", last)
 	}
-	if snapBusy.AllowedRelayBps != keepaliveRelayFloorBps {
-		t.Fatalf("expected relay rate throttled to keepalive floor %d, got %d", keepaliveRelayFloorBps, snapBusy.AllowedRelayBps)
+	first, second := s.AcquireRelayQuota(32*1024), s.AcquireRelayQuota(32*1024)
+	if first <= 0 || second <= first {
+		t.Fatalf("concurrent reservations were not paced: %v, %v", first, second)
 	}
-	wait := shaper.AcquireRelayQuota(32 * 1024)
-	if wait < 500*time.Millisecond {
-		t.Fatalf("expected significant pacing delay while foreground is busy, got %v", wait)
-	}
-
-	// Once foreground stays quiet past the active window, full 30% idle contribution resumes automatically.
-	now = now.Add(500 * time.Millisecond)
-	snapRecovered := shaper.Snapshot()
-	if snapRecovered.ForegroundBusy || snapRecovered.AllowedRelayBps != uint64(3*1024*1024) {
-		t.Fatalf("expected automatic recovery after idle window, got %+v", snapRecovered)
+	now = now.Add(time.Second)
+	recover := s.Snapshot()
+	if recover.ForegroundBusy || recover.AllowedRelayBps <= last || recover.AllowedRelayBps >= idle {
+		t.Fatalf("quiet window should recover a single step: %+v", recover)
 	}
 }

@@ -145,16 +145,16 @@ func TestPingDropPeerAndProbeServer(t *testing.T) {
 }
 
 func TestProbePeerLatencyConfiguration(t *testing.T) {
-	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	peerPub, peerPriv, _ := ed25519.GenerateKey(rand.Reader)
 	backend := &pipeBackend{}
 	m := newTestMux(t, backend)
+	priv := m.serverTLS.Certificates[0].PrivateKey.(ed25519.PrivateKey)
+	peerPub := priv.Public().(ed25519.PublicKey)
 	if err := m.Start(context.Background(), GlobalMeshConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
 	if err := m.RegisterProtocol(ProbeProtocolID, func(ctx context.Context, s Stream) error {
-		return ServeProbeStream(peerPriv, s)
+		return ServeProbeStream(priv, s)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +170,18 @@ func TestProbePeerLatencyConfiguration(t *testing.T) {
 	}
 	if res.PeerID != m.ListenAddr() {
 		t.Fatalf("peer id = %q", res.PeerID)
+	}
+	wrongPub, wrongPriv, _ := ed25519.GenerateKey(rand.Reader)
+	if wrongPub.Equal(peerPub) {
+		t.Fatal("same key")
+	}
+	stream, err := m.OpenStream(t.Context(), m.ListenAddr(), ProbeProtocolID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if _, err = PingDropPeer(t.Context(), stream, wrongPriv, peerPub); err == nil {
+		t.Fatal("accepted a probe signer different from the TLS member")
 	}
 }
 

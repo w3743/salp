@@ -21,7 +21,9 @@
       <button type="button" class="nav-btn" data-view="plugins">插件与应用</button>
       <button type="button" class="nav-btn" data-view="market">市场与更新</button>
       <button type="button" class="nav-btn" data-view="network">网络与运维</button>
+      <button type="button" class="nav-btn" data-view="settings">系统设置</button>
     </nav>
+    <nav class="nav-list" id="nav-plugins" aria-label="应用与插件"></nav>
     <div class="nav-foot">
       <div class="mono muted" id="hdr-peer" title="节点 PeerID">—</div>
       <button type="button" class="btn btn-sm" id="btn-copy-peer">复制节点 ID</button>
@@ -46,7 +48,7 @@
       <div class="panel">
         <div class="panel-head">
           <h2>验证邀请码</h2>
-          <span class="muted small">解析 INV3 或 INV4 邀请码并查看目标网络与引导节点</span>
+          <span class="muted small">查看邀请信息</span>
         </div>
         <form id="form-join" class="row">
           <input type="text" id="join-invite" class="input grow mono" placeholder="INV4:... 或 INV3:..." autocomplete="off" required>
@@ -60,7 +62,7 @@
           <h2>已挂载的插件工作区</h2>
           <a href="/p/" class="link small">查看全部路由</a>
         </div>
-        <div id="mounted-list" class="list"></div>
+        <div id="mounted-list" class="plugin-grid"></div>
       </div>
     </section>
 
@@ -99,7 +101,7 @@
     <!-- 3. 市场与更新 -->
     <section class="view hidden" id="view-market">
       <div class="tabs" id="market-tabs">
-        <button type="button" class="tab active" data-tab="official">官方索引与 A/B 升级</button>
+        <button type="button" class="tab active" data-tab="official">推荐索引与 A/B 升级</button>
         <button type="button" class="tab" data-tab="community">社区插件市场</button>
         <button type="button" class="tab" data-tab="revocations">撤销名单</button>
       </div>
@@ -107,11 +109,11 @@
       <div class="tab-pane" id="tab-official">
         <div class="panel">
           <div class="panel-head">
-            <h2>官方插件索引</h2>
+            <h2>推荐插件索引</h2>
             <button type="button" class="btn btn-sm" id="btn-toggle-official-apply">导入签名索引</button>
           </div>
           <form id="form-official-apply" class="subform hidden">
-            <label class="label" for="official-index-json">2/3 离线根签名官方索引 JSON</label>
+            <label class="label" for="official-index-json">2/3 离线根签名推荐索引 JSON</label>
             <textarea id="official-index-json" class="input mono" rows="5" placeholder='{"sequence":1,"plugins":[...]}' required></textarea>
             <div class="row right-align">
               <button type="submit" class="btn btn-primary">验签并应用索引</button>
@@ -122,8 +124,8 @@
 
         <div class="panel">
           <div class="panel-head">
-            <h2>官方插件 A/B 槽位更新</h2>
-            <span class="muted small">1. 暂存预检 → 2. 切换生效 → 3. 异常回滚</span>
+            <h2>推荐插件 A/B 槽位更新</h2>
+            <span class="muted small">暂存 → 切换 → 回滚</span>
           </div>
           <div class="ab-grid">
             <form id="form-ab-stage" class="subbox">
@@ -142,8 +144,7 @@
                 <button type="button" class="btn btn-primary" id="btn-ab-activate">切换生效 (Activate)</button>
                 <button type="button" class="btn btn-danger" id="btn-ab-rollback">回滚上一版本</button>
               </div>
-              <p class="muted small">切换前会校验备用槽位完整性；若新版运行异常，可随时回滚至旧槽位。</p>
-            </div>
+              </div>
           </div>
         </div>
       </div>
@@ -196,7 +197,6 @@
       <div class="panel">
         <div class="panel-head">
           <h2>闲置上行贡献与前台避让</h2>
-          <span class="muted small">本机有前台流量时自动毫秒级避让</span>
         </div>
         <div class="kv-grid" id="traffic-kv"></div>
         <form id="form-ratio" class="row top-gap">
@@ -210,7 +210,6 @@
       <div class="panel">
         <div class="panel-head">
           <h2>CAS 分片校验与存取</h2>
-          <span class="muted small">按 SHA-256 查询或上传本地分片</span>
         </div>
         <div class="row">
           <input type="text" id="chunk-hash" class="input grow mono" placeholder="64 位十六进制 SHA-256">
@@ -223,7 +222,7 @@
       <details class="panel">
         <summary class="panel-head clickable">
           <h2>带外应急救砖（高级）</h2>
-          <span class="muted small">仅在 P2P 通道失联时轮询静态镜像</span>
+          <span class="muted small">P2P 失联时使用</span>
         </summary>
         <form id="form-fallback" class="subform">
           <div class="row">
@@ -241,6 +240,23 @@
         </form>
       </details>
     </section>
+    <section class="view hidden" id="view-settings">
+      <div class="panel">
+        <h2>开机自动启动</h2>
+        <p id="startup-info" class="muted">读取设置中</p>
+        <label><input id="startup-enabled" type="checkbox" disabled> 登录系统后自动运行 Salp</label>
+        <div id="startup-detail" class="kv-grid top-gap"></div>
+      </div>
+      <p class="muted">自启不打开浏览器。手动启动可用 --no-browser。</p>
+    </section>
+    <section class="view hidden" id="view-app">
+      <div class="panel-head">
+        <h2 id="app-name"></h2><span class="badge" id="app-source"></span>
+        <button type="button" class="btn btn-sm" id="app-reload">刷新插件</button>
+        <a class="btn btn-sm" id="app-new-tab" target="_blank" rel="noopener noreferrer">新标签页打开</a>
+      </div>
+      <iframe class="plugin-frame" id="plugin-frame" title="插件内容" referrerpolicy="no-referrer" sandbox></iframe>
+    </section>
   </main>
 </div>
 
@@ -251,7 +267,7 @@
       <h2 id="dlg-grant-title">插件权限授权</h2>
       <button type="button" class="btn btn-sm" id="btn-grant-close">关闭</button>
     </div>
-    <p class="muted small">所有权限遵循最小授权原则。scope 为协议前缀或字节配额。</p>
+    <p class="muted small">scope 为协议前缀或字节配额。</p>
     <div id="grant-rows" class="list"></div>
     <div class="row top-gap">
       <input type="text" id="grant-new-type" class="input" placeholder="权限类型（如 stream_open / kv_store）">

@@ -40,6 +40,9 @@ func TestServeConsoleStrictCSPAndGzipSizeBudget(t *testing.T) {
 		if !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "unsafe-inline") {
 			t.Fatalf("%s CSP must disallow unsafe-inline: %q", tc.path, csp)
 		}
+		if !strings.Contains(csp, "frame-ancestors 'none'") {
+			t.Fatalf("console must not be embeddable: %q", csp)
+		}
 		if rec.Header().Get("Content-Encoding") != "gzip" {
 			t.Fatalf("%s expected gzip encoding", tc.path)
 		}
@@ -53,6 +56,13 @@ func TestServeConsoleStrictCSPAndGzipSizeBudget(t *testing.T) {
 		_ = zr.Close()
 		if err != nil {
 			t.Fatalf("%s gzip read: %v", tc.path, err)
+		}
+		if tc.path == "/" {
+			for _, id := range []string{"nav-plugins", "mounted-list", "plugins-tbody", "view-app", "view-settings", "app-new-tab", "startup-enabled"} {
+				if !strings.Contains(string(raw), `id="`+id+`"`) {
+					t.Fatalf("console missing %s control", id)
+				}
+			}
 		}
 		if !strings.Contains(string(raw), tc.want) {
 			t.Fatalf("%s decoded body missing %q", tc.path, tc.want)
