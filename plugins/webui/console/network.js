@@ -14,6 +14,8 @@
     $('network-check').classList.toggle('hidden', !st.private_network || st.network_owner || st.network_start_failed);
     if (st.network_start_failed) $('network-result').textContent = '入网配置已保留，但网络未启动。请检查端口和证书有效期。';
     const addr = $('network-owner').elements.bootstrap_address;
+    addr.disabled = !!st.shared_fabric;
+    addr.classList.toggle('hidden', addr.disabled);
     if (!addr.value) addr.value = st.bootstrap_address || '';
   }
   async function init() {
@@ -26,7 +28,7 @@
     await ready;
     if (!csrf) return;
     const form = e.target, button = e.submitter, output = $('network-result'), code = $('network-code');
-    button.disabled = true;
+    if (button) button.disabled = true;
     output.textContent = '正在处理…';
     code.value = '';
     code.classList.add('hidden');
@@ -44,7 +46,7 @@
         await refresh();
       } else output.textContent = res.connected ? '已与建网设备建立加密连接。' : '暂未连到建网设备，请检查对端在线和地址可达。';
     } catch (err) { output.textContent = err.message; }
-    finally { button.disabled = false; }
+    finally { if (button) button.disabled = false; }
   });
 
 })();

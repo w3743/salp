@@ -54,6 +54,8 @@ var DefaultFallbackMirrors = []string{
 
 // Config is the salpd JSON configuration file format.
 type Config struct {
+	SharedFabricIPv4      string   `json:"shared_fabric_ipv4,omitempty"`
+	SharedFabricListen    bool     `json:"shared_fabric_listen,omitempty"`
 	SealerRequireHardware bool     `json:"sealer_require_hardware,omitempty"`
 	SealerPassphraseFile  string   `json:"sealer_passphrase_file,omitempty"`
 	DesktopStartupArgs    []string `json:"-"`
@@ -83,6 +85,8 @@ type Config struct {
 }
 
 type Node struct {
+	fabric             transport.OverlayBackend
+	stopFabric         func()
 	privateStartFailed bool
 	privateMu          sync.Mutex
 	privateNet         *privateNetwork
@@ -166,6 +170,15 @@ func New(cfg Config) (*Node, error) {
 	}
 	if cfg.Listen != "" && !loopbackListen(cfg.Listen) {
 		return nil, errors.New("listen address must be numeric loopback")
+	}
+
+	var fabricCfg transport.GlobalMeshConfig
+	if cfg.SharedFabricIPv4 != "" || cfg.SharedFabricListen {
+		var err error
+		fabricCfg, err = cfg.sharedFabricConfig()
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
@@ -347,6 +360,12 @@ func New(cfg Config) (*Node, error) {
 			})
 		}
 	}
+	if fabricCfg.NetworkName != "" {
+		if err := m.bootSharedFabric(fabricCfg); err != nil {
+			_ = m.Close(context.Background())
+			return nil, fmt.Errorf("start shared fabric: %w", err)
+		}
+	}
 	if err := m.restorePrivateNetwork(); err != nil {
 		_ = m.Close(context.Background())
 		return nil, fmt.Errorf("restore private network: %w", err)
@@ -443,12 +462,17 @@ func (d *Node) Close(ctx context.Context) error {
 	d.closing = true
 	privateMux := d.privateMux
 	d.privateMux = nil
+	stopFabric := d.stopFabric
+	d.stopFabric = nil
 	d.privateMu.Unlock()
 	if privateMux != nil {
 		_ = privateMux.Close()
 	}
 	if d.mux != nil {
 		_ = d.mux.Close()
+	}
+	if stopFabric != nil {
+		stopFabric()
 	}
 	return d.manager.WASM().Close(ctx)
 }
@@ -557,10 +581,12 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	d.privateMu.Lock()
 	name, owner, joined, private, seed := d.cfg.NetworkName, false, d.mux != nil, false, ""
 	listenAddr := ""
+	shared := false
 	if d.privateNet != nil {
 		name, joined, private = d.privateNet.Name, true, true
 		owner = len(d.privateNet.Issuer) != 0
-		if owner {
+		shared = d.privateNet.FabricAddress != ""
+		if owner && !shared {
 			seed = localSeed()
 		}
 		if d.privateMux != nil {
@@ -581,6 +607,7 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"joined":               joined,
 		"network_owner":        owner,
 		"private_network":      private,
+		"shared_fabric":        shared,
 		"network_start_failed": startFailed,
 		"bootstrap_address":    seed,
 		"listen_addr":          listenAddr,
@@ -816,6 +843,10 @@ func (d *Node) handleJoin(w http.ResponseWriter, r *http.Request) {
 		n, err := readInvitation(d.ident, req.Invite, time.Now())
 		if err != nil {
 			http.Error(w, err.Error(), 400)
+			return
+		}
+		if err := d.validatePrivateTransport(n); err != nil {
+			http.Error(w, err.Error(), 409)
 			return
 		}
 		if dryRun {

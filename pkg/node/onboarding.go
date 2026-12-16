@@ -50,6 +50,7 @@ type privateNetwork struct {
 	Issuer                  []byte // protected owner seed; never included in an invitation
 	SeedPublic, SeedAddress string
 	SeedMuxPort             uint16
+	FabricAddress           string `json:",omitempty"`
 }
 type pairingDevice struct {
 	Signing, Encryption string
@@ -173,11 +174,16 @@ func createPrivateNetwork(d *Node, name string) (privateNetwork, error) {
 	}
 	n.ID = "salp-" + hex.EncodeToString(id[:])
 	n.Name = name
-	secret, err := randomSecret()
-	if err != nil {
-		return n, err
+	if d.fabric != nil {
+		n.FabricAddress = d.cfg.SharedFabricIPv4
+	} else {
+		secret, err := randomSecret()
+		if err != nil {
+			return n, err
+		}
+		n.Secret = secret
+		n.SeedAddress = localSeed()
 	}
-	n.Secret = secret
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return n, err
@@ -190,7 +196,6 @@ func createPrivateNetwork(d *Node, name string) (privateNetwork, error) {
 	if n.SeedMuxPort == 0 {
 		n.SeedMuxPort = 8800
 	}
-	n.SeedAddress = localSeed()
 	n.Admission, err = signedAdmission(n.ID, d.ident.SignPublic, priv, 365*24*time.Hour, time.Now())
 	return n, err
 }
@@ -202,17 +207,26 @@ func inviteDevice(n privateNetwork, deviceCode, address string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if p.Signing == n.SeedPublic || meshIP(n.ID, p.Signing) == meshIP(n.ID, n.SeedPublic) {
-		return "", errors.New("recipient device must have a separate overlay address")
+	if p.Signing == n.SeedPublic {
+		return "", errors.New("recipient device must differ from owner")
 	}
-	if address == "" {
-		address = n.SeedAddress
+	if n.FabricAddress != "" {
+		if address != "" {
+			return "", errors.New("shared fabric invitations use the owner's configured virtual address")
+		}
+	} else {
+		if meshIP(n.ID, p.Signing) == meshIP(n.ID, n.SeedPublic) {
+			return "", errors.New("recipient device must have a separate overlay address")
+		}
+		if address == "" {
+			address = n.SeedAddress
+		}
+		ap, err := validateSeed(strings.TrimSpace(address))
+		if err != nil {
+			return "", err
+		}
+		n.SeedAddress = ap.String()
 	}
-	ap, err := validateSeed(strings.TrimSpace(address))
-	if err != nil {
-		return "", err
-	}
-	n.SeedAddress = ap.String()
 	root := ed25519.NewKeyFromSeed(n.Issuer)
 	defer clear(root)
 	n.Issuer = nil
@@ -278,9 +292,6 @@ func readInvitation(id *identity.NodeIdentity, code string, now time.Time) (priv
 		!ed25519.Verify(pub[:], append([]byte("salp/private-invite1\x00"), signed.Payload...), signed.Signature) {
 		return privateNetwork{}, errors.New("invalid or expired invitation")
 	}
-	if _, err = validateSeed(n.SeedAddress); err != nil {
-		return privateNetwork{}, err
-	}
 	if _, _, err = n.validate(id, now); err != nil {
 		return privateNetwork{}, err
 	}
@@ -291,9 +302,15 @@ func (n privateNetwork) validate(id *identity.NodeIdentity, now time.Time) (ed25
 	root, err := decode32(n.Root)
 	_, seedErr := decode32(n.SeedPublic)
 	secret, secretErr := b64.DecodeString(n.Secret)
-	if err != nil || seedErr != nil || !meshID.MatchString(n.ID) || !validNetworkName(n.Name) ||
-		secretErr != nil || len(secret) != 32 || n.SeedMuxPort == 0 {
+	if err != nil || seedErr != nil || !meshID.MatchString(n.ID) || !validNetworkName(n.Name) || n.SeedMuxPort == 0 {
 		return nil, nil, errors.New("invalid private network profile")
+	}
+	if n.FabricAddress != "" {
+		if _, err := fabricAddr(n.FabricAddress); err != nil || n.Secret != "" || n.SeedAddress != "" {
+			return nil, nil, errors.New("invalid private profile for the shared fabric")
+		}
+	} else if secretErr != nil || len(secret) != 32 {
+		return nil, nil, errors.New("invalid private network secret")
 	}
 	if len(n.Issuer) > 0 {
 		if len(n.Issuer) != ed25519.SeedSize || n.SeedPublic != id.SignPublic {
@@ -305,7 +322,7 @@ func (n privateNetwork) validate(id *identity.NodeIdentity, now time.Time) (ed25
 		if !matches {
 			return nil, nil, errors.New("owner key does not match network root")
 		}
-	} else {
+	} else if n.FabricAddress == "" {
 		if _, err = validateSeed(n.SeedAddress); err != nil {
 			return nil, nil, err
 		}
@@ -322,6 +339,9 @@ func (n privateNetwork) validate(id *identity.NodeIdentity, now time.Time) (ed25
 }
 
 func (d *Node) startPrivateNetwork(n privateNetwork) (*transport.Mux, error) {
+	if err := d.validatePrivateTransport(n); err != nil {
+		return nil, err
+	}
 	root, _, err := n.validate(d.ident, time.Now())
 	if err != nil {
 		return nil, err
@@ -343,17 +363,27 @@ func (d *Node) startPrivateNetwork(n privateNetwork) (*transport.Mux, error) {
 	if port == 0 {
 		port = 8800
 	}
-	cfg := transport.GlobalMeshConfig{
-		NetworkName: n.ID, NetworkSecret: n.Secret,
-		IPv4: meshIP(n.ID, d.ident.SignPublic).String() + "/10", Hostname: d.ident.PeerID[:16],
-		DisableP2P: true,
-	}
-	if len(n.Issuer) > 0 {
-		cfg.Listeners = []string{fmt.Sprintf("tcp://0.0.0.0:%d", meshPort)}
+	var cfg transport.GlobalMeshConfig
+	var backend transport.OverlayBackend
+	if n.FabricAddress != "" {
+		if (n.FabricAddress == d.cfg.SharedFabricIPv4) != (len(n.Issuer) > 0) {
+			return nil, errors.New("shared fabric address conflicts with signed owner location")
+		}
+		backend = d.fabric
 	} else {
-		cfg.Peers = []string{"tcp://" + n.SeedAddress}
+		backend = privateOverlayBackend()
+		cfg = transport.GlobalMeshConfig{
+			NetworkName: n.ID, NetworkSecret: n.Secret,
+			IPv4: meshIP(n.ID, d.ident.SignPublic).String() + "/10", Hostname: d.ident.PeerID[:16],
+			DisableP2P: true,
+		}
+		if len(n.Issuer) > 0 {
+			cfg.Listeners = []string{fmt.Sprintf("tcp://0.0.0.0:%d", meshPort)}
+		} else {
+			cfg.Peers = []string{"tcp://" + n.SeedAddress}
+		}
 	}
-	m := transport.NewStreamMux(privateOverlayBackend(), port, cert, verify)
+	m := transport.NewStreamMux(backend, port, cert, verify)
 	if err = m.RegisterProtocol(transport.ProbeProtocolID, func(_ context.Context, s transport.Stream) error {
 		return transport.ServeProbeStream(priv, s)
 	}); err != nil {
@@ -484,7 +514,7 @@ func (d *Node) handlePrivateNetwork(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err = d.activatePrivateNetwork(r.Context(), n); err != nil {
-			http.Error(w, "could not start or save private network; check that TCP port 11010 is available", 503)
+			http.Error(w, "could not start or save private network; check local network configuration", 503)
 			return
 		}
 		writeJSON(w, map[string]any{"joined": true, "network_name": n.Name, "seed_address": n.SeedAddress})
@@ -529,7 +559,15 @@ func (d *Node) handlePrivateProbe(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid network profile", 500)
 		return
 	}
-	dest := netip.AddrPortFrom(meshIP(n.ID, n.SeedPublic), n.SeedMuxPort)
+	ip := meshIP(n.ID, n.SeedPublic)
+	if n.FabricAddress != "" {
+		ip, err = fabricAddr(n.FabricAddress)
+		if err != nil {
+			http.Error(w, "invalid owner fabric address", 500)
+			return
+		}
+	}
+	dest := netip.AddrPortFrom(ip, n.SeedMuxPort)
 	peer := identity.PeerIDFromPublic(seedPub[:]) + "@" + dest.String()
 	stream, err := mux.OpenStream(ctx, peer, transport.ProbeProtocolID)
 	if err != nil {
