@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	startup "github.com/w3743/salp/pkg/autostart"
 	"github.com/w3743/salp/pkg/desktop"
 	"github.com/w3743/salp/pkg/node"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func Run(mode string, args []string, embedded string) int {
@@ -151,6 +153,25 @@ func Run(mode string, args []string, embedded string) int {
 		if err = desktop.OpenURL(instance.URL()); err != nil {
 			desktop.StartupError(fmt.Errorf("请手动打开控制台 %s：%w", instance.URL(), err))
 		}
+	}
+	if exe, e := os.Executable(); e == nil {
+		item := startup.Item{ExecPath: exe, Args: cfg.DesktopStartupArgs}
+		done := make(chan struct{})
+		defer func() {
+			stop()
+			timer := time.NewTimer(time.Second)
+			defer timer.Stop()
+			select {
+			case <-done:
+			case <-timer.C:
+			}
+		}()
+		go func() {
+			defer close(done)
+			if e := desktop.RunTray(ctx, instance.URL(), item, stop); e != nil {
+				fmt.Fprintln(os.Stderr, "salp: tray:", e)
+			}
+		}()
 	}
 	if err = d.RunListener(ctx, ln, instance.Wrap); err != nil {
 		return fail(err)
