@@ -83,6 +83,12 @@ type Config struct {
 }
 
 type Node struct {
+	privateStartFailed bool
+	privateMu          sync.Mutex
+	privateNet         *privateNetwork
+	privateMux         *transport.Mux
+	closing            bool
+
 	offlineAPI   http.HandlerFunc
 	pollOffline  func(context.Context) (int, error)
 	agentCAS     *cas.Store
@@ -347,7 +353,11 @@ func New(cfg Config) (*Node, error) {
 		}
 		return nil, err
 	}
-	m.manager.ConfigureRuntime(ident, m.mux, store, nil)
+	var active transport.StreamMux
+	if m.mux != nil {
+		active = m.mux
+	}
+	m.manager.ConfigureRuntime(ident, active, store, nil)
 	for _, p := range bundle.Plugins {
 		if err := m.manager.RegisterBuiltin(p); err != nil {
 			return nil, err
@@ -356,10 +366,18 @@ func New(cfg Config) (*Node, error) {
 	m.syncShellMounts()
 	m.gateway = gateway.NewGateway(gateway.Config{
 		ConsoleHandler: m.consoleMux(),
-		StreamMux:      m.mux,
+		StreamMux:      active,
 		CASStore:       m.casStore,
 		CASSwarm:       m.casSwarm,
 	})
+	if err := m.restorePrivateNetwork(); err != nil {
+		_ = m.Close(context.Background())
+		return nil, fmt.Errorf("restore private network: %w", err)
+	}
+	if m.privateMux != nil {
+		m.manager.ConfigureRuntime(ident, m.privateMux, store, nil)
+		m.gateway.SetStreamMux(m.privateMux)
+	}
 	return m, nil
 }
 
@@ -406,6 +424,14 @@ func (d *Node) RunListener(ctx context.Context, ln net.Listener, wrap func(http.
 
 // Close releases transports and the plugin runtime.
 func (d *Node) Close(ctx context.Context) error {
+	d.privateMu.Lock()
+	d.closing = true
+	privateMux := d.privateMux
+	d.privateMux = nil
+	d.privateMu.Unlock()
+	if privateMux != nil {
+		_ = privateMux.Close()
+	}
 	if d.mux != nil {
 		_ = d.mux.Close()
 	}
@@ -491,6 +517,10 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/plugins/grant", d.handlePluginGrant)
 	mux.HandleFunc("/api/plugins/action", d.handlePluginAction)
 	mux.HandleFunc("/api/join", d.handleJoin)
+	mux.HandleFunc("/api/network/device", d.handlePrivateNetwork)
+	mux.HandleFunc("/api/network/create", d.handlePrivateNetwork)
+	mux.HandleFunc("/api/invite/create", d.handlePrivateNetwork)
+	mux.HandleFunc("/api/network/probe", d.handlePrivateProbe)
 	mux.HandleFunc("/api/community-index", d.handleCommunityIndex)
 	mux.HandleFunc("/api/community-index/merge", d.handleCommunityMerge)
 	mux.HandleFunc("/api/chunks/", d.handleChunk)
@@ -509,24 +539,43 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	d.privateMu.Lock()
+	name, owner, joined, private, seed := d.cfg.NetworkName, false, d.mux != nil, false, ""
+	listenAddr := ""
+	if d.privateNet != nil {
+		name, joined, private = d.privateNet.Name, true, true
+		owner = len(d.privateNet.Issuer) != 0
+		if owner {
+			seed = localSeed()
+		}
+		if d.privateMux != nil {
+			listenAddr = d.privateMux.ListenAddr()
+		}
+	}
+	startFailed := d.privateStartFailed
+	d.privateMu.Unlock()
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	listenAddr := ""
 	if d.mux != nil {
 		listenAddr = d.mux.ListenAddr()
 	}
 	writeJSON(w, map[string]any{
-		"role":            d.cfg.Role,
-		"peer_id":         d.ident.PeerID,
-		"network":         d.cfg.NetworkName,
-		"listen_addr":     listenAddr,
-		"api_port":        d.cfg.APIPort,
-		"has_global_ipv6": d.netProf.HasGlobalIPv6,
-		"is_dual_stack":   d.netProf.IsDualStack,
-		"plugins":         len(d.manager.List()),
-		"mailbox":         d.mailbox.Len(),
-		"uptime_secs":     int(time.Since(d.started).Seconds()),
-		"mode":            d.cfg.Mode,
+		"role":                 d.cfg.Role,
+		"peer_id":              d.ident.PeerID,
+		"network":              name,
+		"joined":               joined,
+		"network_owner":        owner,
+		"private_network":      private,
+		"network_start_failed": startFailed,
+		"bootstrap_address":    seed,
+		"listen_addr":          listenAddr,
+		"api_port":             d.cfg.APIPort,
+		"has_global_ipv6":      d.netProf.HasGlobalIPv6,
+		"is_dual_stack":        d.netProf.IsDualStack,
+		"plugins":              len(d.manager.List()),
+		"mailbox":              d.mailbox.Len(),
+		"uptime_secs":          int(time.Since(d.started).Seconds()),
+		"mode":                 d.cfg.Mode,
 	})
 }
 
@@ -743,8 +792,32 @@ func (d *Node) handleJoin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Invite string `json:"invite"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := onboardingJSON(w, r, &req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	dryRun := r.URL.Query().Get("dry_run") == "true"
+	if strings.HasPrefix(strings.TrimSpace(req.Invite), invitePrefix) {
+		n, err := readInvitation(d.ident, req.Invite, time.Now())
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		if dryRun {
+			writeJSON(w, map[string]any{"dry_run": true, "network_name": n.Name})
+			return
+		}
+		d.privateMu.Lock()
+		defer d.privateMu.Unlock()
+		if d.privateNet != nil || d.cfg.NetworkName != "" {
+			http.Error(w, "profile already joined", 409)
+			return
+		}
+		if err = d.activatePrivateNetwork(r.Context(), n); err != nil {
+			http.Error(w, "could not start or save private network", 503)
+			return
+		}
+		writeJSON(w, map[string]any{"joined": true, "network_name": n.Name})
 		return
 	}
 	tok, err := identity.ParseInviteCode(req.Invite)
@@ -752,7 +825,11 @@ func (d *Node) handleJoin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true, "dry_run": r.URL.Query().Get("dry_run") == "true", "invite_id": tok.InviteID, "network_id": tok.NetworkID, "bootstrap_peers": tok.BootstrapPeers})
+	if !dryRun {
+		http.Error(w, "INV3/INV4 require an enrollment service; use a device-bound private invitation for this setup", http.StatusNotImplemented)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "dry_run": true, "invite_id": tok.InviteID, "network_id": tok.NetworkID, "bootstrap_peers": tok.BootstrapPeers})
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

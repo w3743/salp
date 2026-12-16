@@ -112,3 +112,22 @@ func TestServeMountedPlugins(t *testing.T) {
 		t.Fatalf("unexpected plugins: %+v", payload.Plugins)
 	}
 }
+
+func TestNetworkSetupAssetsAreLazyAndBounded(t *testing.T) {
+	sh := NewShell("setup")
+	total := 0
+	for _, path := range []string{"/network/setup", "/assets/network.js"} {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		w := httptest.NewRecorder()
+		sh.ServeConsole(w, req)
+		if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "gzip" ||
+			strings.Contains(w.Header().Get("Content-Security-Policy"), "unsafe-inline") {
+			t.Fatalf("invalid setup asset %s: status=%d headers=%v", path, w.Code, w.Header())
+		}
+		total += w.Body.Len()
+	}
+	if total >= 3<<10 {
+		t.Fatalf("setup page and script exceed 3 KiB compressed: %d", total)
+	}
+}
