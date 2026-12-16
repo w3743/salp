@@ -89,19 +89,9 @@ participants use the same transport network. Configure seed addresses locally;
 do not accept arbitrary discovery addresses from an invitation. On a configured
 desktop, create a private network or import a shared-fabric invitation normally.
 
-EasyTier's internal routing can relay transit without including private group
-secrets. Its current Go adapter exposes a stream dial, not payer-attributed,
-next-hop-confirmed forwarding bytes. Consequently this preview does **not**
-charge for that transit, count only the endpoints and call it a relay charge, or
-enable any new debit rule. `pkg/relayledger` provides potential paid Salp relays
-with a single-authority settlement engine: a payer reserves the maximum cost;
-each relay and next hop sign cumulative received bytes per route; the authority
-pays only the increase and refunds unused reserve at expiry. Direct delivery
-has no relay charge. That engine must be connected to an explicit, authenticated
-and metered data path before enabling live payments. No public seed deployment,
-globally coordinated address assignment, multiple memberships per profile, or distributed
-settlement are included.
-
+This preview does not charge for EasyTier transit or introduce any new debit
+rule. It does not deploy a public seed, coordinate virtual addresses
+globally, or support multiple private memberships per profile.
 
 ## Revoke a member device
 
