@@ -39,7 +39,7 @@ jobs:
       - name: Verify private onboarding and shared-fabric isolation
         env:
           SALP_TEST_LIVE_ONBOARDING: lan
-        run: go test -count=1 -timeout 180s ./pkg/node -run '^(TestPrivateNetworkTwoDesktopProfiles|TestSharedFabricPrivateMembership)$'
+        run: go test -count=1 -timeout 180s ./pkg/node -run '^TestSharedFabricPrivateMembership$'
 
       - name: Cross-compile Linux & Windows binaries
         run: ./scripts/build-cross.sh dist/ci-cross

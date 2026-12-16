@@ -11,13 +11,10 @@
     const st = await json('/api/status');
     $('network-new').classList.toggle('hidden', st.joined);
     $('network-fabric').classList.toggle('hidden', st.fabric_ready);
+    $('network-create').classList.toggle('hidden', !st.fabric_ready);
     for (const id of ['network-owner', 'network-revoke']) $(id).classList.toggle('hidden', !st.network_owner || st.network_start_failed);
     $('network-check').classList.toggle('hidden', !st.private_network || st.network_owner || st.network_start_failed);
     if (st.network_start_failed) $('network-result').textContent = '入网配置已保留，网络未启动：' + st.network_start_failure;
-    const addr = $('network-owner').elements.bootstrap_address;
-    addr.disabled = !!st.shared_fabric;
-    addr.classList.toggle('hidden', addr.disabled);
-    if (!addr.value) addr.value = st.bootstrap_address || '';
   }
   async function init() {
     csrf = (await json('/api/settings', {headers: {'X-Salp-Console': '1'}, cache: 'no-store'})).csrf;

@@ -7,19 +7,22 @@ import (
 	"encoding/hex"
 	"net"
 	"net/http/httptest"
+	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/w3743/salp/pkg/mailbox"
+	"github.com/w3743/salp/pkg/sealer"
 	"github.com/w3743/salp/pkg/transport"
 	"github.com/w3743/salp/pkg/transport/easytier"
 )
 
 func TestSharedFabricInvitationDoesNotCarryBootstrapOrPrivateMeshSecret(t *testing.T) {
 	owner, guest := testDevice(t), testDevice(t)
-	d := &Node{ident: owner, fabricIPv4: "100.64.1.2", fabricRealm: sharedFabricName, fabric: borrowedFabric{ctx: t.Context()}}
+	d := &Node{ident: owner, fabricIPv4: "100.64.1.2", fabric: borrowedFabric{ctx: t.Context()}}
 	network, err := createPrivateNetwork(d, "Team")
 	if err != nil {
 		t.Fatal(err)
@@ -28,10 +31,7 @@ func TestSharedFabricInvitationDoesNotCarryBootstrapOrPrivateMeshSecret(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = inviteDevice(network, device, "192.168.0.1:11010"); err == nil {
-		t.Fatal("shared invitation accepted a bootstrap override")
-	}
-	code, err := inviteDevice(network, device, "")
+	code, err := inviteDevice(network, device)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestSharedFabricInvitationDoesNotCarryBootstrapOrPrivateMeshSecret(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.FabricAddress != "100.64.1.2" || got.SeedAddress != "" || got.Secret != "" {
+	if got.FabricAddress != "100.64.1.2" || got.FabricRealm != sharedFabricName {
 		t.Fatalf("shared invitation mixed transport and authorization: %#v", got)
 	}
 	if _, _, err := (&Node{ident: guest}).startPrivateNetwork(got); err == nil {
@@ -69,7 +69,14 @@ func TestSharedFabricPrivateMembership(t *testing.T) {
 		return relayOnlyFabric{easytier.NewAdapter()}
 	}
 	t.Cleanup(func() { sharedFabricBackend = oldBackend })
-	seedAddress := localSeed()
+	var seedAddress string
+	addrs, _ := net.InterfaceAddrs()
+	for _, addr := range addrs {
+		if p, err := netip.ParsePrefix(addr.String()); err == nil && p.Addr().Is4() && p.Addr().IsGlobalUnicast() {
+			seedAddress = netip.AddrPortFrom(p.Addr(), 11010).String()
+			break
+		}
+	}
 	if mode == "loopback" {
 		allowLoopbackTest(t)
 		seedAddress = "127.0.0.1:11010"
@@ -123,7 +130,7 @@ func TestSharedFabricPrivateMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv, err := inviteDevice(team, dev, "")
+	inv, err := inviteDevice(team, dev)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,21 +279,22 @@ func TestDesktopRelaySetupAndRestart(t *testing.T) {
 		}
 	}
 	n := start()
+	request(n, n.csrf, "/api/network/create", `{"network_name":"Before fabric"}`, 409)
 	request(n, "", "/api/network/fabric", `{"relays":"tcp://10.0.0.5:11010"}`, 401)
 	request(n, n.csrf, "/api/network/fabric", `{"relays":"tcp://127.0.0.1:11010"}`, 400)
-	key := b64.EncodeToString(bytes.Repeat([]byte{3}, 32))
-	request(n, n.csrf, "/api/network/fabric", `{"relays":"tcp://10.0.0.5:11010","isolation_key":"`+key+`"}`, 200)
-	if n.fabricRealm == sharedFabricName || !strings.HasPrefix(n.fabricRealm, "salp-iso-") {
-		t.Fatal("isolation enabled public rendezvous")
+	request(n, n.csrf, "/api/network/fabric", `{"relays":"tcp://10.0.0.5:11010","isolation_key":"removed"}`, 400)
+	if n.fabric != nil {
+		t.Fatal("removed mode started a transport")
 	}
+	request(n, n.csrf, "/api/network/fabric", `{"relays":"tcp://10.0.0.5:11010"}`, 200)
 	request(n, n.csrf, "/api/network/create", `{"network_name":"Test"}`, 200)
 	request(n, n.csrf, "/api/network/fabric", `{"relays":"tcp://10.0.0.6:11010"}`, 409)
-	ip, realm := n.fabricIPv4, n.fabricRealm
+	ip := n.fabricIPv4
 	if err := n.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	n = start()
-	if n.fabricIPv4 != ip || n.fabricRealm != realm || n.privateMux == nil {
+	if n.fabricIPv4 != ip || n.privateNet == nil || n.privateNet.FabricRealm != sharedFabricName || n.privateMux == nil {
 		t.Fatal("sealed settings and private admission did not restore")
 	}
 }
@@ -297,8 +305,31 @@ func TestFabricEncryptionAndLocalPolicy(t *testing.T) {
 	if err != nil || f.Encryption == nil || !*f.Encryption || f.DisableP2P {
 		t.Fatalf("standard configuration does not enforce encryption and allow direct paths: %v %v", f, err)
 	}
-	cfg.SharedFabricIsolationKey = "bad"
-	if _, err := cfg.sharedFabricConfig(); err == nil {
-		t.Fatal("invalid isolation key allowed")
+	if f.NetworkName != sharedFabricName || f.NetworkSecret != "" || len(f.Peers) != 1 || f.Peers[0] != cfg.Peers[0] {
+		t.Fatalf("custom seed does not use the common fabric: %+v", f)
+	}
+}
+
+func TestRemovedIsolatedFabricDoesNotSilentlyJoinPublicFabric(t *testing.T) {
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "node.json")
+	if err := os.WriteFile(configFile, []byte(`{"shared_fabric_ipv4":"100.64.81.2","shared_fabric_isolation_key":"removed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(configFile); err == nil || !strings.Contains(err.Error(), "was removed") {
+		t.Fatalf("old headless configuration was not rejected: %v", err)
+	}
+	cfg := Config{Mode: "desktop", DataDir: dir, Role: "leaf"}
+	n, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close(t.Context())
+	raw := []byte(`{"ipv4":"100.64.81.2","relays":"tcp://seed.example:11010","isolation_key":"removed"}`)
+	if err := sealer.AtomicWriteSealedFile(t.Context(), n.sealer, fabricSettingsPath(dir), fabricSettingsLabel, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadFabricSettings(t.Context(), cfg, n.sealer); err == nil || !strings.Contains(err.Error(), "isolation_key") {
+		t.Fatalf("old sealed desktop settings were not rejected: %v", err)
 	}
 }

@@ -21,7 +21,7 @@ import (
 
 func TestPrivateCRLEnforcesMonotonicDurableRevocation(t *testing.T) {
 	owner, victim, other := testDevice(t), testDevice(t), testDevice(t)
-	d := &Node{ident: owner, cfg: Config{DataDir: t.TempDir(), OverlayPort: 8800}}
+	d := &Node{ident: owner, fabricIPv4: "100.64.82.2", fabric: loopbackOverlayBackend{}, cfg: Config{DataDir: t.TempDir(), OverlayPort: 8800}}
 	p, err := createPrivateNetwork(d, "CRL")
 	if err != nil {
 		t.Fatal(err)
@@ -163,19 +163,19 @@ func (l *crlTestListener) Accept() (net.Conn, error) {
 
 func TestPrivateCRLOwnerAPISyncAndEnforcement(t *testing.T) {
 	fabric := &crlTestFabric{listeners: make(map[string]*crlTestListener)}
-	old := privateOverlayBackend
-	privateOverlayBackend = func() transport.OverlayBackend { return &crlTestBackend{f: fabric} }
-	defer func() { privateOverlayBackend = old }()
-	newNode := func(dir string) *Node {
+	old := sharedFabricBackend
+	sharedFabricBackend = func() transport.OverlayBackend { return &crlTestBackend{f: fabric} }
+	defer func() { sharedFabricBackend = old }()
+	newNode := func(dir, addr string) *Node {
 		t.Helper()
-		n, err := New(Config{Mode: "desktop", DataDir: dir, Role: "leaf", OverlayPort: 8800})
+		n, err := New(Config{Mode: "desktop", DataDir: dir, Role: "leaf", OverlayPort: 8800, SharedFabricIPv4: addr, SharedFabricListen: true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = n.Close(context.Background()) })
 		return n
 	}
-	owner, healthy, victim := newNode(t.TempDir()), newNode(t.TempDir()), newNode(t.TempDir())
+	owner, healthy, victim := newNode(t.TempDir(), "100.64.83.2"), newNode(t.TempDir(), "100.64.83.3"), newNode(t.TempDir(), "100.64.83.4")
 	request := func(n *Node, path string, data any, csrf bool, want int) map[string]any {
 		t.Helper()
 		raw, err := json.Marshal(data)
@@ -201,8 +201,14 @@ func TestPrivateCRLOwnerAPISyncAndEnforcement(t *testing.T) {
 	request(owner, "/api/network/create", map[string]string{"network_name": "CRL test"}, true, 200)
 	join := func(n *Node) string {
 		code := request(n, "/api/network/device", nil, true, 200)["device_code"].(string)
-		invite := request(owner, "/api/invite/create", map[string]string{"device_code": code, "bootstrap_address": "192.168.1.1:11010"}, true, 200)["invite_code"].(string)
+		request(owner, "/api/invite/create", map[string]string{"device_code": code, "bootstrap_address": "192.0.2.5:11010"}, true, 400)
+		invite := request(owner, "/api/invite/create", map[string]string{"device_code": code}, true, 200)["invite_code"].(string)
+		request(n, "/api/join?dry_run=true", map[string]string{"invite": invite}, true, 200)
+		if n.privateNet != nil {
+			t.Fatal("dry run joined a private network")
+		}
 		request(n, "/api/join", map[string]string{"invite": invite}, true, 200)
+		request(n, "/api/join", map[string]string{"invite": invite}, true, 409)
 		return code
 	}
 	join(healthy)
@@ -250,7 +256,7 @@ func TestPrivateCRLOwnerAPISyncAndEnforcement(t *testing.T) {
 	if err := healthy.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	healthy = newNode(healthyDir)
+	healthy = newNode(healthyDir, "100.64.83.3")
 	if err := probe(victim, healthy); err == nil {
 		t.Fatal("guest restart accepted revoked device")
 	}

@@ -42,12 +42,9 @@ func (d *Node) openPrivateCRL(n privateNetwork, root ed25519.PublicKey, trust *i
 	if err != nil {
 		return nil, err
 	}
-	ip := meshIP(n.ID, n.SeedPublic)
-	if n.FabricAddress != "" {
-		ip, err = fabricAddr(n.FabricAddress)
-		if err != nil {
-			return nil, err
-		}
+	ip, err := fabricAddr(n.FabricAddress)
+	if err != nil {
+		return nil, err
 	}
 	c := &privateCRL{
 		network: n.ID, path: filepath.Join(d.cfg.DataDir, "private-crl-"+n.ID+".signed"),

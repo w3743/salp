@@ -54,47 +54,46 @@ var DefaultFallbackMirrors = []string{
 
 // Config is the salpd JSON configuration file format.
 type Config struct {
-	SharedFabricIPv4         string   `json:"shared_fabric_ipv4,omitempty"`
-	SharedFabricIsolationKey string   `json:"shared_fabric_isolation_key,omitempty"`
-	SharedFabricListen       bool     `json:"shared_fabric_listen,omitempty"`
-	SealerRequireHardware    bool     `json:"sealer_require_hardware,omitempty"`
-	SealerPassphraseFile     string   `json:"sealer_passphrase_file,omitempty"`
-	DesktopStartupArgs       []string `json:"-"`
-	OfflineContactsFile      string   `json:"offline_contacts_file,omitempty"`
-	OfflineMailboxPeers      []string `json:"offline_mailbox_peers,omitempty"`
-	ServeOfflineMailbox      bool     `json:"serve_offline_mailbox,omitempty"`
-	Mode                     string   `json:"mode,omitempty"`
-	Listen                   string   `json:"listen,omitempty"`
-	Role                     string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
-	NetworkName              string   `json:"network_name"`
-	NetworkSecret            string   `json:"network_secret"`
-	Peers                    []string `json:"peers"`
-	OverlayPort              uint16   `json:"overlay_port"`
-	APIPort                  int      `json:"api_port"`
-	DataDir                  string   `json:"data_dir"`
-	RootPublicKeys           []string `json:"root_public_keys"`
-	AdmissionCertFile        string   `json:"admission_cert_file,omitempty"`
-	AllowEdgeRelay           bool     `json:"allow_edge_relay,omitempty"`
-	AllowLAN                 bool     `json:"allow_lan"`
-	MaxRelayRatio            float64  `json:"max_relay_ratio"`
-	CoreSequence             uint64   `json:"core_sequence"`
-	FallbackMirrors          []string `json:"fallback_mirrors"`
-	SyncPeers                []string `json:"sync_peers,omitempty"`
-	SyncIntervalSec          int      `json:"sync_interval_sec,omitempty"`
+	SharedFabricIPv4      string   `json:"shared_fabric_ipv4,omitempty"`
+	SharedFabricListen    bool     `json:"shared_fabric_listen,omitempty"`
+	SealerRequireHardware bool     `json:"sealer_require_hardware,omitempty"`
+	SealerPassphraseFile  string   `json:"sealer_passphrase_file,omitempty"`
+	DesktopStartupArgs    []string `json:"-"`
+	OfflineContactsFile   string   `json:"offline_contacts_file,omitempty"`
+	OfflineMailboxPeers   []string `json:"offline_mailbox_peers,omitempty"`
+	ServeOfflineMailbox   bool     `json:"serve_offline_mailbox,omitempty"`
+	Mode                  string   `json:"mode,omitempty"`
+	Listen                string   `json:"listen,omitempty"`
+	Role                  string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
+	NetworkName           string   `json:"network_name"`
+	NetworkSecret         string   `json:"network_secret"`
+	Peers                 []string `json:"peers"`
+	OverlayPort           uint16   `json:"overlay_port"`
+	APIPort               int      `json:"api_port"`
+	DataDir               string   `json:"data_dir"`
+	RootPublicKeys        []string `json:"root_public_keys"`
+	AdmissionCertFile     string   `json:"admission_cert_file,omitempty"`
+	AllowEdgeRelay        bool     `json:"allow_edge_relay,omitempty"`
+	AllowLAN              bool     `json:"allow_lan"`
+	MaxRelayRatio         float64  `json:"max_relay_ratio"`
+	CoreSequence          uint64   `json:"core_sequence"`
+	FallbackMirrors       []string `json:"fallback_mirrors"`
+	SyncPeers             []string `json:"sync_peers,omitempty"`
+	SyncIntervalSec       int      `json:"sync_interval_sec,omitempty"`
 	// BridgeDestinations opts an edge relay in to exact public IPv6 host:port targets.
 	BridgeDestinations []string `json:"bridge_destinations,omitempty"`
 }
 
 type Node struct {
-	fabric                  transport.OverlayBackend
-	stopFabric              func()
-	privateStartFailure     string
-	fabricIPv4, fabricRealm string
-	privateMu               sync.Mutex
-	privateNet              *privateNetwork
-	privateMux              *transport.Mux
-	privateCRL              *privateCRL
-	closing                 bool
+	fabric              transport.OverlayBackend
+	stopFabric          func()
+	privateStartFailure string
+	fabricIPv4          string
+	privateMu           sync.Mutex
+	privateNet          *privateNetwork
+	privateMux          *transport.Mux
+	privateCRL          *privateCRL
+	closing             bool
 
 	offlineAPI   http.HandlerFunc
 	pollOffline  func(context.Context) (int, error)
@@ -140,8 +139,15 @@ func LoadConfig(path string) (Config, error) {
 		if err != nil {
 			return cfg, err
 		}
-		if err := json.Unmarshal(raw, &cfg); err != nil {
+		doc := struct {
+			*Config
+			RemovedIsolationKey string `json:"shared_fabric_isolation_key"`
+		}{Config: &cfg}
+		if err := json.Unmarshal(raw, &doc); err != nil {
 			return cfg, err
+		}
+		if doc.RemovedIsolationKey != "" {
+			return cfg, errors.New("isolated shared fabric was removed; configure a separate profile for the shared transport")
 		}
 	}
 	if cfg.DataDir == "" {
@@ -592,16 +598,11 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.privateMu.Lock()
-	name, owner, joined, private, seed := d.cfg.NetworkName, false, d.mux != nil, false, ""
+	name, owner, joined, private := d.cfg.NetworkName, false, d.mux != nil, false
 	listenAddr := ""
-	shared := false
 	if d.privateNet != nil {
 		name, joined, private = d.privateNet.Name, true, true
 		owner = len(d.privateNet.Issuer) != 0
-		shared = d.privateNet.FabricAddress != ""
-		if owner && !shared {
-			seed = localSeed()
-		}
 		if d.privateMux != nil {
 			listenAddr = d.privateMux.ListenAddr()
 		}
@@ -621,11 +622,10 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"joined":                joined,
 		"network_owner":         owner,
 		"private_network":       private,
-		"shared_fabric":         shared,
+		"shared_fabric":         private,
 		"network_start_failed":  startFailure != "",
 		"network_start_failure": startFailure,
 		"fabric_ready":          fabricReady,
-		"bootstrap_address":     seed,
 		"listen_addr":           listenAddr,
 		"api_port":              d.cfg.APIPort,
 		"has_global_ipv6":       d.netProf.HasGlobalIPv6,

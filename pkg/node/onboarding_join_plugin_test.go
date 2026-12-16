@@ -33,10 +33,9 @@ func (loopbackOverlayBackend) Close() error            { return nil }
 
 func useLoopbackOverlay(t *testing.T) {
 	t.Helper()
-	allowLoopbackTest(t)
-	old := privateOverlayBackend
-	privateOverlayBackend = func() transport.OverlayBackend { return loopbackOverlayBackend{} }
-	t.Cleanup(func() { privateOverlayBackend = old })
+	old := sharedFabricBackend
+	sharedFabricBackend = func() transport.OverlayBackend { return loopbackOverlayBackend{} }
+	t.Cleanup(func() { sharedFabricBackend = old })
 }
 
 type testEchoPlugin struct{ manifest *pb.PluginManifest }
@@ -63,12 +62,12 @@ func activatePrivateInTest(t *testing.T, n *Node, profile privateNetwork) {
 func TestPluginStartedBeforeJoinBecomesReachable(t *testing.T) {
 	useLoopbackOverlay(t)
 	ctx := context.Background()
-	owner, err := New(Config{Mode: "desktop", DataDir: t.TempDir(), Role: "leaf"})
+	owner, err := New(Config{Mode: "desktop", DataDir: t.TempDir(), Role: "leaf", SharedFabricIPv4: "100.64.51.2", SharedFabricListen: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer owner.Close(ctx)
-	guest, err := New(Config{Mode: "desktop", DataDir: t.TempDir(), Role: "leaf"})
+	guest, err := New(Config{Mode: "desktop", DataDir: t.TempDir(), Role: "leaf", SharedFabricIPv4: "100.64.51.3", SharedFabricListen: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +96,7 @@ func TestPluginStartedBeforeJoinBecomesReachable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	invite, err := inviteDevice(mesh, deviceCode, "127.0.0.1:11010")
+	invite, err := inviteDevice(mesh, deviceCode)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +132,7 @@ func TestPrivateRelayRestoresNetworkBeforeOfflineMailbox(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 
-	setup, err := New(Config{Mode: "desktop", DataDir: dir, Role: "edge_relay"})
+	setup, err := New(Config{Mode: "desktop", DataDir: dir, Role: "edge_relay", SharedFabricIPv4: "100.64.51.4", SharedFabricListen: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +145,7 @@ func TestPrivateRelayRestoresNetworkBeforeOfflineMailbox(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := Config{Mode: "desktop", DataDir: dir, Role: "edge_relay", ServeOfflineMailbox: true}
+	cfg := Config{Mode: "desktop", DataDir: dir, Role: "edge_relay", SharedFabricIPv4: "100.64.51.4", SharedFabricListen: true, ServeOfflineMailbox: true}
 	relay, err := New(cfg)
 	if err != nil {
 		t.Fatalf("relay failed to start with saved profile and offline mailbox: %v", err)

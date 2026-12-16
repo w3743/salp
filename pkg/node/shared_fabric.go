@@ -1,9 +1,9 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
@@ -92,15 +92,14 @@ func fabricPeers(raw []string) ([]string, error) {
 }
 
 type fabricSettings struct {
-	IPv4         string `json:"ipv4"`
-	Relays       string `json:"relays"`
-	IsolationKey string `json:"isolation_key,omitempty"`
+	IPv4   string `json:"ipv4"`
+	Relays string `json:"relays"`
 }
 
 func fabricSettingsPath(dir string) string { return filepath.Join(dir, "shared-fabric.sealed") }
 
 func (f fabricSettings) apply(cfg Config) Config {
-	cfg.SharedFabricIPv4, cfg.SharedFabricIsolationKey = f.IPv4, f.IsolationKey
+	cfg.SharedFabricIPv4 = f.IPv4
 	cfg.Peers = strings.FieldsFunc(f.Relays, func(r rune) bool { return r == '\n' || r == '\r' })
 	for i, s := range cfg.Peers {
 		cfg.Peers[i] = strings.Trim(s, " ")
@@ -131,7 +130,13 @@ func loadFabricSettings(ctx context.Context, cfg Config, seal sealer.Sealer) (Co
 	}
 	defer clear(raw)
 	var f fabricSettings
-	if err := json.Unmarshal(raw, &f); err != nil {
+	// Do not silently move an old isolated profile onto the shared fabric.
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if !json.Valid(raw) {
+		return cfg, errors.New("invalid saved fabric settings")
+	}
+	if err := dec.Decode(&f); err != nil {
 		return cfg, err
 	}
 	return f.apply(cfg), nil
@@ -169,7 +174,7 @@ func (d *Node) configureDesktopFabric(w http.ResponseWriter, r *http.Request) {
 	clear(raw)
 	if err != nil {
 		d.stopFabric()
-		d.fabric, d.stopFabric, d.fabricRealm = nil, nil, ""
+		d.fabric, d.stopFabric = nil, nil
 		reportPrivateFailure(w, "fabric", "storage_failed", err)
 		return
 	}
@@ -204,18 +209,9 @@ func (cfg Config) sharedFabricConfig() (transport.GlobalMeshConfig, error) {
 	if err != nil {
 		return transport.GlobalMeshConfig{}, err
 	}
-	name, secret := sharedFabricName, ""
-	if cfg.SharedFabricIsolationKey != "" {
-		key, err := decode32(cfg.SharedFabricIsolationKey)
-		if err != nil || b64.EncodeToString(key[:]) != cfg.SharedFabricIsolationKey {
-			return transport.GlobalMeshConfig{}, errors.New("self-hosted isolation requires a shared 32-byte key in base64url")
-		}
-		h := sha256.Sum256(append([]byte("salp-isolated-fabric-v1:"), key[:]...))
-		name, secret = "salp-iso-"+hex.EncodeToString(h[:16]), cfg.SharedFabricIsolationKey
-	}
 	encryption := true
 	fabric := transport.GlobalMeshConfig{
-		NetworkName: name, NetworkSecret: secret, Encryption: &encryption,
+		NetworkName: sharedFabricName, Encryption: &encryption,
 		IPv4:  netip.PrefixFrom(ip, sharedFabricRange.Bits()).String(),
 		Peers: peers,
 	}
@@ -234,7 +230,6 @@ func (d *Node) bootSharedFabric(cfg transport.GlobalMeshConfig) error {
 		cancel()
 		return err
 	}
-	d.fabricRealm = cfg.NetworkName
 	d.fabric = borrowedFabric{OverlayBackend: backend, ctx: ctx}
 	d.stopFabric = func() {
 		cancel()
@@ -256,11 +251,8 @@ func (b borrowedFabric) Start(context.Context, transport.GlobalMeshConfig) error
 func (b borrowedFabric) Close() error { return nil }
 
 func (d *Node) validatePrivateTransport(p privateNetwork) error {
-	if p.FabricAddress != "" && (d.fabric == nil || p.FabricRealm != d.fabricRealm) {
-		return errors.New("this private profile requires the same locally configured relay network")
-	}
-	if p.FabricAddress == "" && d.fabric != nil {
-		return errors.New("standalone private profiles require a separate data directory without the shared fabric")
+	if d.fabric == nil || p.FabricRealm != sharedFabricName || p.FabricAddress == "" {
+		return errors.New("private network requires the shared Salp fabric")
 	}
 	return nil
 }

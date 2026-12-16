@@ -1,19 +1,18 @@
 # Private network setup
 
-Use two profiles running Salp in desktop mode. On the node that will stay
-reachable, open the console, choose **创建或加入私有网络** and create a named
-network. The owner listens for EasyTier TCP traffic on port **11010**; the
-management console remains loopback-only. Do not expose its HTTP port.
+New private networks are created on the shared Salp fabric. Configure the
+fabric on both desktop profiles as described below before creating a private
+network. On the owner device, open the console, choose **创建或加入私有网络**
+and create a named network.
 
-1. On the new device, open the same setup page and copy **本机设备码** to the
-   owner over a trusted channel. The device code contains public keys only.
-2. The owner pastes that code and checks the suggested bootstrap address.
-   For a LAN, use the owner's reachable LAN IPv4 and port. For different
-   networks, supply an existing reachable IPv4 TCP mapping to the owner's
-   port. The setup does not configure firewalls or port forwarding.
-3. Paste the returned **SALP-PRIVATE1** invitation on the new device and
-   select **加入网络**. No JSON editing or restart is needed. Select **测试和
-   建网设备的连接** to confirm the authenticated connection separately.
+1. On the new device, copy **本机设备码** to the owner over a trusted channel.
+   The device code contains public keys only.
+2. The owner pastes the device code and generates a device-bound invitation.
+   Keep the owner reachable on the shared fabric. Do not expose either
+   device's management HTTP port.
+3. Paste the **SALP-PRIVATE1** invitation and select **加入网络**. No JSON
+   editing or restart is needed. Use **测试和建网设备的连接** to separately
+   confirm authenticated connectivity.
 
 The owner signing key and network settings are sealed together. Import is
 bound to the target device, encrypted to its X25519 key, and signed by the
@@ -25,14 +24,14 @@ certificates. A profile cannot silently switch networks; use a different
 data directory for a separate network. Renewal and unattended re-enrollment
 are not part of this setup.
 
-This flow is for a private network with a reachable owner node, not the
-public enrollment service. Existing manual profiles are unchanged.
+This flow is for an invite-only private network, not the public enrollment
+service. Existing standalone private-network profiles must be recreated; do not overwrite their data directories.
 INV3/INV4 can still be parsed with the existing dry-run API, but parsing
 does not enroll the device. An agent's network scope can preview an
 invitation; actual import requires the local desktop console or an admin
 credential.
 
-CI exercises two isolated profiles over EasyTier and verifies a
+CI exercises distinct private memberships over the same EasyTier fabric and verifies a
 channel-bound, mutually authenticated probe before and after restarting the
 guest. It does not replace a test on two Windows devices behind different
 routers.
@@ -49,27 +48,18 @@ not by itself tell you whether your authenticated private peer is reachable:
 use the separate connection test after enrollment. A broken stream must
 reconnect; failover does not migrate an existing TCP stream.
 
-- **Standard:** leave the isolation key blank. Use a compatible Salp shared
-  relay (public or self-hosted); no third-party service is selected by default.
-- **Self-hosted isolation:** configure only relays under your control and use
-  the same randomly generated 32-byte base64url key, without padding, on those
-  relays and all participants. One way to generate it is
-  `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
-  This uses a separate rendezvous namespace, not a switch that makes the
-  public fabric anonymous. Relay operators and network observers can still
-  observe connection metadata. Do not share the key in a private invite.
-
-Both modes explicitly enable EasyTier encryption. The standard rendezvous
-network is shared, so the private admission root, mutual TLS and application
-encryption remain the confidentiality and membership boundary. Configure
-relay endpoints only where you intend the device to connect.
+A public or self-hosted relay connects devices to the same EasyTier fabric.
+Salp does not launch a separate EasyTier mesh for each private network on
+this fabric. EasyTier encryption is enabled; private membership and service
+access are separately enforced by the private admission root and mutual TLS.
+No third-party relay is selected by default. Relay operators and network
+observers can still see connection metadata.
 
 The desktop proposes a virtual IPv4 derived from the device identity.
 Operators can override it before enrollment if the proposed address conflicts.
 This is a small-network convenience, not a globally coordinated allocation
 service. The console stores relay settings sealed to the local profile and
-restores them before private admission. Use a different profile for a
-different fabric or existing standalone membership.
+restores them before private admission. Existing standalone LAN profiles are not converted in place.
 
 ### Headless and explicit setup
 
@@ -94,14 +84,10 @@ Example desktop profile:
 {"shared_fabric_ipv4":"100.64.71.2","peers":["tcp://192.0.2.10:11010"]}
 ```
 
-For self-hosted isolation, set the same `shared_fabric_isolation_key` in the seed configuration and in each client. Replace the documentation IP above with your own reachable seed. All
+Replace the documentation IP above with your own reachable seed. All
 participants use the same transport network. Configure seed addresses locally;
 do not accept arbitrary discovery addresses from an invitation. On a configured
 desktop, create a private network or import a shared-fabric invitation normally.
-The physical bootstrap address field is not used for these invitations. If the
-fabric is not configured, standalone LAN operation is unchanged. Do not switch
-an existing standalone profile by replacing configuration in place; this
-preview uses one private membership per profile and does not migrate profiles.
 
 EasyTier's internal routing can relay transit without including private group
 secrets. Its current Go adapter exposes a stream dial, not payer-attributed,
