@@ -17,9 +17,17 @@ with tempfile.TemporaryDirectory() as tmp:
     node = subprocess.Popen([exe, "serve", "--role", "leaf", "--listen", "127.0.0.1:0",
                              "--data-dir", tmp], env=env, stderr=subprocess.PIPE, text=True)
     try:
-        line = node.stderr.readline()
-        m = re.search(r"listening api=(127.0.0.1:\d+)", line)
-        assert m, line
+        logs = []
+        m = None
+        for _ in range(32):
+            line = node.stderr.readline()
+            if not line:
+                break
+            logs.append(line)
+            m = re.search(r"listening api=(127\.0\.0\.1:\d+)", line)
+            if m:
+                break
+        assert m, "".join(logs)
         api = "http://" + m[1]
         admin = (pathlib.Path(tmp) / "agent" / "admin-token").read_text().strip()
 
