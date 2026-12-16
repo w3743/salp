@@ -1,6 +1,6 @@
 //go:build builtin_official_plugins
 
-package main
+package node
 
 import (
 	"github.com/w3743/salp/pkg/identity"

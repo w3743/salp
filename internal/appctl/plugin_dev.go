@@ -1,4 +1,4 @@
-package main
+package appctl
 
 import (
 	"bytes"
@@ -134,7 +134,7 @@ func pluginOfficialStage(args []string) error {
 
 func pluginOfficialSlotAction(action string, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: salpctl plugin official-%s <plugin_id>", action)
+		return fmt.Errorf("usage: salp plugin official-%s <plugin_id>", action)
 	}
 	base := strings.TrimRight(strings.TrimSpace(os.Getenv("SALP_API")), "/")
 	if base == "" {
@@ -193,7 +193,7 @@ func pluginOfficialSign(args []string) error {
 		}
 	}
 	if manifestPath == "" || len(keys) == 0 {
-		return errors.New("usage: salpctl plugin official-sign <manifest.json> --key=<seed> [--key=<seed>] [--out=...]")
+		return errors.New("usage: salp plugin official-sign <manifest.json> --key=<seed> [--key=<seed>] [--out=...]")
 	}
 	raw, err := os.ReadFile(manifestPath)
 	if err != nil {
@@ -239,7 +239,7 @@ func pluginOfficialVerify(args []string) error {
 		}
 	}
 	if manifestPath == "" || len(roots) == 0 {
-		return errors.New("usage: salpctl plugin official-verify <manifest.json> --root=<base64url public key>...")
+		return errors.New("usage: salp plugin official-verify <manifest.json> --root=<base64url public key>...")
 	}
 	trust := identity.NewTrustStore()
 	for _, spec := range roots {
@@ -286,7 +286,7 @@ func pluginInit(args []string) error {
 	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
 		return err
 	}
-	readme := "# Salp WASM plugin\n\nBuild the artifact, then run `salpctl plugin pack`.\n"
+	readme := "# Salp WASM plugin\n\nBuild the artifact, then run `salp plugin pack`.\n"
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte(readme), 0o644); err != nil {
 		return err
 	}
@@ -297,7 +297,7 @@ func pluginInit(args []string) error {
 		}
 		src := `//go:build wasm
 
-package main
+package appctl
 
 // Minimal Salp WASM plugin using the host import module "salp".
 func main() {
@@ -590,7 +590,7 @@ func chunkHashes(artifact []byte) []string {
 
 func pluginRevoke(args []string) error {
 	if len(args) < 2 {
-		return errors.New("usage: salpctl plugin revoke <plugin_id> <version> [--dir=.] [--artifact-sha256=...]")
+		return errors.New("usage: salp plugin revoke <plugin_id> <version> [--dir=.] [--artifact-sha256=...]")
 	}
 	pluginID, version := args[0], args[1]
 	dir := "."

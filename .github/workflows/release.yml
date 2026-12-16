@@ -32,23 +32,26 @@ jobs:
 
       - name: Verify cross-platform core tests
         run: |
-          go vet ./pkg/... ./plugins/... ./cmd/salpd/... ./cmd/salpctl/...
-          go test -count=1 -timeout 300s ./pkg/... ./plugins/... ./cmd/salpd/... ./cmd/salpctl/...
+          go vet ./...
+          go test -count=1 -timeout 300s ./...
 
-      - name: Build release binaries
+      - name: Build and package unified executables
+        env:
+          SALP_VERSION: ${{ inputs.tag || github.ref_name }}
         run: |
-          mkdir -p dist
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpd-linux-amd64 ./cmd/salpd
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpd-linux-arm64 ./cmd/salpd
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpctl-linux-amd64 ./cmd/salpctl
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpctl-linux-arm64 ./cmd/salpctl
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpd-windows-amd64.exe ./cmd/salpd
-          GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpd-windows-arm64.exe ./cmd/salpd
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpctl-windows-amd64.exe ./cmd/salpctl
-          GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpctl-windows-arm64.exe ./cmd/salpctl
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -tags builtin_official_plugins -o dist/salp-desktop-windows-amd64.exe ./cmd/salp-desktop
-          GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -tags builtin_official_plugins -o dist/salp-desktop-windows-arm64.exe ./cmd/salp-desktop
-          (cd dist && sha256sum * > SHA256SUMS)
+          ./scripts/build-cross.sh dist/cross
+          python3 scripts/agent-smoke.py dist/cross/linux-amd64/salp
+          mkdir -p dist/release
+          for target in dist/cross/*; do
+            platform="$(basename "$target")"
+            cp docs/AGENT_SKILL.md "$target/"
+            if [[ "$platform" == windows-* ]]; then
+              (cd "$target" && zip "../../release/salp-$platform.zip" salp.exe AGENT_SKILL.md)
+            else
+              tar -czf "dist/release/salp-$platform.tar.gz" -C "$target" salp AGENT_SKILL.md
+            fi
+          done
+          (cd dist/release && sha256sum salp-* > SHA256SUMS)
 
       - name: Publish GitHub Release
         env:
@@ -56,13 +59,13 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/* --clobber
+            gh release upload "$RELEASE_TAG" dist/release/* --clobber
           else
             PRERELEASE_FLAG=""
             if [[ "$RELEASE_TAG" == *-* ]]; then
               PRERELEASE_FLAG="--prerelease"
             fi
-            gh release create "$RELEASE_TAG" dist/* \
+            gh release create "$RELEASE_TAG" dist/release/* \
               --title "Salp $RELEASE_TAG" \
               --generate-notes \
               $PRERELEASE_FLAG

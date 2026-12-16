@@ -1,4 +1,4 @@
-package main
+package node
 
 import (
 	"bytes"
@@ -31,7 +31,7 @@ func TestCommunityPublishChunksAndInstallEndToEnd(t *testing.T) {
 		Role: "leaf", DataDir: t.TempDir(),
 		RootPublicKeys: []string{base64.RawURLEncoding.EncodeToString(rootPub)},
 	}
-	d, err := newDaemon(cfg)
+	d, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestOfficialPluginABSlotFlow(t *testing.T) {
 		Role: "leaf", DataDir: t.TempDir(),
 		RootPublicKeys: []string{base64.RawURLEncoding.EncodeToString(rootPub)},
 	}
-	d, err := newDaemon(cfg)
+	d, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestDaemonNetGradeTrafficShaperAndFallbackRecoveryAPIs(t *testing.T) {
 	}))
 	defer mirror.Close()
 
-	d, err := newDaemon(Config{
+	d, err := New(Config{
 		Role:            "auto",
 		DataDir:         t.TempDir(),
 		CoreSequence:    20,

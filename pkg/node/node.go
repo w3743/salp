@@ -1,7 +1,7 @@
-// Command salpd is the cross-platform headless Salp backbone/edge-relay/leaf daemon.
-package main
+package node
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -9,21 +9,19 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/w3743/salp/pkg/cas"
 	"github.com/w3743/salp/pkg/gateway"
@@ -43,15 +41,20 @@ import (
 
 // DefaultFallbackMirrors lists multi-provider free public static hosting endpoints
 // (Cloudflare Pages, GitHub Pages, GitLab Pages) polled ONLY when P2P self-update
-// is unreachable or manually forced via `salpctl update --fallback`.
+// is unreachable or manually forced via `salp update --fallback`.
 var DefaultFallbackMirrors = []string{
+	"https://salp-fallback.pages.dev/official-fallback-v2.json",
 	"https://salp-fallback.pages.dev/official-fallback.json",
+	"https://w3743.github.io/salp/official-fallback-v2.json",
 	"https://w3743.github.io/salp/official-fallback.json",
+	"https://w3743.gitlab.io/salp/official-fallback-v2.json",
 	"https://w3743.gitlab.io/salp/official-fallback.json",
 }
 
 // Config is the salpd JSON configuration file format.
 type Config struct {
+	Mode            string   `json:"mode,omitempty"`
+	Listen          string   `json:"listen,omitempty"`
 	Role            string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
 	NetworkName     string   `json:"network_name"`
 	NetworkSecret   string   `json:"network_secret"`
@@ -68,64 +71,37 @@ type Config struct {
 	SyncIntervalSec int      `json:"sync_interval_sec,omitempty"`
 }
 
-type daemon struct {
-	cfg         Config
-	sealer      sealer.Sealer
-	ident       *identity.NodeIdentity
-	mux         *transport.Mux
-	manager     *pluginhost.Manager
-	mailbox     *mailbox.Store
-	router      *routing.Router
-	shaper      *routing.IdleUploadShaper
-	netProf     transport.ConnectivityProfile
-	casStore    *cas.Store
-	casSwarm    *cas.SwarmFetcher
-	gateway     *gateway.Gateway
-	shell       *webui.Shell
-	ledger      *ledger.Service
-	fallback    *updater.FallbackClient
-	trust       *identity.TrustStore
-	community   *updater.IndexStore
-	official    *updater.OfficialIndexStore
-	revocations *updater.RevocationStore
-	chunks      *updater.ChunkStore
-	slots       *updater.PluginSlotStore
-	started     time.Time
-	mu          sync.RWMutex
+type Node struct {
+	agentCAS     *cas.Store
+	auth         *agentAuth
+	csrf         string
+	staticMounts map[string]bool
+	cfg          Config
+	sealer       sealer.Sealer
+	ident        *identity.NodeIdentity
+	mux          *transport.Mux
+	manager      *pluginhost.Manager
+	mailbox      *mailbox.Store
+	router       *routing.Router
+	shaper       *routing.IdleUploadShaper
+	netProf      transport.ConnectivityProfile
+	casStore     *cas.Store
+	casSwarm     *cas.SwarmFetcher
+	gateway      *gateway.Gateway
+	shell        *webui.Shell
+	ledger       *ledger.Service
+	fallback     *updater.FallbackClient
+	trust        *identity.TrustStore
+	community    *updater.IndexStore
+	official     *updater.OfficialIndexStore
+	revocations  *updater.RevocationStore
+	chunks       *updater.ChunkStore
+	slots        *updater.PluginSlotStore
+	started      time.Time
+	mu           sync.RWMutex
 }
 
-func main() {
-	cfgPath := flag.String("config", "", "path to salpd JSON config")
-	roleFlag := flag.String("role", "", "override role: auto, leaf, edge_relay, core_seed, or relay")
-	dataDir := flag.String("data-dir", "", "override data directory")
-	apiPort := flag.Int("api-port", 0, "override API port")
-	flag.Parse()
-
-	cfg, err := loadConfig(*cfgPath)
-	if err != nil {
-		log.Fatalf("salpd: config: %v", err)
-	}
-	if *roleFlag != "" {
-		cfg.Role = *roleFlag
-	}
-	if *dataDir != "" {
-		cfg.DataDir = *dataDir
-	}
-	if *apiPort != 0 {
-		cfg.APIPort = *apiPort
-	}
-	d, err := newDaemon(cfg)
-	if err != nil {
-		log.Fatalf("salpd: init: %v", err)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := d.run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		log.Fatalf("salpd: run: %v", err)
-	}
-}
-
-func loadConfig(path string) (Config, error) {
+func LoadConfig(path string) (Config, error) {
 	cfg := Config{
 		Role:            "auto",
 		OverlayPort:     8800,
@@ -158,8 +134,31 @@ func loadConfig(path string) (Config, error) {
 	return cfg, nil
 }
 
-func newDaemon(cfg Config) (*daemon, error) {
+func New(cfg Config) (*Node, error) {
+	if cfg.Mode == "" {
+		cfg.Mode = "serve"
+	}
+	if cfg.Mode != "serve" && cfg.Mode != "desktop" {
+		return nil, errors.New("invalid node mode")
+	}
+	if cfg.Role != "" && cfg.Role != "auto" {
+		if err := routing.NodeRole(cfg.Role).Validate(); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.Listen != "" && !loopbackListen(cfg.Listen) {
+		return nil, errors.New("listen address must be numeric loopback")
+	}
+
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, err
+	}
+	auth, err := openAgentAuth(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	csrf, err := randomSecret()
+	if err != nil {
 		return nil, err
 	}
 	seal, err := sealer.NewPlatformSealer(sealer.SealerConfig{Dir: filepath.Join(cfg.DataDir, "sealer")})
@@ -216,6 +215,10 @@ func newDaemon(cfg Config) (*daemon, error) {
 		return nil, err
 	}
 	casSwarm := cas.NewSwarmFetcher(casStore, nil, 8)
+	agentCAS, err := cas.OpenStore(filepath.Join(cfg.DataDir, "agent", "cas"), cas.DefaultBlockSize)
+	if err != nil {
+		return nil, err
+	}
 
 	netProf, autoRole, _ := transport.EvaluateNodeGrade(context.Background(), cfg.Peers)
 	effectiveRole := routing.NodeRole(cfg.Role)
@@ -226,13 +229,15 @@ func newDaemon(cfg Config) (*daemon, error) {
 	rtr := routing.NewRouter(effectiveRole)
 	shaper := routing.NewIdleUploadShaper(netProf.MeasuredUpBps, cfg.MaxRelayRatio)
 	rtr.RegisterQuotaHook(shaper)
-	ledgerSvc := ledger.NewService(ledger.NewLedger())
-	rtr.RegisterQuotaHook(ledgerSvc.Ledger)
-	shell := webui.NewShell(ident.PeerID)
-	_ = shell.Mount(webui.MountedPlugin{
-		PluginID: "ledger", Name: "Salp Ledger", Version: "1.0.0",
-		TrustTier: pb.TrustTier_TRUST_TIER_OFFICIAL, Handler: ledgerSvc,
-	})
+	bundle := buildBuiltinBundle(ident, store, rtr)
+	ledgerSvc, shell := bundle.Ledger, bundle.Shell
+	staticMounts := map[string]bool{"ledger": true}
+	for _, mounted := range shell.ListMounted() {
+		staticMounts[mounted.PluginID] = true
+	}
+	if err := shell.Mount(webui.MountedPlugin{PluginID: "ledger", Name: "Salp Ledger", Version: "1.0.0", TrustTier: pb.TrustTier_TRUST_TIER_OFFICIAL, Handler: ledgerSvc}); err != nil && len(shell.ListMounted()) == 0 {
+		return nil, err
+	}
 
 	mirrors := cfg.FallbackMirrors
 	if len(mirrors) == 0 {
@@ -245,7 +250,9 @@ func newDaemon(cfg Config) (*daemon, error) {
 		ChunkStore: chunkStore,
 	}
 
-	m := &daemon{
+	m := &Node{
+		agentCAS: agentCAS,
+		auth:     auth, csrf: csrf, staticMounts: staticMounts,
 		cfg:         cfg,
 		sealer:      seal,
 		ident:       ident,
@@ -301,6 +308,12 @@ func newDaemon(cfg Config) (*daemon, error) {
 		}
 	}
 	m.manager.ConfigureRuntime(ident, m.mux, store, nil)
+	for _, p := range bundle.Plugins {
+		if err := m.manager.RegisterBuiltin(p); err != nil {
+			return nil, err
+		}
+	}
+	m.syncShellMounts()
 	m.gateway = gateway.NewGateway(gateway.Config{
 		ConsoleHandler: m.consoleMux(),
 		StreamMux:      m.mux,
@@ -310,31 +323,45 @@ func newDaemon(cfg Config) (*daemon, error) {
 	return m, nil
 }
 
-func (d *daemon) run(ctx context.Context) error {
-	addr := fmt.Sprintf("127.0.0.1:%d", d.cfg.APIPort)
+func (d *Node) Run(ctx context.Context) error {
+	addr := d.cfg.Listen
+	if addr == "" {
+		addr = fmt.Sprintf("127.0.0.1:%d", d.cfg.APIPort)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer d.Close(context.Background())
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: d.routes(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: d.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()
-	log.Printf("salpd listening api=%s role=%s ipv6_gua=%v peer=%s", addr, d.cfg.Role, d.netProf.HasGlobalIPv6, d.ident.PeerID)
+	log.Printf("salp listening api=%s role=%s ipv6_gua=%v peer=%s", ln.Addr().String(), d.cfg.Role, d.netProf.HasGlobalIPv6, d.ident.PeerID)
 	d.startSyncLoop(ctx)
 	err = srv.Serve(ln)
-	if d.mux != nil {
-		_ = d.mux.Close()
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
 	}
 	return err
 }
 
+// Close releases transports and the plugin runtime.
+func (d *Node) Close(ctx context.Context) error {
+	if d.mux != nil {
+		_ = d.mux.Close()
+	}
+	return d.manager.WASM().Close(ctx)
+}
+
 // startSyncLoop periodically exchanges community plugin indexes and publisher
 // revocations with configured peers over the overlay stream mux.
-func (d *daemon) startSyncLoop(ctx context.Context) {
+func (d *Node) startSyncLoop(ctx context.Context) {
 	if d.mux == nil || len(d.cfg.SyncPeers) == 0 {
 		return
 	}
@@ -365,25 +392,37 @@ func (d *daemon) startSyncLoop(ctx context.Context) {
 	}()
 }
 
-func (d *daemon) routes() http.Handler {
+// Handler exposes the shared HTTP gateway and local API.
+func (d *Node) Handler() http.Handler { return d.secure(d.routes()) }
+func (d *Node) routes() http.Handler {
 	if d.gateway != nil {
 		return d.gateway
 	}
 	return d.consoleMux()
 }
 
-func (d *daemon) consoleMux() http.Handler {
+func (d *Node) consoleMux() http.Handler {
 	mux := http.NewServeMux()
 	if d.shell != nil {
-		mux.HandleFunc("/", d.shell.ServeConsole)
+		if d.cfg.Mode == "desktop" {
+			mux.HandleFunc("/", d.handleIndex)
+		} else {
+			mux.HandleFunc("/", d.shell.ServeConsole)
+		}
 		mux.HandleFunc("/api/mounted-plugins", d.shell.ServeMountedPlugins)
 		mux.Handle("/p", d.shell)
 		mux.Handle("/p/", d.shell)
 	}
 	mux.HandleFunc("/api/status", d.handleStatus)
+	mux.HandleFunc("/api/capabilities", d.handleCapabilities)
+	mux.HandleFunc("/api/tokens", d.handleTokens)
+	mux.HandleFunc("/api/audit", d.handleAudit)
+	mux.HandleFunc("/api/cas/", d.handleAgentCAS)
+	mux.HandleFunc("/api/plugins/invoke", d.handleAgentInvoke)
 	mux.HandleFunc("/api/netgrade", d.handleNetGrade)
 	mux.HandleFunc("/api/traffic", d.handleTraffic)
 	mux.HandleFunc("/api/fallback/recover", d.handleFallbackRecover)
+	mux.HandleFunc("/api/fallback/check", d.handleFallbackCheck)
 	mux.HandleFunc("/api/plugins", d.handlePlugins)
 	mux.HandleFunc("/api/plugins/install", d.handlePluginInstall)
 	mux.HandleFunc("/api/plugins/grant", d.handlePluginGrant)
@@ -402,11 +441,13 @@ func (d *daemon) consoleMux() http.Handler {
 	return mux
 }
 
-func (d *daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
 	listenAddr := ""
 	if d.mux != nil {
 		listenAddr = d.mux.ListenAddr()
@@ -422,33 +463,43 @@ func (d *daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"plugins":         len(d.manager.List()),
 		"mailbox":         d.mailbox.Len(),
 		"uptime_secs":     int(time.Since(d.started).Seconds()),
-		"go_version":      "go",
-		"data_dir":        d.cfg.DataDir,
+		"mode":            d.cfg.Mode,
 	})
 }
 
-func (d *daemon) handleNetGrade(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleNetGrade(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	prof, autoRole, err := transport.EvaluateNodeGrade(r.Context(), d.cfg.Peers)
+	d.mu.RLock()
+	peers := append([]string(nil), d.cfg.Peers...)
+	d.mu.RUnlock()
+	prof, autoRole, err := transport.EvaluateNodeGrade(r.Context(), peers)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		if r.Context().Err() != nil {
+			http.Error(w, "network assessment timed out", http.StatusGatewayTimeout)
+			return
+		}
+		d.mu.RLock()
+		prof = d.netProf
+		d.mu.RUnlock()
+		autoRole = routing.RoleLeaf
+	} else {
+		d.mu.Lock()
+		d.netProf = prof
+		d.mu.Unlock()
 	}
-	d.mu.Lock()
-	d.netProf = prof
-	d.mu.Unlock()
 	writeJSON(w, map[string]any{
 		"active_role":       d.router.Role().Role,
 		"recommended_role":  autoRole,
 		"connectivity":      prof,
+		"probe_available":   err == nil,
 		"dual_stack_bridge": d.router.Role().Role == routing.RoleEdgeRelay && prof.IsDualStack,
 	})
 }
 
-func (d *daemon) handleTraffic(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleTraffic(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, map[string]any{
@@ -464,6 +515,14 @@ func (d *daemon) handleTraffic(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
+		if req.MaxRelayRatio < 0.05 || req.MaxRelayRatio > 0.80 {
+			http.Error(w, "ratio out of range", http.StatusBadRequest)
+			return
+		}
+		if r.URL.Query().Get("dry_run") == "true" {
+			writeJSON(w, map[string]any{"dry_run": true, "max_relay_ratio": req.MaxRelayRatio})
+			return
+		}
 		d.shaper.SetMaxRelayRatio(req.MaxRelayRatio)
 		writeJSON(w, map[string]any{"ok": true, "shaper": d.shaper.Snapshot()})
 	default:
@@ -471,7 +530,22 @@ func (d *daemon) handleTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (d *daemon) handleFallbackRecover(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleFallbackCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	res, err := d.fallback.CheckMirrors(ctx, d.cfg.CoreSequence)
+	if err != nil {
+		http.Error(w, "no verified fallback mirror available", 503)
+		return
+	}
+	writeJSON(w, res)
+}
+
+func (d *Node) handleFallbackRecover(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -504,15 +578,21 @@ func (d *daemon) handleFallbackRecover(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, res)
 }
 
-func (d *daemon) handlePlugins(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handlePlugins(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	writeJSON(w, map[string]any{"plugins": d.manager.List()})
+	records := d.manager.List()
+	for i, rec := range records {
+		copy := proto.CloneOf(rec)
+		copy.ArtifactPath = ""
+		records[i] = copy
+	}
+	writeJSON(w, map[string]any{"plugins": records})
 }
 
-func (d *daemon) handlePluginInstall(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handlePluginInstall(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -532,7 +612,7 @@ func (d *daemon) handlePluginInstall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, rec)
 }
 
-func (d *daemon) handlePluginGrant(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handlePluginGrant(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -556,7 +636,7 @@ func (d *daemon) handlePluginGrant(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-func (d *daemon) handlePluginAction(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handlePluginAction(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -592,7 +672,7 @@ func (d *daemon) handlePluginAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-func (d *daemon) handleJoin(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleJoin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -609,7 +689,7 @@ func (d *daemon) handleJoin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true, "invite_id": tok.InviteID, "network_id": tok.NetworkID, "bootstrap_peers": tok.BootstrapPeers})
+	writeJSON(w, map[string]any{"ok": true, "dry_run": r.URL.Query().Get("dry_run") == "true", "invite_id": tok.InviteID, "network_id": tok.NetworkID, "bootstrap_peers": tok.BootstrapPeers})
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -617,7 +697,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (d *daemon) handleCommunityIndex(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleCommunityIndex(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -637,7 +717,7 @@ func (d *daemon) handleCommunityIndex(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("]\n"))
 }
 
-func (d *daemon) handleCommunityMerge(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleCommunityMerge(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -661,7 +741,7 @@ func (d *daemon) handleCommunityMerge(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (d *daemon) handleChunk(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleChunk(w http.ResponseWriter, r *http.Request) {
 	hash := strings.TrimPrefix(r.URL.Path, "/api/chunks/")
 	hash = strings.ToLower(strings.TrimSpace(hash))
 	if !updater.ValidChunkHash(hash) {
@@ -703,7 +783,7 @@ func (d *daemon) handleChunk(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (d *daemon) handleCommunityInstall(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleCommunityInstall(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -713,15 +793,18 @@ func (d *daemon) handleCommunityInstall(w http.ResponseWriter, r *http.Request) 
 		Version      string          `json:"version"`
 		Capabilities []pb.Capability `json:"capabilities"`
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if err := json.Unmarshal(raw, &req); err != nil || req.PluginID == "" || req.Version == "" {
+	form := d.cfg.Mode == "desktop" && strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded")
+	if form {
+		req.PluginID, req.Version = r.PostForm.Get("plugin_id"), r.PostForm.Get("version")
+	} else if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
+	if req.PluginID == "" || req.Version == "" {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+
 	var entry *pb.CommunityIndexEntry
 	for _, e := range d.community.List() {
 		if e.GetManifest().GetPluginId() == req.PluginID && e.GetManifest().GetVersion() == req.Version {
@@ -732,6 +815,16 @@ func (d *daemon) handleCommunityInstall(w http.ResponseWriter, r *http.Request) 
 	if entry == nil {
 		http.Error(w, "plugin not found in community index", http.StatusNotFound)
 		return
+	}
+	if principal := requestGrant(r); principal.ID != "" && !principal.allows("admin") {
+		if !validName.MatchString(req.PluginID) || !validName.MatchString(req.Version) || req.PluginID == "." || req.PluginID == ".." || req.Version == "." || req.Version == ".." || len(req.Capabilities) != 0 || entry.GetManifest().GetRuntimeType() != pb.RuntimeType_RUNTIME_WASM_SANDBOX {
+			http.Error(w, "scoped installation is sandbox-only and grants no capabilities", 403)
+			return
+		}
+		if existing, ok := d.manager.Get(req.PluginID); ok && (existing.GetTrustTier() != pb.TrustTier_TRUST_TIER_COMMUNITY || !bytes.Equal(existing.GetManifest().GetPublisherPubkey(), entry.GetManifest().GetPublisherPubkey())) {
+			http.Error(w, "cannot replace another publisher's plugin", 403)
+			return
+		}
 	}
 	artifact, err := d.chunks.Assemble(entry.GetChunkHashes())
 	if err != nil {
@@ -776,10 +869,15 @@ func (d *daemon) handleCommunityInstall(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "installed but start failed: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	d.syncShellMounts()
+	if form {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
 	writeJSON(w, rec)
 }
 
-func (d *daemon) handleOfficialIndex(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleOfficialIndex(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -798,7 +896,7 @@ func (d *daemon) handleOfficialIndex(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
-func (d *daemon) handleOfficialIndexApply(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleOfficialIndexApply(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -827,7 +925,7 @@ func (d *daemon) handleOfficialIndexApply(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func (d *daemon) handlePluginRevocations(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handlePluginRevocations(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, map[string]any{"revocations": d.revocations.List()})
@@ -856,7 +954,7 @@ func (d *daemon) handlePluginRevocations(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-func (d *daemon) handleOfficialPluginStage(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleOfficialPluginStage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -916,15 +1014,15 @@ func (d *daemon) handleOfficialPluginStage(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, map[string]any{"ok": true, "slot": slot, "plugin_id": manifest.GetPluginId(), "version": manifest.GetVersion()})
 }
 
-func (d *daemon) handleOfficialPluginActivate(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleOfficialPluginActivate(w http.ResponseWriter, r *http.Request) {
 	d.officialSlotAction(w, r, false)
 }
 
-func (d *daemon) handleOfficialPluginRollback(w http.ResponseWriter, r *http.Request) {
+func (d *Node) handleOfficialPluginRollback(w http.ResponseWriter, r *http.Request) {
 	d.officialSlotAction(w, r, true)
 }
 
-func (d *daemon) officialSlotAction(w http.ResponseWriter, r *http.Request, rollback bool) {
+func (d *Node) officialSlotAction(w http.ResponseWriter, r *http.Request, rollback bool) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -955,7 +1053,7 @@ func (d *daemon) officialSlotAction(w http.ResponseWriter, r *http.Request, roll
 	writeJSON(w, map[string]any{"ok": true, "slot": slotName, "version": slotInfo.Version, "plugin": rec})
 }
 
-func (d *daemon) installActiveOfficialSlot(ctx context.Context, pluginID string) (*pb.PluginRecord, error) {
+func (d *Node) installActiveOfficialSlot(ctx context.Context, pluginID string) (*pb.PluginRecord, error) {
 	slotInfo, _, artifact, err := d.slots.Active(pluginID)
 	if err != nil {
 		return nil, err

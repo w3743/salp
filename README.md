@@ -10,9 +10,8 @@
 
 | 目录 | 说明 |
 |---|---|
-| [`cmd/salpd`](cmd/salpd) | 跨平台无头守护进程（Linux / Windows `amd64` / `arm64`） |
-| [`cmd/salpctl`](cmd/salpctl) | 命令行运维、插件管理与离线应急镜像签名/验签工具 |
-| [`cmd/salp-desktop`](cmd/salp-desktop) | 桌面宿主进程（内嵌 WebUI 与官方插件包） |
+| [`cmd/salp`](cmd/salp) | 唯一入口：`salp serve` 运行节点，`salp desktop` 打开本地控制台，`salp mcp` 提供 Agent 接口 |
+| [`pkg/node`](pkg/node) | 桌面和服务端共享内核、配置与本地 API |
 | [`pkg/`](pkg/) | 核心底座库（身份准入、IPv6/EasyTier 传输、五级选路与流控、CAS 分片、盲存信箱、HTTP-over-Salp 网关、WASM 插件宿主、带外应急更新） |
 | [`plugins/`](plugins/) | 官方插件实现（`im`、`voice`、`drive`、`ledger`、`socks5`、`tunnel`、`webui`） |
 | [`proto/`](proto/) | Protobuf 协议定义 |
@@ -42,3 +41,5 @@ pwsh ./scripts/regression.ps1    # Windows
 - **CI 校验**：[`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 - **GitHub Releases 制品**：[`.github/workflows/release.yml`](.github/workflows/release.yml)（推送 `v*` 标签自动发布各平台二进制与 `SHA256SUMS`）
 - **外部应急更新镜像**：[`.github/workflows/release-mirrors.yml`](.github/workflows/release-mirrors.yml)（同步 GitHub Pages、Cloudflare Pages 与 GitLab 镜像，详见 [docs/RELEASE_AND_HOSTING.md](docs/RELEASE_AND_HOSTING.md)）
+
+从旧版本迁移：见 [Agent 接入与部署迁移](docs/AGENT_SKILL.md)。

@@ -1,9 +1,6 @@
 name: Publish Free Public Fallback Mirrors
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:
@@ -18,8 +15,8 @@ on:
         description: "Monotonic release sequence (defaults to github.run_number)"
         required: false
         type: string
-      signed_fallback_json_b64:
-        description: "Optional air-gapped 2/3 root-signed official-fallback.json (base64)"
+      signed_fallback_v2_json_b64:
+        description: "Offline root-signed official-fallback-v2.json (base64); omit to prepare an unsigned artifact only"
         required: false
         type: string
 
@@ -73,35 +70,34 @@ jobs:
           REL_TAG: ${{ steps.meta.outputs.tag }}
           REL_VER: ${{ steps.meta.outputs.version }}
           REL_SEQ: ${{ steps.meta.outputs.sequence }}
-          SIGNED_JSON_B64: ${{ inputs.signed_fallback_json_b64 }}
+          SIGNED_V2_B64: ${{ inputs.signed_fallback_v2_json_b64 }}
+          FALLBACK_ROOTS: ${{ vars.SALP_FALLBACK_ROOT_PUBLIC_KEYS }}
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
         run: |
+          if [[ ! "$REL_TAG" =~ ^v[0-9] ]] || [[ ! "$REL_SEQ" =~ ^[0-9]+$ ]]; then
+            echo "A version tag and numeric sequence are required" >&2
+            exit 1
+          fi
           mkdir -p dist mirror-site
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpd-linux-amd64 ./cmd/salpd
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpd-linux-arm64 ./cmd/salpd
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpd-windows-amd64.exe ./cmd/salpd
-          GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/salpd-windows-arm64.exe ./cmd/salpd
-          go build -o ./salpctl-host ./cmd/salpctl
-
           REPO_NAME="${REPO#*/}"
           GH_PAGES_BASE="https://${OWNER}.github.io/${REPO_NAME}"
-          GH_RELEASE_BIN="https://github.com/${REPO}/releases/download/${REL_TAG}/salpd-linux-amd64"
-
-          ./salpctl-host fallback pack-mirror \
-            --artifact=dist/salpd-linux-amd64 \
-            --version="$REL_VER" \
-            --seq="$REL_SEQ" \
-            --platform=linux \
-            --arch=amd64 \
+          SALP_VERSION="$REL_TAG" ./scripts/build-cross.sh dist/cross
+          go build -o ./salp-host ./cmd/salp
+          ./salp-host fallback pack-mirror --build-dir=dist/cross \
+            --version="$REL_VER" --seq="$REL_SEQ" --out-dir=mirror-site \
             --webseed="${GH_PAGES_BASE}/cas" \
             --webseed="https://salp-fallback.pages.dev/cas" \
-            --webseed="https://${OWNER}.gitlab.io/${REPO_NAME}/cas" \
-            --artifact-url="${GH_RELEASE_BIN}" \
-            --out-dir=mirror-site
-
-          if [ -n "$SIGNED_JSON_B64" ]; then
-            echo "$SIGNED_JSON_B64" | base64 -d > mirror-site/official-fallback.json
+            --webseed="https://${OWNER}.gitlab.io/${REPO_NAME}/cas"
+          if [ -n "$SIGNED_V2_B64" ]; then
+            mv mirror-site/official-fallback-v2.json dist/unsigned.json
+            echo "$SIGNED_V2_B64" | base64 -d > mirror-site/official-fallback-v2.json
+            IFS=',' read -ra roots <<< "$FALLBACK_ROOTS"
+            test "${#roots[@]}" -ge 3
+            flags=()
+            for root in "${roots[@]}"; do flags+=("--root=$root"); done
+            ./salp-host fallback verify-mirror mirror-site/official-fallback-v2.json "${flags[@]}" --min-seq="$REL_SEQ"
+            python3 -c 'import json,sys; a,b=(json.load(open(x)) for x in sys.argv[1:]); assert a["sequence"] == b["sequence"] and a["core_version"] == b["core_version"] and a["artifacts"] == b["artifacts"], "signed manifest does not match built artifacts"' dist/unsigned.json mirror-site/official-fallback-v2.json
           fi
 
           touch mirror-site/.nojekyll
@@ -122,7 +118,7 @@ jobs:
             <h1>樽海鞘（Salp）带外应急更新镜像</h1>
             <p>当前镜像版本：<code>${REL_VER}</code>（Tag: <code>${REL_TAG}</code>，Sequence: <code>${REL_SEQ}</code>）</p>
             <ul>
-              <li><a href="./official-fallback.json">official-fallback.json</a>（应急更新索引清单）</li>
+              <li><a href="./official-fallback-v2.json">official-fallback-v2.json</a>（应急更新索引清单）</li>
               <li><a href="https://github.com/${REPO}/releases/tag/${REL_TAG}">GitHub Releases 制品与 SHA256SUMS</a></li>
               <li>CAS WebSeed 根目录：<code>./cas/&lt;sha256&gt;</code></li>
             </ul>
@@ -130,27 +126,38 @@ jobs:
           </html>
           EOF
 
-      - name: Attach official-fallback.json to existing GitHub Release (if present)
+      - name: Save offline signing input
+        if: ${{ inputs.signed_fallback_v2_json_b64 == '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: fallback-signing-input
+          path: mirror-site/official-fallback-v2.json
+
+      - name: Attach official-fallback-v2.json to existing GitHub Release (if present)
+        if: ${{ inputs.signed_fallback_v2_json_b64 != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REL_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           if gh release view "$REL_TAG" >/dev/null 2>&1; then
-            gh release upload "$REL_TAG" mirror-site/official-fallback.json --clobber
+            gh release upload "$REL_TAG" mirror-site/official-fallback-v2.json --clobber
           else
             echo "Release ${REL_TAG} does not exist yet (created by release.yml on v* tags); skipping release attachment."
           fi
 
       - name: Mirror 1 - Package static mirror tree for GitHub Pages
+        if: ${{ inputs.signed_fallback_v2_json_b64 != '' }}
         uses: actions/upload-pages-artifact@v5
         with:
           path: mirror-site
 
       - name: Mirror 1 - Deploy to GitHub Pages
+        if: ${{ inputs.signed_fallback_v2_json_b64 != '' }}
         id: deployment
         uses: actions/deploy-pages@v5
 
       - name: Mirror 2 - Sync to Cloudflare Pages (optional when secrets configured)
+        if: ${{ inputs.signed_fallback_v2_json_b64 != '' }}
         env:
           CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -163,6 +170,7 @@ jobs:
           fi
 
       - name: Mirror 3 - Sync to GitLab mirror repository (optional when GITLAB_MIRROR_URL configured)
+        if: ${{ inputs.signed_fallback_v2_json_b64 != '' }}
         env:
           GITLAB_MIRROR_URL: ${{ secrets.GITLAB_MIRROR_URL }}
         run: |

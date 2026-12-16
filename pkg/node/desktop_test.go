@@ -1,4 +1,4 @@
-package main
+package node
 
 import (
 	"bytes"
@@ -22,6 +22,7 @@ import (
 	"github.com/w3743/salp/pkg/pluginhost/pb"
 	"github.com/w3743/salp/pkg/sealer"
 	"github.com/w3743/salp/pkg/updater"
+	"github.com/w3743/salp/plugins/webui"
 )
 
 func TestDesktopCommunityMarketInstall(t *testing.T) {
@@ -59,8 +60,8 @@ func TestDesktopCommunityMarketInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &desktop{manager: manager, sealer: seal, ident: ident, community: community, official: officialStore, chunks: chunks, slots: slots, dataDir: dir, csrf: "test-csrf", started: time.Now()}
-	srv := httptest.NewServer(d.routes())
+	d := &Node{cfg: Config{Mode: "desktop", DataDir: dir}, shell: webui.NewShell(ident.PeerID), manager: manager, trust: trust, sealer: seal, ident: ident, community: community, official: officialStore, chunks: chunks, slots: slots, csrf: "test-csrf", started: time.Now()}
+	srv := httptest.NewServer(d.Handler())
 	defer srv.Close()
 
 	pident, err := identity.GenerateNodeIdentity()

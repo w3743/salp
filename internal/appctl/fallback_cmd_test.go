@@ -1,13 +1,17 @@
-package main
+package appctl
 
 import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/w3743/salp/pkg/updater"
 )
 
 func TestFallbackPackSignAndVerifyCLI(t *testing.T) {
@@ -60,5 +64,42 @@ func TestFallbackPackSignAndVerifyCLI(t *testing.T) {
 		"--root=" + pubB64[2],
 	}); err != nil {
 		t.Fatalf("verify-mirror failed: %v", err)
+	}
+}
+
+func TestFallbackPackV2(t *testing.T) {
+	dir := t.TempDir()
+	for platform, bin := range map[string]string{"linux-amd64": "salp", "windows-arm64": "salp.exe"} {
+		if err := os.Mkdir(filepath.Join(dir, platform), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, platform, bin), []byte(platform), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(dir, "out")
+	if err := fallbackDevCommand([]string{"pack-mirror", "--build-dir=" + dir, "--out-dir=" + out, "--version=2.2.0", "--seq=22", "--webseed=https://example.org/cas"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(out, "official-fallback-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b updater.FallbackBundle
+	if err := json.Unmarshal(raw, &b); err != nil {
+		t.Fatal(err)
+	}
+	if b.Schema != updater.FallbackSchemaV2 || b.Platform != "" || len(b.Artifacts) != 2 {
+		t.Fatalf("bad index %+v", b)
+	}
+	for platform, want := range map[string]string{"linux/amd64": "linux-amd64", "windows/arm64": "windows-arm64"} {
+		a := b.Artifacts[platform]
+		if a.Size != uint64(len(want)) || len(a.ChunkHashes) != 1 {
+			t.Fatalf("bad artifact %+v", a)
+		}
+		raw, err := os.ReadFile(filepath.Join(out, "cas", a.ChunkHashes[0]))
+		if err != nil || string(raw) != want {
+			t.Fatalf("bad CAS data: %q (%v)", raw, err)
+		}
 	}
 }

@@ -4,7 +4,7 @@
 A package contains `manifest.json` (protojson `PluginManifest`) and the
 artifact (`.wasm`, or an official native binary). `artifact_sha256` must match
 the artifact bytes and `artifact_size` must match length when non-zero.
-`salpctl plugin pack` computes the hash, generates the manifest with the local
+`salp plugin pack` computes the hash, generates the manifest with the local
 node identity as publisher and signs it; the manifest is distributed alongside
 content-addressed chunks.
 
@@ -32,5 +32,5 @@ Before accepting a community entry the node verifies:
 ## Revocation flow
 When a publisher certificate is revoked or an artifact hash appears in the
 official emergency list, online nodes stop the plugin, close its streams and
-remove its index entry. `salpctl plugin revoke <plugin_id> <version>` publishes
+remove its index entry. `salp plugin revoke <plugin_id> <version>` publishes
 a publisher-signed revocation record.
