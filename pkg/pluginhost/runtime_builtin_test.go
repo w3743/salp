@@ -196,3 +196,48 @@ func TestLocalCoreHostReadsDynamicMux(t *testing.T) {
 		t.Fatalf("switched mux opens = %v", second.opened)
 	}
 }
+
+func TestBuiltinStartDuringRuntimeSwitch(t *testing.T) {
+	mgr, err := NewManager("", identity.NewTrustStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "concurrent"
+	const protocol = "/salp/official/concurrent/1.0"
+	if err := mgr.RegisterBuiltin(&demoBuiltin{manifest: &pb.PluginManifest{
+		PluginId: id, Name: "Concurrent", Version: "1.0.0",
+		RuntimeType: pb.RuntimeType_RUNTIME_BUILTIN,
+		ProtocolIds: []string{protocol},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for range 256 {
+		first := &fakeMux{handlers: make(map[string]transport.StreamHandler)}
+		second := &fakeMux{handlers: make(map[string]transport.StreamHandler)}
+		if err := mgr.ConfigureRuntime(nil, first, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		done := make(chan error, 2)
+		go func() {
+			<-start
+			done <- mgr.StartPlugin(ctx, id)
+		}()
+		go func() {
+			<-start
+			done <- mgr.ConfigureRuntime(nil, second, nil, nil)
+		}()
+		close(start)
+		err1, err2 := <-done, <-done
+		if err1 != nil || err2 != nil {
+			t.Fatalf("concurrent start and move failed: %v, %v", err1, err2)
+		}
+		if first.handlers[protocol] != nil || second.handlers[protocol] == nil {
+			t.Fatal("running builtin must be reachable only through the current mux")
+		}
+		if err := mgr.StopPlugin(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

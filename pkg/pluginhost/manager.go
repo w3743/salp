@@ -196,15 +196,21 @@ func (m *Manager) persistLocked() error {
 	return nil
 }
 
-// registerBuiltinProtocols registers each protocol declared by a builtin
-// plugin on the host mux. Inbound streams are bridged to an in-memory pipe
-// served by the builtin plugin's Serve loop.
-func (m *Manager) registerBuiltinProtocols(pluginID string) error {
+// startBuiltin installs protocol handlers and records the running state in
+// one critical section so ConfigureRuntime cannot migrate a partial start.
+func (m *Manager) startBuiltin(pluginID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec, ok := m.records[pluginID]
 	mux := m.hostMux
-	if !ok || rec == nil || rec.Manifest == nil || mux == nil {
+	if !ok || rec == nil || rec.Manifest == nil {
+		return fmt.Errorf("pluginhost: builtin plugin %q no longer installed", pluginID)
+	}
+	if m.started[pluginID] {
+		return nil
+	}
+	if mux == nil {
+		m.started[pluginID] = true
 		return nil
 	}
 	var registered []string
@@ -234,6 +240,7 @@ func (m *Manager) registerBuiltinProtocols(pluginID string) error {
 		m.protocolOwners[protoID] = pluginID
 		registered = append(registered, protoID)
 	}
+	m.started[pluginID] = true
 	return nil
 }
 
@@ -466,9 +473,7 @@ func (m *Manager) StartPlugin(ctx context.Context, pluginID string) error {
 		if _, ok := m.builtin.Manifest(pluginID); !ok {
 			return fmt.Errorf("pluginhost: builtin plugin %q not registered in this binary", pluginID)
 		}
-		if err := m.registerBuiltinProtocols(pluginID); err != nil {
-			return err
-		}
+		return m.startBuiltin(pluginID)
 	case pb.RuntimeType_RUNTIME_WASM_SANDBOX:
 		raw, err := os.ReadFile(rec.ArtifactPath)
 		if err != nil {
