@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -21,7 +22,7 @@ import (
 
 const (
 	// ProbeProtocolID is the reserved protocol used for signed latency probes.
-	ProbeProtocolID = "/salp/probe/1.0"
+	ProbeProtocolID = "/salp/probe/2.0"
 	probeWindow     = 120 * time.Second
 	maxProbeLine    = 8 * 1024
 )
@@ -77,8 +78,47 @@ type ping2Response struct {
 	Sig        string `json:"sig"`
 }
 
-func ping2SigningMessage(nonce, signPub string, ts int64) []byte {
-	return []byte("PING2|" + nonce + "|" + signPub + "|" + strconv.FormatInt(ts, 10))
+// ExportChannelBinding implements the RFC 9266 tls-exporter channel binding.
+// Call only after the peer has completed mutually authenticated TLS.
+func ExportChannelBinding(conn net.Conn) ([]byte, error) {
+	if stream, ok := conn.(*streamConn); ok {
+		conn = stream.Conn
+	}
+	tlsConn, ok := conn.(*tls.Conn)
+	if !ok {
+		return nil, errors.New("transport: TLS channel binding unavailable")
+	}
+	state := tlsConn.ConnectionState()
+	if state.Version != tls.VersionTLS13 || !state.HandshakeComplete || len(state.PeerCertificates) == 0 {
+		return nil, errors.New("transport: channel binding requires authenticated TLS 1.3")
+	}
+	return state.ExportKeyingMaterial("EXPORTER-Channel-Binding", nil, 32)
+}
+
+func probeChannel(conn net.Conn) ([]byte, error) {
+	if stream, ok := conn.(*streamConn); ok {
+		if _, ok := stream.Conn.(*tls.Conn); ok {
+			return ExportChannelBinding(stream)
+		}
+	}
+	if _, ok := conn.(*tls.Conn); ok {
+		return ExportChannelBinding(conn)
+	}
+	// Direct net.Conn probe callers retain the standalone signature protocol.
+	// Mux dispatch always wraps an authenticated TLS connection.
+	return nil, nil
+}
+
+func ping2SigningMessage(nonce, signPub string, ts int64, binding []byte, response bool) []byte {
+	if len(binding) == 0 {
+		return []byte("PING2|" + nonce + "|" + signPub + "|" + strconv.FormatInt(ts, 10))
+	}
+	direction := "request"
+	if response {
+		direction = "response"
+	}
+	sum := sha256.Sum256(binding)
+	return []byte("SALP-TLS-PROBE|" + direction + "|" + nonce + "|" + signPub + "|" + strconv.FormatInt(ts, 10) + "|" + hex.EncodeToString(sum[:]))
 }
 
 func randomNonce() (string, error) {
@@ -99,6 +139,11 @@ func PingDropPeer(ctx context.Context, conn net.Conn, priv ed25519.PrivateKey, e
 	if len(priv) != ed25519.PrivateKeySize {
 		return ProbeResult{}, errors.New("transport: invalid probe signing key")
 	}
+	binding, err := probeChannel(conn)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	defer clear(binding)
 	nonce, err := randomNonce()
 	if err != nil {
 		return ProbeResult{}, err
@@ -109,7 +154,7 @@ func PingDropPeer(ctx context.Context, conn net.Conn, priv ed25519.PrivateKey, e
 		Nonce:   nonce,
 		SignPub: signPub,
 		TS:      ts,
-		Sig:     base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, ping2SigningMessage(nonce, signPub, ts))),
+		Sig:     base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, ping2SigningMessage(nonce, signPub, ts, binding, false))),
 	}
 	line, err := json.Marshal(req)
 	if err != nil {
@@ -147,11 +192,17 @@ func PingDropPeer(ctx context.Context, conn net.Conn, priv ed25519.PrivateKey, e
 		return ProbeResult{}, errors.New("transport: invalid PING2 signer key")
 	}
 	peerPub := ed25519.PublicKey(peerPubBytes)
+	if stream, ok := conn.(*streamConn); ok && len(binding) > 0 {
+		h := sha256.Sum256(peerPub)
+		if hex.EncodeToString(h[:16]) != stream.PeerID() {
+			return ProbeResult{}, errors.New("transport: probe response key does not match authenticated peer")
+		}
+	}
 	if expectedPeerPub != nil && !peerPub.Equal(expectedPeerPub) {
 		return ProbeResult{}, errors.New("transport: PING2 signer does not match expected peer")
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(resp.Sig)
-	if err != nil || !ed25519.Verify(peerPub, ping2SigningMessage(resp.ProbeNonce, resp.SignPub, resp.ProbeTS), sig) {
+	if err != nil || !ed25519.Verify(peerPub, ping2SigningMessage(resp.ProbeNonce, resp.SignPub, resp.ProbeTS, binding, true), sig) {
 		return ProbeResult{}, errors.New("transport: invalid PING2 signature")
 	}
 	return ProbeResult{
@@ -225,8 +276,16 @@ func ServeProbeStream(priv ed25519.PrivateKey, stream Stream) error {
 	if len(priv) != ed25519.PrivateKeySize {
 		return errors.New("transport: invalid probe signing key")
 	}
+	binding, err := probeChannel(stream)
+	if err != nil {
+		return err
+	}
+	defer clear(binding)
 	signPub := base64.RawURLEncoding.EncodeToString(priv.Public().(ed25519.PublicKey))
-	r := bufio.NewReaderSize(stream, maxProbeLine)
+	if err := stream.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return err
+	}
+	r := bufio.NewReaderSize(io.LimitReader(stream, maxProbeLine), maxProbeLine)
 	line, err := r.ReadBytes('\n')
 	if err != nil {
 		return err
@@ -235,22 +294,36 @@ func ServeProbeStream(priv ed25519.PrivateKey, stream Stream) error {
 	if err := json.Unmarshal(line, &req); err != nil {
 		return err
 	}
+	nonce, err := hex.DecodeString(req.Nonce)
+	if err != nil || len(nonce) != 16 {
+		return errors.New("transport: invalid probe nonce")
+	}
+	now := time.Now()
+	ts := time.Unix(req.TS, 0)
+	if ts.Before(now.Add(-probeWindow)) || ts.After(now.Add(probeWindow)) {
+		return errors.New("transport: invalid probe time")
+	}
 	reqPub, err := base64.RawURLEncoding.DecodeString(req.SignPub)
 	if err != nil || len(reqPub) != ed25519.PublicKeySize {
 		return errors.New("transport: invalid probe request key")
 	}
+	if len(binding) > 0 {
+		h := sha256.Sum256(reqPub)
+		if hex.EncodeToString(h[:16]) != stream.PeerID() {
+			return errors.New("transport: probe key does not match authenticated peer")
+		}
+	}
 	sig, err := base64.RawURLEncoding.DecodeString(req.Sig)
-	if err != nil || !ed25519.Verify(ed25519.PublicKey(reqPub), ping2SigningMessage(req.Nonce, req.SignPub, req.TS), sig) {
+	if err != nil || !ed25519.Verify(ed25519.PublicKey(reqPub), ping2SigningMessage(req.Nonce, req.SignPub, req.TS, binding, false), sig) {
 		return errors.New("transport: invalid probe request signature")
 	}
-	now := time.Now()
 	resp := ping2Response{
 		ProbeNonce: req.Nonce,
 		ProbeTS:    now.Unix(),
 		SignPub:    signPub,
 		TS:         now.Unix(),
 	}
-	resp.Sig = base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, ping2SigningMessage(resp.ProbeNonce, resp.SignPub, resp.ProbeTS)))
+	resp.Sig = base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, ping2SigningMessage(resp.ProbeNonce, resp.SignPub, resp.ProbeTS, binding, true)))
 	out, err := json.Marshal(resp)
 	if err != nil {
 		return err

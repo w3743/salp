@@ -432,15 +432,15 @@ func writeIsolatedSiteResponse(w http.ResponseWriter, rec *bufferedResponseWrite
 	w.Header().Set("Content-Security-Policy", policy)
 
 	tierLabel := "UNOFFICIAL"
-	bannerText := "非官方社区站点（WASM 沙箱隔离）"
+	bannerText := "社区站点（WASM 沙箱隔离）"
 	bannerBg := "#7c2d12"
 	if publisherFP != "" {
 		w.Header().Set("X-Salp-Publisher-FP", publisherFP)
-		bannerText = fmt.Sprintf("非官方社区站点（WASM 沙箱隔离）· 发布者公钥指纹: %s", html.EscapeString(publisherFP))
+		bannerText = fmt.Sprintf("社区站点（WASM 沙箱隔离）· 发布者公钥指纹: %s", html.EscapeString(publisherFP))
 	}
 	if tier == pb.TrustTier_TRUST_TIER_OFFICIAL {
 		tierLabel = "OFFICIAL"
-		bannerText = "樽海鞘官方签名插件"
+		bannerText = "樽海鞘推荐签名插件"
 		bannerBg = "#065f46"
 	}
 	w.Header().Set("X-Salp-Trust-Tier", tierLabel)

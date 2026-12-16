@@ -2,10 +2,10 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { view: 'overview', marketTab: 'official', peerId: '', mounted: new Set(), grantId: '', grantCaps: [] };
-  const TITLES = { overview: '总览与入网', plugins: '插件与应用', market: '市场与更新', network: '网络与运维' };
+  const state = { view: 'overview', marketTab: 'official', peerId: '', mounted: new Map(), settings: null, app: null, grantId: '', grantCaps: [] };
+  const TITLES = { overview: '总览与入网', plugins: '插件与应用', market: '市场与更新', network: '网络与运维', settings: '系统设置', app: '应用工作区' };
   const ROLE_MAP = { leaf: '终端 (leaf)', edge_relay: '边缘超级节点 (edge_relay)', core_seed: '核心引导 (core_seed)' };
-  const TIER_MAP = { 1: ['官方', 'b-ok'], 2: ['社区', 'b-warn'], 3: ['已撤销', 'b-err'] };
+  const TIER_MAP = { 1: ['推荐', 'b-ok'], 2: ['社区', 'b-warn'], 3: ['已撤销', 'b-err'] };
   const RT_MAP = { 1: '内置', 2: 'WASM 沙箱', 3: '原生 IPC' };
 
   function h(tag, attrs, ...children) {
@@ -42,8 +42,16 @@
     try { return JSON.parse(txt); } catch { return txt; }
   }
 
-  function postJSON(url, body) {
-    return api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  async function consoleSettings() {
+    state.settings = await api('/api/settings', { headers: { 'X-Salp-Console': '1' }, cache: 'no-store' });
+    return state.settings;
+  }
+
+  async function postJSON(url, body) {
+    if (!state.settings) await consoleSettings().catch(() => {});
+    const headers = { 'Content-Type': 'application/json' };
+    if (state.settings?.csrf) headers['X-Salp-CSRF'] = state.settings.csrf;
+    return api(url, { method: 'POST', headers, body: JSON.stringify(body) });
   }
 
   function fmtBytes(n) {
@@ -75,6 +83,11 @@
 
   // --- Navigation ---
   function switchView(v) {
+    if (v !== 'app' && state.view === 'app') {
+      $('plugin-frame').removeAttribute('src');
+      state.app = null;
+      history.replaceState(null, '', location.pathname + location.search);
+    }
     state.view = v;
     $('view-title').textContent = TITLES[v] || v;
     document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
@@ -110,25 +123,56 @@
       ['监听地址', st.listen_addr || '—', 'mono']
     ]);
 
+    renderMounted(mounted);
+  }
+
+  function tierBadge(item) {
+    const [label, color] = TIER_MAP[item.trust_tier] || ['社区', 'b-warn'];
+    return h('span', { class: 'badge ' + color }, label);
+  }
+
+  const appHash = (id) => '#app=' + encodeURIComponent(id);
+  const appPath = (id) => '/p/' + encodeURIComponent(id) + '/';
+
+  function openApp(id) {
+    const item = state.mounted.get(id);
+    if (!item) return notify('该插件没有可打开的界面。', true);
+    const frame = $('plugin-frame');
+    frame.removeAttribute('src');
+    // Never give community content access to the console origin. Scripts are
+    // additionally disabled by the server policy for both kinds of mount.
+    frame.setAttribute('sandbox', item.trust_tier === 1 ? 'allow-forms allow-same-origin' : '');
+    $('app-name').textContent = item.name || id;
+    $('app-source').replaceWith(Object.assign(tierBadge(item), { id: 'app-source' }));
+    $('app-new-tab').href = '/' + appHash(id);
+    state.app = id;
+    history.replaceState(null, '', '/' + appHash(id));
+    frame.src = appPath(id);
+    switchView('app');
+  }
+
+  function renderMounted(mounted) {
+    const items = (mounted.plugins || []).filter((item) =>
+      typeof item.plugin_id === 'string' && /^[a-z0-9][a-z0-9._-]{0,127}$/.test(item.plugin_id) && item.trust_tier !== 3);
+    state.mounted = new Map(items.map((item) => [item.plugin_id, item]));
     const list = $('mounted-list');
+    const nav = $('nav-plugins');
     clear(list);
-    state.mounted.clear();
-    const items = mounted.plugins || [];
+    clear(nav);
     if (!items.length) {
-      list.appendChild(h('div', { class: 'empty' }, '暂无已挂载的插件页面，可在“插件与应用”中启用插件。'));
+      list.appendChild(h('div', { class: 'empty' }, '暂无已挂载的插件。'));
       return;
     }
-    for (const m of items) {
-      state.mounted.add(m.plugin_id);
-      const [tl, tc] = TIER_MAP[m.trust_tier] || ['非官方', 'b-warn'];
-      list.appendChild(h('div', { class: 'item' },
-        h('div', null,
-          h('strong', null, m.name || m.plugin_id), ' ',
-          h('span', { class: 'badge ' + tc }, tl), ' ',
-          h('span', { class: 'muted small mono' }, m.version || '')
-        ),
-        h('a', { class: 'btn btn-sm', href: `/p/${encodeURIComponent(m.plugin_id)}/` }, '打开界面')
-      ));
+    nav.appendChild(h('div', { class: 'muted small nav-section' }, '应用与插件'));
+    for (const item of items) {
+      const id = item.plugin_id;
+      const name = item.name || id;
+      nav.appendChild(h('button', { class: 'nav-btn', type: 'button', onclick: () => openApp(id) }, name, ' ', tierBadge(item)));
+      list.appendChild(h('article', { class: 'item plugin-card' },
+        h('div', null, h('strong', null, name), ' ', tierBadge(item), ' ', h('span', { class: 'muted small mono' }, item.version || '')),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => openApp(id) }, '直接打开'),
+          h('a', { class: 'btn btn-sm', href: '/' + appHash(id), target: '_blank', rel: 'noopener noreferrer' }, '新窗口'))));
     }
   }
 
@@ -137,12 +181,12 @@
       api('/api/plugins'),
       api('/api/mounted-plugins').catch(() => ({ plugins: [] }))
     ]);
-    state.mounted = new Set((mounted.plugins || []).map((x) => x.plugin_id));
+    renderMounted(mounted);
     const tbody = $('plugins-tbody');
     clear(tbody);
     const list = res.plugins || [];
     if (!list.length) {
-      tbody.appendChild(h('tr', null, h('td', { colspan: 6, class: 'empty' }, '尚未安装任何插件。可点击右上角“安装本地插件”或前往“市场与更新”。')));
+      tbody.appendChild(h('tr', null, h('td', { colspan: 6, class: 'empty' }, '尚未安装插件。')));
       return;
     }
     for (const p of list) {
@@ -150,7 +194,7 @@
       const [tl, tc] = TIER_MAP[p.trust_tier] || ['未知', ''];
       const caps = p.granted_capabilities || [];
       const acts = [];
-      if (state.mounted.has(id)) acts.push(h('a', { class: 'btn btn-sm', href: `/p/${encodeURIComponent(id)}/` }, '打开'));
+      acts.push(h('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: () => openApp(id) }, '打开'));
       acts.push(h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pluginAction(id, p.enabled ? 'disable' : 'enable') }, p.enabled ? '停用' : '启用'));
       acts.push(h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pluginAction(id, 'start') }, '启动'));
       acts.push(h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pluginAction(id, 'stop') }, '停止'));
@@ -207,7 +251,7 @@
       const idx = data && data.index !== undefined ? data.index : data;
       const entries = (idx && (idx.plugins || idx.entries)) || [];
       if (!idx || !entries.length) {
-        box.appendChild(h('div', { class: 'empty' }, '本地尚无官方插件索引，可点击右上角“导入签名索引”同步。'));
+        box.appendChild(h('div', { class: 'empty' }, '尚无推荐索引。'));
         return;
       }
       const list = h('div', { class: 'list' });
@@ -297,12 +341,39 @@
     $('relay-ratio-val').textContent = `${$('relay-ratio').value}%`;
   }
 
+  function renderSettings(data) {
+    const item = data.autostart || {};
+    $('startup-enabled').checked = Boolean(item.enabled);
+    $('startup-enabled').disabled = !item.supported;
+    $('startup-info').textContent = item.supported ? '仅影响当前系统用户。' : '不支持开机自启。';
+    renderKV($('startup-detail'), [['启动程序', item.exec_path], ['监听地址', data.listen], ['数据目录', data.data_dir]]);
+  }
+
+  async function loadSettings() {
+    try { renderSettings(await consoleSettings()); }
+    catch { renderSettings({}); }
+  }
+
+  $('startup-enabled').addEventListener('change', async (e) => {
+    e.target.disabled = true;
+    try {
+      await postJSON('/api/settings/autostart', { enabled: e.target.checked });
+      notify('已更新开机自启');
+    } catch (err) { notify(err.message, true); }
+    await loadSettings();
+  });
+
+  $('app-reload').addEventListener('click', () => {
+    if (state.app) $('plugin-frame').src = appPath(state.app);
+  });
+
   async function loadCurrent() {
     try {
       if (state.view === 'overview') await loadOverview();
       else if (state.view === 'plugins') await loadPlugins();
       else if (state.view === 'market') await loadMarket();
       else if (state.view === 'network') await loadNetwork();
+      else if (state.view === 'settings') await loadSettings();
       $('last-sync').textContent = `更新于 ${new Date().toLocaleTimeString()}`;
     } catch (e) {
       $('hdr-dot').className = 'dot err';
@@ -324,7 +395,7 @@
   $('btn-copy-peer').addEventListener('click', async () => {
     if (!state.peerId) return;
     try { await navigator.clipboard.writeText(state.peerId); notify('已复制节点 PeerID'); }
-    catch { notify('复制失败，请手动选中复制', true); }
+    catch { notify('复制失败', true); }
   });
 
   $('form-join').addEventListener('submit', async (e) => {
@@ -380,7 +451,7 @@
       await postJSON('/api/official-index/apply', JSON.parse($('official-index-json').value));
       $('official-index-json').value = '';
       $('form-official-apply').classList.add('hidden');
-      notify('官方索引验签并应用成功');
+      notify('推荐索引验签并应用成功');
       loadMarket();
     } catch (err) { notify(err.message, true); }
   });
@@ -459,7 +530,7 @@
 
   $('btn-chunk-get').addEventListener('click', () => {
     const hash = $('chunk-hash').value.trim();
-    if (!/^[a-fA-F0-9]{64}$/.test(hash)) return notify('请输入有效的 64 位 SHA-256 哈希', true);
+    if (!/^[a-fA-F0-9]{64}$/.test(hash)) return notify('请输入 SHA-256', true);
     window.open(`/api/chunks/${encodeURIComponent(hash)}`, '_blank', 'noopener');
   });
   $('chunk-file').addEventListener('change', async (e) => {
@@ -467,7 +538,7 @@
     const hash = $('chunk-hash').value.trim();
     e.target.value = '';
     if (!file) return;
-    if (!/^[a-fA-F0-9]{64}$/.test(hash)) return notify('上传前请先填写该分片的 64 位 SHA-256', true);
+    if (!/^[a-fA-F0-9]{64}$/.test(hash)) return notify('请输入 SHA-256', true);
     try {
       const res = await api(`/api/chunks/${encodeURIComponent(hash)}`, { method: 'PUT', body: await file.arrayBuffer() });
       notify(`分片已写入：${res.hash || hash}`);
@@ -497,5 +568,11 @@
     if (document.visibilityState === 'visible' && state.view === 'overview') loadOverview().catch(() => {});
   }, 15000);
 
-  loadCurrent();
+  loadCurrent().then(() => {
+    const match = /^#app=(.*)$/.exec(location.hash);
+    if (match) {
+      try { openApp(decodeURIComponent(match[1])); }
+      catch { notify('应用地址无效', true); }
+    }
+  });
 })();

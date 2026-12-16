@@ -20,6 +20,9 @@ func TestShellMountsProxyAndBlocksRevokedOrSpoofedCSP(t *testing.T) {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Content-Security-Policy", "script-src 'unsafe-inline'")
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Set-Cookie", "plugin=1; Path=/")
+			w.Header().Set("Refresh", "0; url=https://example.com")
 			_, _ = io.WriteString(w, "<html><body><p>IM body</p></body></html>")
 		}),
 	}); err != nil {
@@ -44,7 +47,17 @@ func TestShellMountsProxyAndBlocksRevokedOrSpoofedCSP(t *testing.T) {
 	if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "script-src 'none'") {
 		t.Fatalf("host CSP overwritten: %q", got)
 	}
-	if rec.Header().Get("X-Salp-Trust-Tier") != "官方" {
+	if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "frame-ancestors 'self'") {
+		t.Fatalf("plugin frame policy = %q", got)
+	}
+	if got := rec.Header().Values("X-Frame-Options"); len(got) != 1 || got[0] != "SAMEORIGIN" {
+		t.Fatalf("plugin framing header = %q", got)
+	}
+	if rec.Header().Get("Set-Cookie") != "" || rec.Header().Get("Refresh") != "" {
+		t.Fatal("plugin supplied a console cookie or refresh")
+	}
+
+	if rec.Header().Get("X-Salp-Trust-Tier") != "推荐" {
 		t.Fatalf("trust header = %q", rec.Header().Get("X-Salp-Trust-Tier"))
 	}
 	if !strings.Contains(rec.Body.String(), "data-salp-host-banner") || !strings.Contains(rec.Body.String(), "IM body") {

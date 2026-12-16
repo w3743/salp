@@ -235,6 +235,22 @@ func (d *Node) secure(next http.Handler) http.Handler {
 				return
 			}
 		}
+		if p == "/api/settings" || p == "/api/settings/autostart" {
+			client, _, _ := net.SplitHostPort(r.RemoteAddr)
+			if d.cfg.Mode != "desktop" || !net.ParseIP(client).IsLoopback() {
+				http.NotFound(w, r)
+				return
+			}
+			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+				http.Error(w, "settings require the local desktop console", http.StatusForbidden)
+				return
+			}
+			if p == "/api/settings" && r.Method == http.MethodGet && r.Header.Get("X-Salp-Console") == "1" && h == "" {
+				w.Header().Set("Cache-Control", "no-store")
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
 		method := r.Method
 		if method == "HEAD" {
 			method = "GET"
@@ -253,7 +269,7 @@ func (d *Node) secure(next http.Handler) http.Handler {
 					csrf = r.PostForm.Get("csrf")
 				}
 			}
-			if sameSecret(csrf, d.csrf) {
+			if source, _, _ := net.SplitHostPort(r.RemoteAddr); net.ParseIP(source).IsLoopback() && sameSecret(csrf, d.csrf) {
 				g = grant{ID: "desktop", Name: "local-webui", Scopes: []string{"admin"}}
 			}
 		}

@@ -884,7 +884,7 @@ func (s *EnrollService) Handler() http.Handler {
 			writeEnrollJSON(w, http.StatusBadRequest, &EnrollError{
 				Code:         "unknown_or_invalid_fields",
 				Message:      "入网请求包含不允许的字段或格式错误",
-				RecoveryHint: "仅允许使用官方客户端自动入网",
+				RecoveryHint: "仅允许使用受信任客户端自动入网",
 			})
 			return
 		}

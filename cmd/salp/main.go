@@ -10,8 +10,18 @@ import (
 
 var EmbeddedReleaseTrustRootB64 string
 
+// DesktopGUI is only set on the optional Windows GUI-subsystem artifact;
+// the default console executable continues to offer CLI and MCP stdio.
+var DesktopGUI string
+
 func main() { os.Exit(run(os.Args[1:])) }
 func run(a []string) int {
+	if DesktopGUI == "1" {
+		if len(a) > 0 && a[0] == "desktop" {
+			a = a[1:]
+		}
+		return appnode.Run("desktop", a, EmbeddedReleaseTrustRootB64)
+	}
 	if len(a) == 0 {
 		return appnode.Run("desktop", nil, EmbeddedReleaseTrustRootB64)
 	}

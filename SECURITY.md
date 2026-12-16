@@ -45,3 +45,11 @@
 - `offline_contacts_file` 指向权限受限的 JSON 数组，每项是 `{"keys": {...}, "mailbox_seed": "<标准 base64>"}`；`keys` 使用对方本机管理接口 `GET /api/im/offline/contact` 导出的内容。中继仅在已凭证入网的 `edge_relay` 上显式启用 `serve_offline_mailbox`。
 - 本机管理员调用 `POST /api/im/offline/send`（`peer_id` 和 `text`），使用 `GET /api/im/offline/inbox` 读信，或 `POST /api/im/offline/sync` 立即拉取；运行中的节点也会自动拉取。
 - 无旧信封回退。每封离线消息以独立混合加密握手初始化内部 ratchet，避免进程重启丢失会话；不声称跨离线消息持续推进同一条 ratchet。收件节点验签、解密并密封落盘后才确认删除；这不等于磁盘安全擦除。中继仍可见连接层身份、时间及密文大小档，不保证匿名。
+
+### 桌面启动与本机凭据
+
+桌面端与服务端共用控制台。桌面令牌只允许从回环地址和同源控制台引导，不经插件页面或 overlay 发布。自启默认关闭；控制台能显式登记或删除当前用户的登录项。Windows 可用 `SALP_BUILD_DESKTOP_GUI=1` 额外生成双击用的 `salp-desktop.exe`；自动化、CLI 和 MCP 仍使用保留标准流的 `salp.exe`。
+
+可设置 `sealer_require_hardware: true`（无支持的硬件时拒绝启动），或在 Linux/macOS 配置 `sealer_passphrase_file`，使用权限为 0600 的独立口令文件。已有身份不会自动迁移到不同密封方式；切换前请另备测试数据目录。使用同目录软件密钥时会输出风险提示。
+
+Mux 上的签名节点探测绑定当前 TLS 1.3 会话及对端公钥。这个措施不提供匿名性。尚未实现匿名票据、多跳路由、增量撤销表裁剪或公网浏览器 WebRTC 的全面隔离。

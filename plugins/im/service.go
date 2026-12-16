@@ -672,7 +672,7 @@ func (s *Service) renderUI(w http.ResponseWriter) {
 	grpCount := len(s.groups)
 	var b strings.Builder
 	b.WriteString("<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Salp IM</title></head><body>")
-	b.WriteString(fmt.Sprintf("<h1>Salp 官方即时通讯与群聊</h1><p>私聊消息: %d · 群组: %d · 协议: %s / %s</p>", dmCount, grpCount, ProtocolIM, ProtocolGroup))
+	b.WriteString(fmt.Sprintf("<h1>Salp 推荐 · 即时通讯与群聊</h1><p>私聊消息: %d · 群组: %d · 协议: %s / %s</p>", dmCount, grpCount, ProtocolIM, ProtocolGroup))
 	b.WriteString("<h2>最近私聊</h2><ul>")
 	for _, m := range s.dms {
 		b.WriteString("<li>" + html.EscapeString(m.From+": "+m.Text) + "</li>")

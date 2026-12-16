@@ -7,10 +7,10 @@ import (
 )
 
 func TestHostRenderedBadgesAndFingerprint(t *testing.T) {
-	if TierLabel(pb.TrustTier_TRUST_TIER_OFFICIAL) != "官方" {
+	if TierLabel(pb.TrustTier_TRUST_TIER_OFFICIAL) != "推荐" {
 		t.Fatal("official label wrong")
 	}
-	if TierLabel(pb.TrustTier_TRUST_TIER_COMMUNITY) != "非官方" {
+	if TierLabel(pb.TrustTier_TRUST_TIER_COMMUNITY) != "社区" {
 		t.Fatal("community label wrong")
 	}
 	if TierBadgeClass(pb.TrustTier_TRUST_TIER_OFFICIAL) != "badge-official" {

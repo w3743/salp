@@ -27,7 +27,7 @@ type MountedPlugin struct {
 }
 
 // Shell is the host-controlled WebUI shell and /p/<plugin_id>/* reverse proxy.
-// Only Shell renders the top provenance banner ("官方" vs "非官方"); plugin
+// Only Shell renders the top provenance banner ("推荐" vs "社区"); plugin
 // handlers cannot spoof trust tiers or escape CSP/Origin isolation.
 type Shell struct {
 	mu      sync.RWMutex
@@ -138,6 +138,11 @@ func (s *Shell) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Only mounted, non-revoked plugin handlers may render inside the local
+	// console. The console keeps its source label outside this document.
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+
 	rec := httptest.NewRecorder()
 	mp.Handler.ServeHTTP(rec, r)
 	res := rec.Result()
@@ -145,7 +150,11 @@ func (s *Shell) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 8<<20))
 
 	for k, vals := range res.Header {
-		if strings.EqualFold(k, "Content-Security-Policy") || strings.EqualFold(k, "Content-Length") {
+		switch strings.ToLower(k) {
+		case "content-security-policy", "content-length", "x-frame-options", "set-cookie", "refresh":
+			continue
+		}
+		if mp.TrustTier != pb.TrustTier_TRUST_TIER_OFFICIAL && strings.EqualFold(k, "Location") {
 			continue
 		}
 		for _, v := range vals {

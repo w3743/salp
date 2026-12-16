@@ -2,6 +2,7 @@ package routing
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -12,7 +13,9 @@ const (
 	defaultMeasuredUploadBps   = 4 * 1024 * 1024 // 4 MiB/s (~32 Mbps home upload baseline)
 	keepaliveRelayFloorBps     = 16 * 1024       // 16 KiB/s keepalive floor when local user is active
 	foregroundActiveWindow     = 200 * time.Millisecond
-	foregroundBusyThresholdRat = 0.12 // yield immediately when local foreground uses >12% of uplink
+	foregroundBusyThresholdRat = 0.12 // foreground activity above 12% of uplink
+	relayStepInterval          = 200 * time.Millisecond
+	relaySteps                 = 8
 )
 
 // ShaperSnapshot reports live upload contribution and foreground yield metrics.
@@ -26,8 +29,8 @@ type ShaperSnapshot struct {
 }
 
 // IdleUploadShaper bounds how much upload bandwidth an EdgeRelay terminal
-// contributes to third-party relay/CAS seeding, yielding within milliseconds
-// whenever the local host generates active foreground traffic.
+// contributes to third-party relay/CAS seeding. Quantized ramps reduce sharp
+// transitions, but traffic timing can still reveal foreground activity.
 type IdleUploadShaper struct {
 	mu            sync.Mutex
 	measuredUpBps uint64
@@ -36,6 +39,8 @@ type IdleUploadShaper struct {
 	fgWindowStart time.Time
 	fgWindowBytes int64
 	lastFgBps     uint64
+	stepAt        time.Time
+	step          int
 
 	tokens       float64
 	lastRefill   time.Time
@@ -55,6 +60,7 @@ func NewIdleUploadShaper(measuredUpBps uint64, maxRelayRatio float64) *IdleUploa
 		measuredUpBps: measuredUpBps,
 		maxRelayRatio: maxRelayRatio,
 		fgWindowStart: now,
+		step:          relaySteps,
 		tokens:        math.Max(idleCap*0.25, float64(keepaliveRelayFloorBps)),
 		lastRefill:    now,
 		nowFn:         time.Now,
@@ -101,13 +107,7 @@ func (s *IdleUploadShaper) RecordForegroundEgress(bytes int64) {
 	now := s.nowFn()
 	s.rotateForegroundWindowLocked(now)
 	s.fgWindowBytes += bytes
-	if s.isForegroundBusyLocked(now) {
-		// Drain accumulated burst tokens immediately so 3rd-party relay traffic yields in milliseconds.
-		floorBurst := float64(keepaliveRelayFloorBps) * 0.25
-		if s.tokens > floorBurst {
-			s.tokens = floorBurst
-		}
-	}
+
 }
 
 func (s *IdleUploadShaper) rotateForegroundWindowLocked(now time.Time) {
@@ -146,14 +146,23 @@ func (s *IdleUploadShaper) isForegroundBusyLocked(now time.Time) bool {
 }
 
 func (s *IdleUploadShaper) allowedRelayBpsLocked(now time.Time) float64 {
-	if s.isForegroundBusyLocked(now) {
-		return float64(keepaliveRelayFloorBps)
+	busy := s.isForegroundBusyLocked(now)
+	if s.stepAt.IsZero() {
+		s.stepAt = now
 	}
-	allowed := float64(s.measuredUpBps) * s.maxRelayRatio
-	if allowed < float64(keepaliveRelayFloorBps) {
-		allowed = float64(keepaliveRelayFloorBps)
+	if now.Sub(s.stepAt) >= relayStepInterval {
+		// Advance by only one level per observation: a short isolated burst
+		// cannot be extrapolated over a long gap to cause an abrupt drop.
+		s.stepAt = now
+		if busy && s.step > 0 {
+			s.step--
+		} else if !busy && s.step < relaySteps {
+			s.step++
+		}
 	}
-	return allowed
+	maxRate := float64(s.measuredUpBps) * s.maxRelayRatio
+	floor := math.Min(maxRate, float64(keepaliveRelayFloorBps))
+	return floor + (maxRate-floor)*float64(s.step)/relaySteps
 }
 
 // AcquireRelayQuota reserves bytes of third-party relay/CAS seeding bandwidth and
@@ -166,7 +175,7 @@ func (s *IdleUploadShaper) AcquireRelayQuota(bytes int) time.Duration {
 	defer s.mu.Unlock()
 	now := s.nowFn()
 	rate := s.allowedRelayBpsLocked(now)
-	burstCap := math.Max(rate*0.25, float64(keepaliveRelayFloorBps)*0.25)
+	burstCap := rate * 0.25
 
 	elapsed := now.Sub(s.lastRefill).Seconds()
 	if elapsed > 0 {
@@ -183,14 +192,23 @@ func (s *IdleUploadShaper) AcquireRelayQuota(bytes int) time.Duration {
 		return 0
 	}
 	deficit := need - s.tokens
-	s.tokens = 0
-	waitSecs := deficit / rate
-	return time.Duration(waitSecs * float64(time.Second))
+	s.tokens -= need // queue concurrent reservations instead of giving each caller the same delay
+	wait := deficit / rate * float64(time.Second)
+	if wait >= float64(math.MaxInt64) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(math.Ceil(wait))
 }
 
 // Allow implements QuotaHook so IdleUploadShaper can be mounted directly onto Router.
 // It paces relay transfers while respecting ctx cancellation.
 func (s *IdleUploadShaper) Allow(ctx context.Context, _ FlowType, _ string, bytes int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if bytes > int64(math.MaxInt) {
+		return fmt.Errorf("relay reservation too large")
+	}
 	wait := s.AcquireRelayQuota(int(bytes))
 	if wait <= 0 {
 		return nil

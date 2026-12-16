@@ -262,7 +262,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			items.WriteString(fmt.Sprintf("<li>%s (%d B, %d 分块)</li>", html.EscapeString(f.Name), f.Size, len(f.ChunkHashes)))
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprintf(w, "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Salp Drive</title></head><body><h1>Salp 官方加密云盘与多中继分片传输</h1><p>协议: %s · 已托管文件: %d</p><ul>%s</ul></body></html>", ProtocolDrive, len(files), items.String())
+		_, _ = fmt.Fprintf(w, "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Salp Drive</title></head><body><h1>Salp 推荐 · 加密云盘与多中继分片传输</h1><p>协议: %s · 已托管文件: %d</p><ul>%s</ul></body></html>", ProtocolDrive, len(files), items.String())
 	case path == "/api/files" && r.Method == http.MethodGet:
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"files": s.ListFiles()})
