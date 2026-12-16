@@ -30,7 +30,7 @@ func (d *Node) configureOfflineIM(bundle *builtinBundle) error {
 		}
 		return nil
 	}
-	if svc == nil || d.mux == nil || d.cfg.OfflineContactsFile == "" || len(d.cfg.OfflineMailboxPeers) == 0 || len(d.cfg.OfflineMailboxPeers) > 32 {
+	if svc == nil || d.activeMux() == nil || d.cfg.OfflineContactsFile == "" || len(d.cfg.OfflineMailboxPeers) == 0 || len(d.cfg.OfflineMailboxPeers) > 32 {
 		return errors.New("offline IM requires an admitted overlay, contact file and configured replica peers")
 	}
 	var ids []string
@@ -62,8 +62,12 @@ func (d *Node) configureOfflineIM(bundle *builtinBundle) error {
 	replicas := func(slot string) []im.OfflineMailbox {
 		selected := mailbox.SelectReplicas(slot, ids, 3)
 		out := make([]im.OfflineMailbox, 0, len(selected))
+		mux := d.activeMux()
+		if mux == nil {
+			return out
+		}
 		for _, id := range selected {
-			out = append(out, mailbox.NewSlotClient(d.mux, pinned[id]))
+			out = append(out, mailbox.NewSlotClient(mux, pinned[id]))
 		}
 		return out
 	}

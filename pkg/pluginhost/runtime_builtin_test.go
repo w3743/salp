@@ -35,9 +35,11 @@ func (d *demoBuiltin) Serve(ctx context.Context, conn net.Conn) error {
 
 type fakeMux struct {
 	handlers map[string]transport.StreamHandler
+	opened   []string
 }
 
-func (f *fakeMux) OpenStream(context.Context, string, string) (transport.Stream, error) {
+func (f *fakeMux) OpenStream(_ context.Context, peerID, protocolID string) (transport.Stream, error) {
+	f.opened = append(f.opened, peerID+"|"+protocolID)
 	return nil, nil
 }
 func (f *fakeMux) RegisterProtocol(id string, h transport.StreamHandler) error {
@@ -115,5 +117,82 @@ func TestRegisterBuiltinEnforcesOfficialNamespace(t *testing.T) {
 	}}
 	if err := mgr.RegisterBuiltin(bad); err == nil {
 		t.Fatal("builtin plugin with non-official namespace must be rejected")
+	}
+}
+
+func TestConfigureRuntimeMovesStartedBuiltinProtocols(t *testing.T) {
+	mgr, err := NewManager("", identity.NewTrustStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := &fakeMux{handlers: make(map[string]transport.StreamHandler)}
+	if err := mgr.ConfigureRuntime(nil, first, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	plugin := &demoBuiltin{manifest: &pb.PluginManifest{
+		PluginId: "joined", Name: "Joined", Version: "1.0.0",
+		RuntimeType: pb.RuntimeType_RUNTIME_BUILTIN,
+		ProtocolIds: []string{"/salp/official/joined/1.0"},
+	}}
+	if err := mgr.RegisterBuiltin(plugin); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.StartPlugin(context.Background(), "joined"); err != nil {
+		t.Fatal(err)
+	}
+	if first.handlers["/salp/official/joined/1.0"] == nil {
+		t.Fatal("protocol missing on initial mux")
+	}
+	second := &fakeMux{handlers: make(map[string]transport.StreamHandler)}
+	if err := mgr.ConfigureRuntime(nil, second, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := first.handlers["/salp/official/joined/1.0"]; ok {
+		t.Fatal("protocol left registered on old mux")
+	}
+	handler := second.handlers["/salp/official/joined/1.0"]
+	if handler == nil {
+		t.Fatal("started builtin protocol not registered on new mux")
+	}
+	client, server := net.Pipe()
+	defer client.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- handler(context.Background(), &testStreamConn{Conn: server, protocol: "/salp/official/joined/1.0", peer: "p1"})
+	}()
+	if _, err := client.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(client, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("echo = %q, %v", buf, err)
+	}
+	_ = client.Close()
+	<-done
+}
+
+func TestLocalCoreHostReadsDynamicMux(t *testing.T) {
+	guard := NewCapabilityGuard()
+	if err := guard.Grant("plugin-a", []*pb.Capability{{Type: CapNetDial, Scope: "/salp/official/x/"}}); err != nil {
+		t.Fatal(err)
+	}
+	first := &fakeMux{handlers: make(map[string]transport.StreamHandler)}
+	second := &fakeMux{handlers: make(map[string]transport.StreamHandler)}
+	host := NewLocalCoreHost("plugin-a", pb.TrustTier_TRUST_TIER_OFFICIAL, nil, guard)
+	var current transport.StreamMux = first
+	host.Mux = first
+	host.MuxProvider = func() transport.StreamMux { return current }
+	if _, err := host.DialStream(context.Background(), "peer-a", "/salp/official/x/1.0", ""); err != nil {
+		t.Fatal(err)
+	}
+	current = second
+	if _, err := host.DialStream(context.Background(), "peer-b", "/salp/official/x/1.0", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.opened) != 1 || first.opened[0] != "peer-a|/salp/official/x/1.0" {
+		t.Fatalf("initial mux opens = %v", first.opened)
+	}
+	if len(second.opened) != 1 || second.opened[0] != "peer-b|/salp/official/x/1.0" {
+		t.Fatalf("switched mux opens = %v", second.opened)
 	}
 }

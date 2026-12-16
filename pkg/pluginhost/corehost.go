@@ -42,6 +42,7 @@ type LocalCoreHost struct {
 	Identity      *identity.NodeIdentity
 	Trust         *identity.TrustStore
 	Mux           transport.StreamMux
+	MuxProvider   func() transport.StreamMux
 	Mailbox       *mailbox.Store
 	Guard         *CapabilityGuard
 	PluginID      string
@@ -137,10 +138,14 @@ func (h *LocalCoreHost) DialStream(ctx context.Context, peerID, protocolID, poli
 	if err := h.check(CapNetDial, protocolID); err != nil {
 		return 0, err
 	}
-	if h.Mux == nil {
+	mux := h.Mux
+	if h.MuxProvider != nil {
+		mux = h.MuxProvider()
+	}
+	if mux == nil {
 		return 0, errors.New("pluginhost: no transport mux configured")
 	}
-	stream, err := h.Mux.OpenStream(ctx, peerID, protocolID)
+	stream, err := mux.OpenStream(ctx, peerID, protocolID)
 	if err != nil {
 		return 0, err
 	}
