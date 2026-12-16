@@ -33,6 +33,7 @@ func (loopbackOverlayBackend) Close() error            { return nil }
 
 func useLoopbackOverlay(t *testing.T) {
 	t.Helper()
+	allowLoopbackTest(t)
 	old := privateOverlayBackend
 	privateOverlayBackend = func() transport.OverlayBackend { return loopbackOverlayBackend{} }
 	t.Cleanup(func() { privateOverlayBackend = old })

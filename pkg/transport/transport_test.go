@@ -215,3 +215,83 @@ func TestMuxPinsMemberKey(t *testing.T) {
 		t.Fatal("wrong pinned peer accepted")
 	}
 }
+
+func TestMuxAuthenticatedPeerQuotaIsolated(t *testing.T) {
+	server := newTestMux(t, &pipeBackend{})
+	other := newTestMux(t, &pipeBackend{})
+	// Both independently generated identities are admitted by this test
+	// server. They use the same loopback source IP but distinct TLS keys.
+	serverCert := server.serverTLS.Certificates[0]
+	otherCert := other.clientTLS.Certificates[0]
+	server.serverTLS = ServerTLSConfig(serverCert, func(raw [][]byte) error {
+		if len(raw) == 1 && (string(raw[0]) == string(serverCert.Certificate[0]) || string(raw[0]) == string(otherCert.Certificate[0])) {
+			return nil
+		}
+		return errors.New("test peer not admitted")
+	})
+	server.serverTLS.NextProtos = []string{overlayALPN}
+	other.clientTLS = server.clientTLS.Clone()
+	other.clientTLS.Certificates = []tls.Certificate{otherCert}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := server.Start(ctx, GlobalMeshConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	if err := server.RegisterProtocol("/hold", func(_ context.Context, s Stream) error {
+		if _, err := s.Write([]byte{1}); err != nil {
+			return err
+		}
+		_, err := io.Copy(io.Discard, s)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	open := func(client *Mux, want bool) Stream {
+		t.Helper()
+		s, err := client.OpenStream(ctx, server.ListenAddr(), "/hold")
+		if err != nil {
+			if want {
+				t.Fatal(err)
+			}
+			return nil
+		}
+		_ = s.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, err = io.ReadFull(s, make([]byte, 1))
+		if (err == nil) != want {
+			t.Fatalf("stream dispatched=%v, want %v; err=%v", err == nil, want, err)
+		}
+		if nerr, ok := err.(net.Error); ok && nerr.Timeout() {
+			t.Fatal("over-quota connection was not promptly closed")
+		}
+		return s
+	}
+	for range muxPeerMaxConcurrent {
+		defer open(server, true).Close()
+	}
+	if denied := open(server, false); denied != nil {
+		denied.Close()
+	}
+	defer open(other, true).Close()
+}
+
+func TestMuxPeerBudgetRefill(t *testing.T) {
+	m := newTestMux(t, &pipeBackend{})
+	now := time.Now()
+	for range muxPeerRateBurst {
+		if !m.takePeerSlot("a", now) {
+			t.Fatal("rate limited before burst allowance")
+		}
+		m.releasePeerSlot("a")
+	}
+	if m.takePeerSlot("a", now) || !m.takePeerSlot("b", now) {
+		t.Fatal("rate limit not isolated")
+	}
+	if !m.takePeerSlot("a", now.Add(muxPeerRefillInterval)) {
+		t.Fatal("token did not refill")
+	}
+	m.releasePeerSlot("a")
+	if m.takePeerSlot("a", now.Add(muxPeerRefillInterval)) {
+		t.Fatal("more than one token refilled")
+	}
+}

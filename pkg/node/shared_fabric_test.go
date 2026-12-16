@@ -1,18 +1,25 @@
 package node
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/w3743/salp/pkg/mailbox"
 	"github.com/w3743/salp/pkg/transport"
 	"github.com/w3743/salp/pkg/transport/easytier"
 )
 
 func TestSharedFabricInvitationDoesNotCarryBootstrapOrPrivateMeshSecret(t *testing.T) {
 	owner, guest := testDevice(t), testDevice(t)
-	d := &Node{ident: owner, cfg: Config{SharedFabricIPv4: "100.64.1.2"}, fabric: borrowedFabric{ctx: t.Context()}}
+	d := &Node{ident: owner, fabricIPv4: "100.64.1.2", fabricRealm: sharedFabricName, fabric: borrowedFabric{ctx: t.Context()}}
 	network, err := createPrivateNetwork(d, "Team")
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +42,7 @@ func TestSharedFabricInvitationDoesNotCarryBootstrapOrPrivateMeshSecret(t *testi
 	if got.FabricAddress != "100.64.1.2" || got.SeedAddress != "" || got.Secret != "" {
 		t.Fatalf("shared invitation mixed transport and authorization: %#v", got)
 	}
-	if _, err := (&Node{ident: guest}).startPrivateNetwork(got); err == nil {
+	if _, _, err := (&Node{ident: guest}).startPrivateNetwork(got); err == nil {
 		t.Fatal("shared invitation fell back to a standalone private overlay")
 	}
 }
@@ -44,6 +51,9 @@ type relayOnlyFabric struct{ transport.OverlayBackend }
 
 func (r relayOnlyFabric) Start(ctx context.Context, cfg transport.GlobalMeshConfig) error {
 	cfg.DisableP2P = true
+	if strings.HasPrefix(cfg.IPv4, "100.64.71.5/") {
+		cfg.Listeners = []string{"tcp://0.0.0.0:11011"}
+	}
 	return r.OverlayBackend.Start(ctx, cfg)
 }
 
@@ -61,15 +71,20 @@ func TestSharedFabricPrivateMembership(t *testing.T) {
 	t.Cleanup(func() { sharedFabricBackend = oldBackend })
 	seedAddress := localSeed()
 	if mode == "loopback" {
+		allowLoopbackTest(t)
 		seedAddress = "127.0.0.1:11010"
 	}
 	if seedAddress == "" {
 		t.Fatal("no bootstrap address")
 	}
+	host, _, err := net.SplitHostPort(seedAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
 	newProfile := func(ip string, isSeed bool) Config {
 		cfg := Config{Mode: "desktop", DataDir: t.TempDir(), Role: "leaf", SharedFabricIPv4: ip, SharedFabricListen: isSeed}
 		if !isSeed {
-			cfg.Peers = []string{"tcp://" + seedAddress}
+			cfg.Peers = []string{"tcp://" + seedAddress, "tcp://" + net.JoinHostPort(host, "11011")}
 		}
 		return cfg
 	}
@@ -91,7 +106,8 @@ func TestSharedFabricPrivateMembership(t *testing.T) {
 		}
 	}
 	seed := start(newProfile("100.64.71.1", true))
-	owner := start(newProfile("100.64.71.2", false))
+	ownerCfg := newProfile("100.64.71.2", false)
+	owner := start(ownerCfg)
 	guestCfg := newProfile("100.64.71.3", false)
 	guest := start(guestCfg)
 	stranger := start(newProfile("100.64.71.4", false))
@@ -179,4 +195,110 @@ func TestSharedFabricPrivateMembership(t *testing.T) {
 		t.Fatal("private membership did not restore on the shared fabric")
 	}
 	check(guest)
+	// Restart the admitted owner as an offline-mailbox relay, then cut the
+	// only initially available transit seed. Keep both private muxes running.
+	if err := owner.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ownerCfg.Role, ownerCfg.ServeOfflineMailbox = "edge_relay", true
+	owner = start(ownerCfg)
+	check(guest)
+	start(newProfile("100.64.71.5", true))
+	if err := seed.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check(guest)
+	client := mailbox.NewSlotClient(guest.activeMux(), target)
+	token := bytes.Repeat([]byte{7}, 32)
+	digest := sha256.Sum256(token)
+	envelope := mailbox.SlotEnvelope{SlotID: strings.Repeat("ab", 32), EnvelopeID: strings.Repeat("cd", 16), Ciphertext: bytes.Repeat([]byte{32}, 4096), AckTokenHash: hex.EncodeToString(digest[:]), CoarseExpireAt: (time.Now().Unix()/86400 + 1) * 86400}
+	mailboxCtx, cancelMailbox := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancelMailbox()
+	if err := client.Put(mailboxCtx, envelope); err != nil {
+		t.Fatalf("after primary loss put: %v", err)
+	}
+	rows, err := client.Pull(mailboxCtx, envelope.SlotID, "", 4)
+	if err != nil || len(rows) != 1 || rows[0].EnvelopeID != envelope.EnvelopeID {
+		t.Fatalf("after primary loss pull: count=%d err=%v", len(rows), err)
+	}
+	if err := client.Ack(mailboxCtx, envelope.SlotID, envelope.EnvelopeID, token); err != nil {
+		t.Fatalf("after primary loss ack: %v", err)
+	}
+
+}
+
+func TestRelayURIValidationAndLimits(t *testing.T) {
+	for _, raw := range []string{"tcp://relay.example:11010", "udp://192.0.2.5:2211", "ws://[2001:db8::1]:80/salp", "wss://relay.example:443/mesh"} {
+		if _, err := validateRelayURI(raw); err != nil {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"http://relay.example:11010", "tcp://127.0.0.1:11010", "tcp://[::ffff:127.0.0.1]:11010", "tcp://LOCALHOST.:11010", "tcp://relay.example", "tcp://relay.example:65536", "wss://user@relay.example:443", "wss://relay.example:443?secret=x", "tcp://relay.example:7/x", "tcp://bad_.example:5", "tcp://example.test:1\t"} {
+		if _, err := validateRelayURI(raw); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	if _, err := fabricPeers([]string{"tcp://RELAY.example.:11010", "tcp://relay.example:11010"}); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+	if _, err := fabricPeers(make([]string, 6)); err == nil {
+		t.Fatal("size cap not enforced")
+	}
+}
+
+func TestDesktopRelaySetupAndRestart(t *testing.T) {
+	old := sharedFabricBackend
+	sharedFabricBackend = func() transport.OverlayBackend { return loopbackOverlayBackend{} }
+	t.Cleanup(func() { sharedFabricBackend = old })
+	cfg := Config{Mode: "desktop", DataDir: t.TempDir(), Role: "leaf"}
+	start := func() *Node {
+		t.Helper()
+		n, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Close(t.Context()) })
+		return n
+	}
+	request := func(n *Node, csrf, path, body string, status int) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "http://127.0.0.1"+path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:10101"
+		r.Header.Set("X-Salp-CSRF", csrf)
+		w := httptest.NewRecorder()
+		n.Handler().ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s: got %d: %s", path, w.Code, w.Body.String())
+		}
+	}
+	n := start()
+	request(n, "", "/api/network/fabric", `{"relays":"tcp://10.0.0.5:11010"}`, 401)
+	request(n, n.csrf, "/api/network/fabric", `{"relays":"tcp://127.0.0.1:11010"}`, 400)
+	key := b64.EncodeToString(bytes.Repeat([]byte{3}, 32))
+	request(n, n.csrf, "/api/network/fabric", `{"relays":"tcp://10.0.0.5:11010","isolation_key":"`+key+`"}`, 200)
+	if n.fabricRealm == sharedFabricName || !strings.HasPrefix(n.fabricRealm, "salp-iso-") {
+		t.Fatal("isolation enabled public rendezvous")
+	}
+	request(n, n.csrf, "/api/network/create", `{"network_name":"Test"}`, 200)
+	request(n, n.csrf, "/api/network/fabric", `{"relays":"tcp://10.0.0.6:11010"}`, 409)
+	ip, realm := n.fabricIPv4, n.fabricRealm
+	if err := n.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	n = start()
+	if n.fabricIPv4 != ip || n.fabricRealm != realm || n.privateMux == nil {
+		t.Fatal("sealed settings and private admission did not restore")
+	}
+}
+
+func TestFabricEncryptionAndLocalPolicy(t *testing.T) {
+	cfg := Config{SharedFabricIPv4: "100.64.81.2", Peers: []string{"tcp://seed.example:11010"}}
+	f, err := cfg.sharedFabricConfig()
+	if err != nil || f.Encryption == nil || !*f.Encryption || f.DisableP2P {
+		t.Fatalf("standard configuration does not enforce encryption and allow direct paths: %v %v", f, err)
+	}
+	cfg.SharedFabricIsolationKey = "bad"
+	if _, err := cfg.sharedFabricConfig(); err == nil {
+		t.Fatal("invalid isolation key allowed")
+	}
 }

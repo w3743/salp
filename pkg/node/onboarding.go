@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -41,6 +42,8 @@ const (
 // privateOverlayBackend is replaced in tests with a loopback transport.
 var privateOverlayBackend = func() transport.OverlayBackend { return easytier.NewAdapter() }
 
+var allowLoopbackBootstrapForTest bool // set only by Go tests, never by production config
+
 var meshID = regexp.MustCompile(`^salp-[0-9a-f]{32}$`)
 var b64 = base64.RawURLEncoding
 
@@ -51,6 +54,7 @@ type privateNetwork struct {
 	SeedPublic, SeedAddress string
 	SeedMuxPort             uint16
 	FabricAddress           string `json:",omitempty"`
+	FabricRealm             string `json:",omitempty"`
 }
 type pairingDevice struct {
 	Signing, Encryption string
@@ -123,7 +127,7 @@ func validNetworkName(s string) bool {
 }
 func validateSeed(s string) (netip.AddrPort, error) {
 	ap, err := netip.ParseAddrPort(s)
-	if err == nil && ap == netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), meshPort) {
+	if allowLoopbackBootstrapForTest && err == nil && ap == netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), meshPort) {
 		return ap, nil
 	}
 	if err != nil || !ap.Addr().Is4() || !ap.Addr().IsGlobalUnicast() || ap.Port() == 0 ||
@@ -175,7 +179,7 @@ func createPrivateNetwork(d *Node, name string) (privateNetwork, error) {
 	n.ID = "salp-" + hex.EncodeToString(id[:])
 	n.Name = name
 	if d.fabric != nil {
-		n.FabricAddress = d.cfg.SharedFabricIPv4
+		n.FabricAddress, n.FabricRealm = d.fabricIPv4, d.fabricRealm
 	} else {
 		secret, err := randomSecret()
 		if err != nil {
@@ -306,10 +310,10 @@ func (n privateNetwork) validate(id *identity.NodeIdentity, now time.Time) (ed25
 		return nil, nil, errors.New("invalid private network profile")
 	}
 	if n.FabricAddress != "" {
-		if _, err := fabricAddr(n.FabricAddress); err != nil || n.Secret != "" || n.SeedAddress != "" {
+		if _, err := fabricAddr(n.FabricAddress); err != nil || n.Secret != "" || n.SeedAddress != "" || n.FabricRealm == "" {
 			return nil, nil, errors.New("invalid private profile for the shared fabric")
 		}
-	} else if secretErr != nil || len(secret) != 32 {
+	} else if n.FabricRealm != "" || secretErr != nil || len(secret) != 32 {
 		return nil, nil, errors.New("invalid private network secret")
 	}
 	if len(n.Issuer) > 0 {
@@ -328,6 +332,9 @@ func (n privateNetwork) validate(id *identity.NodeIdentity, now time.Time) (ed25
 		}
 	}
 	claims, err := identity.VerifyAdmissionCert(n.Admission, root[:], now)
+	if errors.Is(err, identity.ExpiredError) {
+		return nil, nil, privateFailure{"cert_expired", err}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -338,26 +345,31 @@ func (n privateNetwork) validate(id *identity.NodeIdentity, now time.Time) (ed25
 	return root[:], claims, nil
 }
 
-func (d *Node) startPrivateNetwork(n privateNetwork) (*transport.Mux, error) {
+func (d *Node) startPrivateNetwork(n privateNetwork) (*transport.Mux, *privateCRL, error) {
 	if err := d.validatePrivateTransport(n); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	root, _, err := n.validate(d.ident, time.Now())
+	now := time.Now()
+	root, _, err := n.validate(d.ident, now)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Never give a private mesh issuer the host's plugin or update signing rights.
 	trust := identity.NewTrustStore()
 	if err = trust.AddRoot(root); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	crl, err := d.openPrivateCRL(n, root, trust)
+	if err != nil {
+		return nil, nil, privateFailure{"revocation_store_failed", err}
 	}
 	priv, err := d.ident.PrivateKey()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cert, verify, err := identity.AdmissionTLS(priv, n.Admission, trust, n.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	port := d.cfg.OverlayPort
 	if port == 0 {
@@ -366,16 +378,17 @@ func (d *Node) startPrivateNetwork(n privateNetwork) (*transport.Mux, error) {
 	var cfg transport.GlobalMeshConfig
 	var backend transport.OverlayBackend
 	if n.FabricAddress != "" {
-		if (n.FabricAddress == d.cfg.SharedFabricIPv4) != (len(n.Issuer) > 0) {
-			return nil, errors.New("shared fabric address conflicts with signed owner location")
+		if (n.FabricAddress == d.fabricIPv4) != (len(n.Issuer) > 0) {
+			return nil, nil, errors.New("shared fabric address conflicts with signed owner location")
 		}
 		backend = d.fabric
 	} else {
 		backend = privateOverlayBackend()
+		encryption := true
 		cfg = transport.GlobalMeshConfig{
 			NetworkName: n.ID, NetworkSecret: n.Secret,
 			IPv4: meshIP(n.ID, d.ident.SignPublic).String() + "/10", Hostname: d.ident.PeerID[:16],
-			DisableP2P: true,
+			DisableP2P: true, Encryption: &encryption,
 		}
 		if len(n.Issuer) > 0 {
 			cfg.Listeners = []string{fmt.Sprintf("tcp://0.0.0.0:%d", meshPort)}
@@ -387,15 +400,18 @@ func (d *Node) startPrivateNetwork(n privateNetwork) (*transport.Mux, error) {
 	if err = m.RegisterProtocol(transport.ProbeProtocolID, func(_ context.Context, s transport.Stream) error {
 		return transport.ServeProbeStream(priv, s)
 	}); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if err = crl.register(m, len(n.Issuer) != 0); err != nil {
+		return nil, nil, err
 	}
 	// EasyTier ties its instance lifetime to this context. Mux.Close is responsible
 	// for cancellation; the browser's HTTP request must not own the transport.
 	if err = m.Start(context.Background(), cfg); err != nil {
 		_ = m.Close()
-		return nil, err
+		return nil, nil, privateFailure{"transport_failed", err}
 	}
-	return m, nil
+	return m, crl, nil
 }
 
 func (d *Node) restorePrivateNetwork() error {
@@ -419,14 +435,16 @@ func (d *Node) restorePrivateNetwork() error {
 		return err
 	}
 	d.privateNet = &n
-	mux, err := d.startPrivateNetwork(n)
+	mux, crl, err := d.startPrivateNetwork(n)
 	if err != nil {
 		// Do not discard saved membership or make the desktop inaccessible if
 		// the adapter cannot bind or admission has expired.
-		d.privateStartFailed = true
+		d.privateStartFailure = privateFailureCode(err)
+		log.Printf("private network restore failed (%s, %T)", d.privateStartFailure, err)
 		return nil
 	}
-	d.privateMux = mux
+	d.privateMux, d.privateCRL = mux, crl
+	crl.startSync(mux, len(n.Issuer) != 0)
 	return nil
 }
 
@@ -435,7 +453,7 @@ func (d *Node) activatePrivateNetwork(ctx context.Context, n privateNetwork) err
 	if d.closing || d.privateNet != nil || d.cfg.NetworkName != "" {
 		return errors.New("profile already joined or shutting down")
 	}
-	mux, err := d.startPrivateNetwork(n)
+	mux, crl, err := d.startPrivateNetwork(n)
 	if err != nil {
 		return err
 	}
@@ -445,7 +463,7 @@ func (d *Node) activatePrivateNetwork(ctx context.Context, n privateNetwork) err
 	}
 	if err := d.manager.ConfigureRuntime(d.ident, mux, d.mailbox, nil); err != nil {
 		_ = mux.Close()
-		return err
+		return privateFailure{"plugin_bind_failed", err}
 	}
 	raw, err := json.Marshal(n)
 	if err == nil {
@@ -457,9 +475,10 @@ func (d *Node) activatePrivateNetwork(ctx context.Context, n privateNetwork) err
 			err = fmt.Errorf("%w (runtime rollback: %v)", err, rollbackErr)
 		}
 		_ = mux.Close()
-		return err
+		return privateFailure{"storage_failed", err}
 	}
-	d.privateNet, d.privateMux = &n, mux
+	d.privateNet, d.privateMux, d.privateCRL = &n, mux, crl
+	crl.startSync(mux, len(n.Issuer) != 0)
 	d.gateway.SetStreamMux(mux)
 	return nil
 }
@@ -489,6 +508,8 @@ func (d *Node) handlePrivateNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/api/network/fabric":
+		d.configureDesktopFabric(w, r)
 	case "/api/network/device":
 		code, err := pairingCode(d.ident)
 		if err != nil {
@@ -514,7 +535,7 @@ func (d *Node) handlePrivateNetwork(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err = d.activatePrivateNetwork(r.Context(), n); err != nil {
-			http.Error(w, "could not start or save private network; check local network configuration", 503)
+			reportPrivateFailure(w, "create", privateFailureCode(err), err)
 			return
 		}
 		writeJSON(w, map[string]any{"joined": true, "network_name": n.Name, "seed_address": n.SeedAddress})
@@ -529,6 +550,10 @@ func (d *Node) handlePrivateNetwork(w http.ResponseWriter, r *http.Request) {
 		}
 		if d.privateNet == nil || d.privateMux == nil || len(d.privateNet.Issuer) == 0 {
 			http.Error(w, "only the owner can issue invitations", 403)
+			return
+		}
+		if d.privateCRL != nil && d.privateCRL.revokedDevice(req.Device) {
+			http.Error(w, "device has been revoked", 403)
 			return
 		}
 		code, err := inviteDevice(*d.privateNet, req.Device, strings.TrimSpace(req.Address))
@@ -587,4 +612,25 @@ func (d *Node) handlePrivateProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"connected": true, "latency_ms": res.LatencyMs})
+}
+
+// Return only a stable category to the console. Overlay errors may embed local
+// endpoints or configuration, so never send the raw error to the caller.
+type privateFailure struct {
+	code string
+	err  error
+}
+
+func (e privateFailure) Error() string { return e.code + ": " + e.err.Error() }
+func (e privateFailure) Unwrap() error { return e.err }
+func privateFailureCode(err error) string {
+	var known privateFailure
+	if errors.As(err, &known) {
+		return known.code
+	}
+	return "invalid_profile"
+}
+func reportPrivateFailure(w http.ResponseWriter, operation, code string, err error) {
+	log.Printf("private network %s failed (%s, %T)", operation, code, errors.Unwrap(err))
+	http.Error(w, "private network setup failed: "+code, http.StatusServiceUnavailable)
 }

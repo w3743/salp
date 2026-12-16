@@ -55,7 +55,7 @@ func TestPrivateInvitationIsBoundToDeviceAndRoot(t *testing.T) {
 	if _, err = inviteDevice(got, dev, "192.168.1.10:11010"); err == nil {
 		t.Fatal("guest could issue invitations")
 	}
-	if _, err = inviteDevice(mesh, dev, "127.0.0.1:12345"); err == nil {
+	if _, err = inviteDevice(mesh, dev, "127.0.0.1:11010"); err == nil {
 		t.Fatal("loopback bootstrap accepted")
 	}
 	raw, err := decodeCode(invite, invitePrefix)
@@ -74,7 +74,7 @@ func TestPrivateNetworkConsoleAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer n.Close(t.Context())
-	for _, path := range []string{"/api/network/create", "/api/network/device", "/api/invite/create", "/api/network/probe", "/api/join"} {
+	for _, path := range []string{"/api/network/create", "/api/network/fabric", "/api/network/device", "/api/invite/create", "/api/network/probe", "/api/join"} {
 		req := httptest.NewRequest("POST", "http://127.0.0.1"+path, strings.NewReader("{}"))
 		req.RemoteAddr = "127.0.0.1:10101"
 		w := httptest.NewRecorder()
@@ -93,6 +93,9 @@ func TestPrivateNetworkTwoDesktopProfiles(t *testing.T) {
 		t.Skip("set SALP_TEST_LIVE_ONBOARDING=loopback or lan for real socket integration")
 	}
 	seed := "127.0.0.1:11010"
+	if mode == "loopback" {
+		allowLoopbackTest(t)
+	}
 	if mode == "lan" {
 		seed = localSeed()
 		if seed == "" {
@@ -163,4 +166,11 @@ func TestPrivateNetworkTwoDesktopProfiles(t *testing.T) {
 		t.Fatal("profile did not restore")
 	}
 	probe(guest)
+}
+
+func allowLoopbackTest(t *testing.T) {
+	t.Helper()
+	old := allowLoopbackBootstrapForTest
+	allowLoopbackBootstrapForTest = true
+	t.Cleanup(func() { allowLoopbackBootstrapForTest = old })
 }
