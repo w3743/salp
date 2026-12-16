@@ -44,14 +44,79 @@ type Manager struct {
 }
 
 // ConfigureRuntime installs the node identity, transport, mailbox and UI
-// responder exposed to sandboxed plugins through CoreHost.
-func (m *Manager) ConfigureRuntime(ident *identity.NodeIdentity, mux transport.StreamMux, mb *mailbox.Store, ui func(ctx context.Context, requestID uint32, status int, body []byte) error) {
+// responder exposed to sandboxed plugins through CoreHost. Switching the mux
+// moves already-started builtin plugin protocols to the new transport so a
+// plugin started before the node joins a private network immediately becomes
+// reachable without being restarted.
+func (m *Manager) ConfigureRuntime(ident *identity.NodeIdentity, mux transport.StreamMux, mb *mailbox.Store, ui func(ctx context.Context, requestID uint32, status int, body []byte) error) error {
 	m.mu.Lock()
-	m.hostIdentity = ident
+	defer m.mu.Unlock()
+
+	if m.hostMux == mux {
+		m.hostIdentity = ident
+		m.hostMailbox = mb
+		m.hostUI = ui
+		return nil
+	}
+
+	type protocolRegistration struct {
+		id      string
+		handler transport.StreamHandler
+	}
+	owners := make(map[string]string)
+	var pending []protocolRegistration
+	if mux != nil {
+		for pluginID := range m.started {
+			rec, ok := m.records[pluginID]
+			if !ok || rec == nil || rec.Manifest == nil || rec.RuntimeType != pb.RuntimeType_RUNTIME_BUILTIN {
+				continue
+			}
+			for _, protoID := range rec.Manifest.GetProtocolIds() {
+				if err := EnforceNamespace(rec.TrustTier, rec.Manifest.GetPublisherPubkey(), protoID); err != nil {
+					return err
+				}
+				if owner, exists := owners[protoID]; exists {
+					if owner == pluginID {
+						continue
+					}
+					return fmt.Errorf("%w: protocol %q already owned by %q", ErrNamespaceViolation, protoID, owner)
+				}
+				owners[protoID] = pluginID
+				pending = append(pending, protocolRegistration{protoID, m.builtinProtocolHandler(pluginID)})
+			}
+		}
+		registered := make([]string, 0, len(pending))
+		for _, registration := range pending {
+			if err := mux.RegisterProtocol(registration.id, registration.handler); err != nil {
+				for _, protoID := range registered {
+					mux.UnregisterProtocol(protoID)
+				}
+				return err
+			}
+			registered = append(registered, registration.id)
+		}
+	}
+
+	if m.hostMux != nil {
+		for protoID := range m.protocolOwners {
+			m.hostMux.UnregisterProtocol(protoID)
+		}
+	}
 	m.hostMux = mux
+	m.protocolOwners = owners
+	m.hostIdentity = ident
 	m.hostMailbox = mb
 	m.hostUI = ui
-	m.mu.Unlock()
+	return nil
+}
+
+// currentMux returns the transport currently exposed to plugins. It is read
+// dynamically by LocalCoreHost so sandboxed plugins that captured the host
+// before a private-network join open streams on the active transport.
+func (m *Manager) currentMux() transport.StreamMux {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.hostMux
 }
 
 func (m *Manager) loadRecords() error {
@@ -135,66 +200,78 @@ func (m *Manager) persistLocked() error {
 // plugin on the host mux. Inbound streams are bridged to an in-memory pipe
 // served by the builtin plugin's Serve loop.
 func (m *Manager) registerBuiltinProtocols(pluginID string) error {
-	m.mu.RLock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	rec, ok := m.records[pluginID]
 	mux := m.hostMux
-	m.mu.RUnlock()
-	if !ok || rec.Manifest == nil || mux == nil {
+	if !ok || rec == nil || rec.Manifest == nil || mux == nil {
 		return nil
+	}
+	var registered []string
+	rollback := func() {
+		for _, protoID := range registered {
+			mux.UnregisterProtocol(protoID)
+			delete(m.protocolOwners, protoID)
+		}
 	}
 	for _, protoID := range rec.Manifest.GetProtocolIds() {
 		if err := EnforceNamespace(rec.TrustTier, rec.Manifest.GetPublisherPubkey(), protoID); err != nil {
+			rollback()
 			return err
 		}
-		m.mu.RLock()
 		owner := m.protocolOwners[protoID]
-		m.mu.RUnlock()
 		if owner == pluginID {
 			continue
 		}
 		if owner != "" {
+			rollback()
 			return fmt.Errorf("%w: protocol %q already owned by %q", ErrNamespaceViolation, protoID, owner)
 		}
-		pid := pluginID
-		handler := func(streamCtx context.Context, stream transport.Stream) error {
-			conn, err := m.builtin.OpenStream(streamCtx, pid)
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			defer stream.Close()
-			errCh := make(chan error, 2)
-			go func() {
-				_, err := io.Copy(conn, stream)
-				if cw, ok := conn.(interface{ CloseWrite() error }); ok {
-					_ = cw.CloseWrite()
-				} else {
-					_ = conn.Close()
-				}
-				errCh <- err
-			}()
-			go func() {
-				_, err := io.Copy(stream, conn)
-				_ = stream.Close()
-				errCh <- err
-			}()
-			first := <-errCh
-			_ = conn.Close()
-			_ = stream.Close()
-			<-errCh
-			if first != nil && !errors.Is(first, io.EOF) && !errors.Is(first, net.ErrClosed) {
-				return first
-			}
-			return nil
-		}
-		if err := mux.RegisterProtocol(protoID, handler); err != nil {
+		if err := mux.RegisterProtocol(protoID, m.builtinProtocolHandler(pluginID)); err != nil {
+			rollback()
 			return err
 		}
-		m.mu.Lock()
 		m.protocolOwners[protoID] = pluginID
-		m.mu.Unlock()
+		registered = append(registered, protoID)
 	}
 	return nil
+}
+
+// builtinProtocolHandler bridges an inbound transport stream to the builtin
+// plugin's Serve loop through an in-memory pipe.
+func (m *Manager) builtinProtocolHandler(pluginID string) transport.StreamHandler {
+	pid := pluginID
+	return func(streamCtx context.Context, stream transport.Stream) error {
+		conn, err := m.builtin.OpenStream(streamCtx, pid)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		defer stream.Close()
+		errCh := make(chan error, 2)
+		go func() {
+			_, err := io.Copy(conn, stream)
+			if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+				_ = cw.CloseWrite()
+			} else {
+				_ = conn.Close()
+			}
+			errCh <- err
+		}()
+		go func() {
+			_, err := io.Copy(stream, conn)
+			_ = stream.Close()
+			errCh <- err
+		}()
+		first := <-errCh
+		_ = conn.Close()
+		_ = stream.Close()
+		<-errCh
+		if first != nil && !errors.Is(first, io.EOF) && !errors.Is(first, net.ErrClosed) {
+			return first
+		}
+		return nil
+	}
 }
 
 func (m *Manager) unregisterPluginProtocols(pluginID string) {
@@ -410,6 +487,7 @@ func (m *Manager) StartPlugin(ctx context.Context, pluginID string) error {
 		host := NewLocalCoreHost(pluginID, rec.TrustTier, rec.Manifest.GetPublisherPubkey(), m.guard)
 		host.Identity = m.hostIdentity
 		host.Mux = m.hostMux
+		host.MuxProvider = m.currentMux
 		host.Mailbox = m.hostMailbox
 		host.UIRespondFunc = m.hostUI
 		m.mu.RUnlock()

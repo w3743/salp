@@ -38,6 +38,9 @@ const (
 	maxCode      = 16384
 )
 
+// privateOverlayBackend is replaced in tests with a loopback transport.
+var privateOverlayBackend = func() transport.OverlayBackend { return easytier.NewAdapter() }
+
 var meshID = regexp.MustCompile(`^salp-[0-9a-f]{32}$`)
 var b64 = base64.RawURLEncoding
 
@@ -350,7 +353,7 @@ func (d *Node) startPrivateNetwork(n privateNetwork) (*transport.Mux, error) {
 	} else {
 		cfg.Peers = []string{"tcp://" + n.SeedAddress}
 	}
-	m := transport.NewStreamMux(easytier.NewAdapter(), port, cert, verify)
+	m := transport.NewStreamMux(privateOverlayBackend(), port, cert, verify)
 	if err = m.RegisterProtocol(transport.ProbeProtocolID, func(_ context.Context, s transport.Stream) error {
 		return transport.ServeProbeStream(priv, s)
 	}); err != nil {
@@ -406,17 +409,27 @@ func (d *Node) activatePrivateNetwork(ctx context.Context, n privateNetwork) err
 	if err != nil {
 		return err
 	}
+	var previous transport.StreamMux
+	if active := d.activeMuxLocked(); active != nil {
+		previous = active
+	}
+	if err := d.manager.ConfigureRuntime(d.ident, mux, d.mailbox, nil); err != nil {
+		_ = mux.Close()
+		return err
+	}
 	raw, err := json.Marshal(n)
 	if err == nil {
 		err = sealer.AtomicWriteSealedFile(ctx, d.sealer, meshPath(d.cfg.DataDir), meshLabel, raw, 0o600)
 	}
 	clear(raw)
 	if err != nil {
+		if rollbackErr := d.manager.ConfigureRuntime(d.ident, previous, d.mailbox, nil); rollbackErr != nil {
+			err = fmt.Errorf("%w (runtime rollback: %v)", err, rollbackErr)
+		}
 		_ = mux.Close()
 		return err
 	}
 	d.privateNet, d.privateMux = &n, mux
-	d.manager.ConfigureRuntime(d.ident, mux, d.mailbox, nil)
 	d.gateway.SetStreamMux(mux)
 	return nil
 }

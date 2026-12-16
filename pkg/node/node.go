@@ -347,19 +347,25 @@ func New(cfg Config) (*Node, error) {
 			})
 		}
 	}
-	if err := m.configureOffline(bundle, effectiveRole); err != nil {
-		if m.mux != nil {
-			_ = m.mux.Close()
-		}
-		return nil, err
+	if err := m.restorePrivateNetwork(); err != nil {
+		_ = m.Close(context.Background())
+		return nil, fmt.Errorf("restore private network: %w", err)
 	}
 	var active transport.StreamMux
-	if m.mux != nil {
-		active = m.mux
+	if mux := m.activeMux(); mux != nil {
+		active = mux
 	}
-	m.manager.ConfigureRuntime(ident, active, store, nil)
+	if err := m.configureOffline(bundle, effectiveRole); err != nil {
+		_ = m.Close(context.Background())
+		return nil, err
+	}
+	if err := m.manager.ConfigureRuntime(ident, active, store, nil); err != nil {
+		_ = m.Close(context.Background())
+		return nil, err
+	}
 	for _, p := range bundle.Plugins {
 		if err := m.manager.RegisterBuiltin(p); err != nil {
+			_ = m.Close(context.Background())
 			return nil, err
 		}
 	}
@@ -370,15 +376,24 @@ func New(cfg Config) (*Node, error) {
 		CASStore:       m.casStore,
 		CASSwarm:       m.casSwarm,
 	})
-	if err := m.restorePrivateNetwork(); err != nil {
-		_ = m.Close(context.Background())
-		return nil, fmt.Errorf("restore private network: %w", err)
-	}
-	if m.privateMux != nil {
-		m.manager.ConfigureRuntime(ident, m.privateMux, store, nil)
-		m.gateway.SetStreamMux(m.privateMux)
-	}
 	return m, nil
+}
+
+// activeMux returns the mux currently carrying node traffic. A restored or
+// joined private network takes precedence over a manually configured overlay
+// mux. Callers must not hold privateMu.
+func (d *Node) activeMux() *transport.Mux {
+	d.privateMu.Lock()
+	defer d.privateMu.Unlock()
+	return d.activeMuxLocked()
+}
+
+// activeMuxLocked is activeMux for callers already holding privateMu.
+func (d *Node) activeMuxLocked() *transport.Mux {
+	if d.privateMux != nil {
+		return d.privateMux
+	}
+	return d.mux
 }
 
 func (d *Node) Run(ctx context.Context) error {
