@@ -45,17 +45,7 @@
     <section class="view" id="view-overview">
       <div class="kv-grid" id="overview-kv"></div>
 
-      <div class="panel">
-        <div class="panel-head">
-          <h2>验证邀请码</h2>
-          <span class="muted small">查看邀请信息</span>
-        </div>
-        <form id="form-join" class="row">
-          <input type="text" id="join-invite" class="input grow mono" placeholder="INV4:... 或 INV3:..." autocomplete="off" required>
-          <button type="submit" class="btn btn-primary">解析校验</button>
-        </form>
-        <div id="join-result" class="note hidden"></div>
-      </div>
+      <div class="panel hidden" id="network-entry"><a class="btn btn-primary" href="/network/setup">创建或加入私有网络</a></div>
 
       <div class="panel">
         <div class="panel-head">

@@ -100,6 +100,16 @@ func NewGateway(cfg Config) *Gateway {
 	}
 }
 
+// SetStreamMux attaches the transport to an offline gateway. An active
+// transport is never replaced, so existing site registrations stay valid.
+func (g *Gateway) SetStreamMux(mux transport.StreamMux) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.mux == nil {
+		g.mux = mux
+	}
+}
+
 // StartLoopbackGateway starts serving the Origin-isolating gateway strictly on a loopback address.
 func (g *Gateway) StartLoopbackGateway(ctx context.Context, listenAddr string) (string, error) {
 	if listenAddr == "" {
@@ -298,7 +308,10 @@ func (g *Gateway) ProxyRemoteSalpSite(w http.ResponseWriter, r *http.Request, ta
 		http.NotFound(w, r)
 		return
 	}
-	if g.mux == nil {
+	g.mu.RLock()
+	mux := g.mux
+	g.mu.RUnlock()
+	if mux == nil {
 		http.Error(w, "salp overlay mux offline", http.StatusBadGateway)
 		return
 	}
@@ -329,7 +342,7 @@ func (g *Gateway) ProxyRemoteSalpSite(w http.ResponseWriter, r *http.Request, ta
 
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	stream, err := g.mux.OpenStream(ctx, targetPeer, protocolID)
+	stream, err := mux.OpenStream(ctx, targetPeer, protocolID)
 	if err != nil {
 		http.Error(w, "remote salp site unreachable", http.StatusBadGateway)
 		return

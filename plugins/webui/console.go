@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-//go:embed console/index.html console/app.css console/app.min.js
+//go:embed console/index.html console/app.css console/app.min.js console/network.html console/network.js
 //go:generate npx --yes --package=terser@5.44.1 terser console/app.js --compress passes=3 --mangle --output console/app.min.js
 var consoleFS embed.FS
 
@@ -61,6 +61,8 @@ func initConsoleAssets() {
 			{"/", "console/index.html", "text/html; charset=utf-8", "html"},
 			{"/assets/app.css", "console/app.css", "text/css; charset=utf-8", "css"},
 			{"/assets/app.js", "console/app.min.js", "application/javascript; charset=utf-8", "js"},
+			{"/network/setup", "console/network.html", "text/html; charset=utf-8", "html"},
+			{"/assets/network.js", "console/network.js", "application/javascript; charset=utf-8", "js"},
 		}
 		consoleAssets = make(map[string]cachedAsset, len(specs))
 		for _, sp := range specs {

@@ -109,13 +109,13 @@
       api('/api/mounted-plugins').catch(() => ({ plugins: [] }))
     ]);
     state.peerId = st.peer_id || '';
-    $('hdr-dot').className = 'dot ok';
+    $('hdr-dot').className = st.joined ? 'dot ok' : 'dot';
     $('hdr-role').textContent = ROLE_MAP[st.role] || st.role || '在线';
     $('hdr-peer').textContent = state.peerId || '—';
 
     renderKV($('overview-kv'), [
       ['节点角色', ROLE_MAP[st.role] || st.role],
-      ['所属网络', st.network || '默认全局网'],
+      ['所属网络', st.network || '尚未入网'],
       ['公网 IPv6', st.has_global_ipv6 ? (st.is_dual_stack ? '双栈可用' : '仅 IPv6') : '未检测到'],
       ['已安装插件', String(st.plugins ?? 0)],
       ['盲信箱积压', String(st.mailbox ?? 0)],
@@ -123,6 +123,7 @@
       ['监听地址', st.listen_addr || '—', 'mono']
     ]);
 
+    $('network-entry').classList.toggle('hidden', st.mode !== 'desktop' || (st.joined && !st.private_network));
     renderMounted(mounted);
   }
 
@@ -396,21 +397,6 @@
     if (!state.peerId) return;
     try { await navigator.clipboard.writeText(state.peerId); notify('已复制节点 PeerID'); }
     catch { notify('复制失败', true); }
-  });
-
-  $('form-join').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const inv = $('join-invite').value.trim();
-    if (!inv) return;
-    try {
-      const res = await postJSON('/api/join', { invite: inv });
-      const box = $('join-result');
-      const peers = Array.isArray(res.bootstrap_peers) && res.bootstrap_peers.length ? res.bootstrap_peers.join(', ') : '默认全局引导';
-      box.textContent = `邀请码校验通过：网络 ${res.network_id || '—'}，邀请编号 ${res.invite_id || '—'}，引导节点：${peers}`;
-      box.classList.remove('hidden');
-      $('join-invite').value = '';
-      notify('邀请码校验通过');
-    } catch (err) { notify(err.message, true); }
   });
 
   $('btn-toggle-install').addEventListener('click', () => $('form-install-local').classList.toggle('hidden'));

@@ -12,14 +12,15 @@ import (
 
 func (d *Node) configureOffline(bundle *builtinBundle, role routing.NodeRole) error {
 	if d.cfg.ServeOfflineMailbox {
-		if d.mux == nil || role != routing.RoleEdgeRelay {
+		mux := d.activeMux()
+		if mux == nil || role != routing.RoleEdgeRelay {
 			return errors.New("offline mailbox service requires an admitted edge relay")
 		}
 		store, err := mailbox.OpenSlotStore(filepath.Join(d.cfg.DataDir, "blind-mail"))
 		if err != nil {
 			return err
 		}
-		if err = mailbox.RegisterSlotRPC(d.mux, store); err != nil {
+		if err = mailbox.RegisterSlotRPC(mux, store); err != nil {
 			return err
 		}
 	}

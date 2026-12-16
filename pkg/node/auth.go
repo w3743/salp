@@ -304,6 +304,10 @@ func (d *Node) secure(next http.Handler) http.Handler {
 		}
 		dry := r.URL.Query().Get("dry_run") == "true"
 		if !g.allows("admin") {
+			if p == "/api/join" && !dry {
+				http.Error(out, "owner approval required to join a network", 428)
+				return
+			}
 			if scope == "recovery" && !dry {
 				http.Error(out, "owner approval required for recovery", 428)
 				return
