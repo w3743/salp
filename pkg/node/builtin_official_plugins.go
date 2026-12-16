@@ -21,12 +21,12 @@ type builtinBundle struct {
 	Ledger  *ledger.Service
 }
 
-func buildBuiltinBundle(ident *identity.NodeIdentity, mb *mailbox.Store, rtr *routing.Router) *builtinBundle {
+func buildBuiltinBundle(ident *identity.NodeIdentity, _ *mailbox.Store, rtr *routing.Router) *builtinBundle {
 	peerID := ""
 	if ident != nil {
 		peerID = ident.PeerID
 	}
-	imSvc := im.NewService(ident, mb)
+	imSvc := im.NewService(ident)
 	voiceSvc := voice.NewService(peerID, peerID, func(groupID string, epoch uint64) ([]byte, bool) {
 		return nil, false
 	})

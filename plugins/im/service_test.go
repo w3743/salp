@@ -11,20 +11,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/w3743/salp/pkg/mailbox"
 )
 
 func TestServiceRatchetDMStreamAndGroupInvite(t *testing.T) {
-	mb, err := mailbox.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	alice := NewService(nil, mb)
-	bob := NewService(nil, mb)
+	alice := NewService(nil)
+	bob := NewService(nil)
 
 	shared := make([]byte, 32)
 	_, _ = rand.Read(shared)
@@ -109,8 +102,4 @@ func TestServiceRatchetDMStreamAndGroupInvite(t *testing.T) {
 	if uiRec.Code != http.StatusOK || !strings.Contains(uiRec.Body.String(), "hello ratchet over builtin stream") || strings.Contains(uiRec.Body.String(), "must not enter inbox") {
 		t.Fatalf("ui status=%d body=%s", uiRec.Code, uiRec.Body.String())
 	}
-	if err := bob.DepositOffline(t.Context(), []byte("bob-pub"), []byte("offline-msg")); err != nil {
-		t.Fatalf("deposit offline: %v", err)
-	}
-	_ = filepath.Clean(".")
 }

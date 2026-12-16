@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/w3743/salp/pkg/identity"
-	"github.com/w3743/salp/pkg/mailbox"
 	"github.com/w3743/salp/pkg/pluginhost/pb"
 )
 
@@ -123,7 +122,7 @@ func (s *RatchetSession) Zero() {
 type Service struct {
 	mu       sync.RWMutex
 	ident    *identity.NodeIdentity
-	mb       *mailbox.Store
+	offline  *offlineInbox
 	sessions map[string]*RatchetSession
 	noise    map[string]*NoiseSession
 	groups   map[string]*GroupState
@@ -132,10 +131,9 @@ type Service struct {
 }
 
 // NewService creates an official IM & Group plugin service.
-func NewService(ident *identity.NodeIdentity, mb *mailbox.Store) *Service {
+func NewService(ident *identity.NodeIdentity) *Service {
 	return &Service{
 		ident:    ident,
-		mb:       mb,
 		sessions: make(map[string]*RatchetSession),
 		noise:    make(map[string]*NoiseSession),
 		groups:   make(map[string]*GroupState),
@@ -455,26 +453,6 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 		GroupID: groupID, Epoch: epoch, Sender: sender, Text: string(pt), SentAt: time.Now().Unix(),
 	})
 	return string(pt), nil
-}
-
-// DepositOffline queues a sealed payload into the blind mailbox under /salp/official/im/1.0.
-func (s *Service) DepositOffline(ctx context.Context, recipientPub []byte, payload []byte) error {
-	if s.mb == nil {
-		return errors.New("im: mailbox not configured")
-	}
-	var senderPub []byte
-	if s.ident != nil {
-		senderPub, _ = s.ident.PublicKey()
-	}
-	var idRaw [16]byte
-	if _, err := rand.Read(idRaw[:]); err != nil {
-		return err
-	}
-	env, err := BuildEnvelope(fmt.Sprintf("%x", idRaw[:]), ProtocolIM, recipientPub, senderPub, payload, time.Now().Add(24*time.Hour).Unix())
-	if err != nil {
-		return err
-	}
-	return s.mb.PutEnvelope(ctx, env)
 }
 
 // Serve handles one inbound /salp/official/im/1.0 or /salp/official/group/1.0

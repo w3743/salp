@@ -201,6 +201,14 @@ func (d *Node) secure(next http.Handler) http.Handler {
 			http.Error(w, "invalid path", 400)
 			return
 		}
+		if p == "/p/im" || strings.HasPrefix(p, "/p/im/") || strings.HasPrefix(p, "/api/im/offline/") {
+			client, _, _ := net.SplitHostPort(r.RemoteAddr)
+			if !localHost(r.Host) || !net.ParseIP(client).IsLoopback() || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+				http.Error(w, "IM requires a local console", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		if !strings.HasPrefix(p, "/api/") {
 			if h != "" {
 				http.Error(w, "agent token is limited to the local API", 403)

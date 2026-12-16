@@ -54,29 +54,34 @@ var DefaultFallbackMirrors = []string{
 
 // Config is the salpd JSON configuration file format.
 type Config struct {
-	Mode              string   `json:"mode,omitempty"`
-	Listen            string   `json:"listen,omitempty"`
-	Role              string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
-	NetworkName       string   `json:"network_name"`
-	NetworkSecret     string   `json:"network_secret"`
-	Peers             []string `json:"peers"`
-	OverlayPort       uint16   `json:"overlay_port"`
-	APIPort           int      `json:"api_port"`
-	DataDir           string   `json:"data_dir"`
-	RootPublicKeys    []string `json:"root_public_keys"`
-	AdmissionCertFile string   `json:"admission_cert_file,omitempty"`
-	AllowEdgeRelay    bool     `json:"allow_edge_relay,omitempty"`
-	AllowLAN          bool     `json:"allow_lan"`
-	MaxRelayRatio     float64  `json:"max_relay_ratio"`
-	CoreSequence      uint64   `json:"core_sequence"`
-	FallbackMirrors   []string `json:"fallback_mirrors"`
-	SyncPeers         []string `json:"sync_peers,omitempty"`
-	SyncIntervalSec   int      `json:"sync_interval_sec,omitempty"`
+	OfflineContactsFile string   `json:"offline_contacts_file,omitempty"`
+	OfflineMailboxPeers []string `json:"offline_mailbox_peers,omitempty"`
+	ServeOfflineMailbox bool     `json:"serve_offline_mailbox,omitempty"`
+	Mode                string   `json:"mode,omitempty"`
+	Listen              string   `json:"listen,omitempty"`
+	Role                string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
+	NetworkName         string   `json:"network_name"`
+	NetworkSecret       string   `json:"network_secret"`
+	Peers               []string `json:"peers"`
+	OverlayPort         uint16   `json:"overlay_port"`
+	APIPort             int      `json:"api_port"`
+	DataDir             string   `json:"data_dir"`
+	RootPublicKeys      []string `json:"root_public_keys"`
+	AdmissionCertFile   string   `json:"admission_cert_file,omitempty"`
+	AllowEdgeRelay      bool     `json:"allow_edge_relay,omitempty"`
+	AllowLAN            bool     `json:"allow_lan"`
+	MaxRelayRatio       float64  `json:"max_relay_ratio"`
+	CoreSequence        uint64   `json:"core_sequence"`
+	FallbackMirrors     []string `json:"fallback_mirrors"`
+	SyncPeers           []string `json:"sync_peers,omitempty"`
+	SyncIntervalSec     int      `json:"sync_interval_sec,omitempty"`
 	// BridgeDestinations opts an edge relay in to exact public IPv6 host:port targets.
 	BridgeDestinations []string `json:"bridge_destinations,omitempty"`
 }
 
 type Node struct {
+	offlineAPI   http.HandlerFunc
+	pollOffline  func(context.Context) (int, error)
 	agentCAS     *cas.Store
 	auth         *agentAuth
 	csrf         string
@@ -333,6 +338,12 @@ func New(cfg Config) (*Node, error) {
 			})
 		}
 	}
+	if err := m.configureOffline(bundle, effectiveRole); err != nil {
+		if m.mux != nil {
+			_ = m.mux.Close()
+		}
+		return nil, err
+	}
 	m.manager.ConfigureRuntime(ident, m.mux, store, nil)
 	for _, p := range bundle.Plugins {
 		if err := m.manager.RegisterBuiltin(p); err != nil {
@@ -370,6 +381,7 @@ func (d *Node) Run(ctx context.Context) error {
 	}()
 	log.Printf("salp listening api=%s role=%s ipv6_gua=%v", ln.Addr().String(), d.cfg.Role, d.netProf.HasGlobalIPv6)
 	d.startSyncLoop(ctx)
+	d.startOfflineLoop(ctx)
 	err = srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -452,6 +464,9 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/capabilities", d.handleCapabilities)
 	mux.HandleFunc("/api/tokens", d.handleTokens)
 	mux.HandleFunc("/api/audit", d.handleAudit)
+	if d.offlineAPI != nil {
+		mux.HandleFunc("/api/im/offline/", d.offlineAPI)
+	}
 	mux.HandleFunc("/api/cas/", d.handleAgentCAS)
 	mux.HandleFunc("/api/plugins/invoke", d.handleAgentInvoke)
 	mux.HandleFunc("/api/netgrade", d.handleNetGrade)
