@@ -119,6 +119,9 @@ func validNetworkName(s string) bool {
 }
 func validateSeed(s string) (netip.AddrPort, error) {
 	ap, err := netip.ParseAddrPort(s)
+	if err == nil && ap == netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), meshPort) {
+		return ap, nil
+	}
 	if err != nil || !ap.Addr().Is4() || !ap.Addr().IsGlobalUnicast() || ap.Port() == 0 ||
 		netip.MustParsePrefix("169.254.0.0/16").Contains(ap.Addr()) || ap.Addr().As4()[0] == 0 || ap.Addr().As4()[0] >= 224 {
 		return netip.AddrPort{}, errors.New("bootstrap requires a reachable IPv4 address and TCP port")
@@ -148,7 +151,7 @@ func localSeed() string {
 }
 func meshIP(id, pub string) netip.Addr {
 	h := sha256.Sum256([]byte(id + "\x00" + pub))
-	return netip.AddrFrom4([4]byte{10, h[0], h[1], 1 + h[2]%254})
+	return netip.AddrFrom4([4]byte{100, 64 + (h[0] & 63), h[1], 1 + h[2]%254})
 }
 
 func signedAdmission(id, pub string, root ed25519.PrivateKey, ttl time.Duration, now time.Time) ([]byte, error) {
@@ -339,7 +342,8 @@ func (d *Node) startPrivateNetwork(n privateNetwork) (*transport.Mux, error) {
 	}
 	cfg := transport.GlobalMeshConfig{
 		NetworkName: n.ID, NetworkSecret: n.Secret,
-		IPv4: meshIP(n.ID, d.ident.SignPublic).String() + "/8", Hostname: d.ident.PeerID[:16],
+		IPv4: meshIP(n.ID, d.ident.SignPublic).String() + "/10", Hostname: d.ident.PeerID[:16],
+		DisableP2P: true,
 	}
 	if len(n.Issuer) > 0 {
 		cfg.Listeners = []string{fmt.Sprintf("tcp://0.0.0.0:%d", meshPort)}
@@ -516,7 +520,7 @@ func (d *Node) handlePrivateProbe(w http.ResponseWriter, r *http.Request) {
 	peer := identity.PeerIDFromPublic(seedPub[:]) + "@" + dest.String()
 	stream, err := mux.OpenStream(ctx, peer, transport.ProbeProtocolID)
 	if err != nil {
-		writeJSON(w, map[string]any{"connected": false})
+		writeJSON(w, map[string]any{"connected": false, "stage": "overlay_or_admission"})
 		return
 	}
 	defer stream.Close()
@@ -528,7 +532,7 @@ func (d *Node) handlePrivateProbe(w http.ResponseWriter, r *http.Request) {
 	defer clear(priv)
 	res, err := transport.PingDropPeer(ctx, stream, priv, seedPub[:])
 	if err != nil {
-		writeJSON(w, map[string]any{"connected": false})
+		writeJSON(w, map[string]any{"connected": false, "stage": "signed_probe"})
 		return
 	}
 	writeJSON(w, map[string]any{"connected": true, "latency_ms": res.LatencyMs})

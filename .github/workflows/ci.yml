@@ -38,7 +38,7 @@ jobs:
 
       - name: Verify two private mesh profiles can join and reconnect
         env:
-          SALP_TEST_LIVE_ONBOARDING: '1'
+          SALP_TEST_LIVE_ONBOARDING: lan
         run: go test -count=1 -timeout 100s ./pkg/node -run '^TestPrivateNetworkTwoDesktopProfiles$'
 
       - name: Cross-compile Linux & Windows binaries

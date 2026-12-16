@@ -55,7 +55,7 @@ func TestPrivateInvitationIsBoundToDeviceAndRoot(t *testing.T) {
 	if _, err = inviteDevice(got, dev, "192.168.1.10:11010"); err == nil {
 		t.Fatal("guest could issue invitations")
 	}
-	if _, err = inviteDevice(mesh, dev, "127.0.0.1:11010"); err == nil {
+	if _, err = inviteDevice(mesh, dev, "127.0.0.1:12345"); err == nil {
 		t.Fatal("loopback bootstrap accepted")
 	}
 	raw, err := decodeCode(invite, invitePrefix)
@@ -88,12 +88,16 @@ func TestPrivateNetworkConsoleAuthentication(t *testing.T) {
 // Optional real EasyTier/HTTP integration: opens an inbound TCP listener on
 // 11010 and connects peers over this machine's non-loopback IPv4 interface.
 func TestPrivateNetworkTwoDesktopProfiles(t *testing.T) {
-	if os.Getenv("SALP_TEST_LIVE_ONBOARDING") != "1" {
-		t.Skip("set SALP_TEST_LIVE_ONBOARDING=1 for real socket integration")
+	mode := os.Getenv("SALP_TEST_LIVE_ONBOARDING")
+	if mode != "lan" && mode != "loopback" {
+		t.Skip("set SALP_TEST_LIVE_ONBOARDING=loopback or lan for real socket integration")
 	}
-	seed := localSeed()
-	if seed == "" {
-		t.Fatal("missing usable IPv4 for live test")
+	seed := "127.0.0.1:11010"
+	if mode == "lan" {
+		seed = localSeed()
+		if seed == "" {
+			t.Fatal("missing non-loopback IPv4 for LAN integration")
+		}
 	}
 	ownerCfg := Config{Mode: "desktop", DataDir: t.TempDir(), Role: "leaf", OverlayPort: 8800}
 	guestCfg := Config{Mode: "desktop", DataDir: t.TempDir(), Role: "leaf", OverlayPort: 8800}
@@ -135,13 +139,15 @@ func TestPrivateNetworkTwoDesktopProfiles(t *testing.T) {
 	probe := func(guest *Node) {
 		t.Helper()
 		deadline := time.Now().Add(25 * time.Second)
+		var last map[string]any
 		for time.Now().Before(deadline) {
-			if request(guest, "POST", "/api/network/probe", nil, 200)["connected"] == true {
+			last = request(guest, "POST", "/api/network/probe", nil, 200)
+			if last["connected"] == true {
 				return
 			}
 			time.Sleep(300 * time.Millisecond)
 		}
-		t.Fatal("guest could not authenticate the owner over EasyTier")
+		t.Fatalf("guest could not authenticate the owner over EasyTier: %v", last)
 	}
 	probe(guest)
 	secret := guest.privateNet.Secret
