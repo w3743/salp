@@ -11,20 +11,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/w3743/salp/pkg/mailbox"
 )
 
 func TestServiceRatchetDMStreamAndGroupInvite(t *testing.T) {
-	mb, err := mailbox.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	alice := NewService(nil, mb)
-	bob := NewService(nil, mb)
+	alice := NewService(nil)
+	bob := NewService(nil)
 
 	shared := make([]byte, 32)
 	_, _ = rand.Read(shared)
@@ -47,11 +40,26 @@ func TestServiceRatchetDMStreamAndGroupInvite(t *testing.T) {
 	go func() {
 		done <- bob.Serve(t.Context(), c2)
 	}()
+	for _, payload := range []json.RawMessage{
+		json.RawMessage(`{"text":"must not enter inbox"}`),
+	} {
+		rejected, err := WriteStreamFrame(c1, StreamFrame{Type: "dm", From: "alice", Payload: payload})
+		if err != nil || rejected["ok"] != false {
+			t.Fatalf("unsealed DM accepted: %+v %v", rejected, err)
+		}
+	}
+	malformed := *env
+	malformed.Nonce = "eA"
+	malformedRaw, _ := json.Marshal(malformed)
+	rejected, err := WriteStreamFrame(c1, StreamFrame{Type: "dm", From: "alice", Payload: malformedRaw})
+	if err != nil || rejected["ok"] != false {
+		t.Fatalf("invalid nonce accepted: %+v %v", rejected, err)
+	}
 	resp, err := WriteStreamFrame(c1, StreamFrame{Type: "dm", From: "alice", Payload: rawEnv})
 	if err != nil {
 		t.Fatalf("write stream frame: %v", err)
 	}
-	if ok, _ := resp["ok"].(bool); !ok {
+	if resp["ok"] != true || resp["preview"] != nil {
 		t.Fatalf("unexpected resp: %+v", resp)
 	}
 
@@ -91,11 +99,7 @@ func TestServiceRatchetDMStreamAndGroupInvite(t *testing.T) {
 	uiReq := httptest.NewRequest(http.MethodGet, "/p/im/", nil)
 	uiRec := httptest.NewRecorder()
 	bob.ServeHTTP(uiRec, uiReq)
-	if uiRec.Code != http.StatusOK || !strings.Contains(uiRec.Body.String(), "hello ratchet over builtin stream") {
+	if uiRec.Code != http.StatusOK || !strings.Contains(uiRec.Body.String(), "hello ratchet over builtin stream") || strings.Contains(uiRec.Body.String(), "must not enter inbox") {
 		t.Fatalf("ui status=%d body=%s", uiRec.Code, uiRec.Body.String())
 	}
-	if err := bob.DepositOffline(t.Context(), []byte("bob-pub"), []byte("offline-msg")); err != nil {
-		t.Fatalf("deposit offline: %v", err)
-	}
-	_ = filepath.Clean(".")
 }

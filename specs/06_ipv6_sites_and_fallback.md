@@ -16,6 +16,6 @@
 
 ## 3. Out-of-Band Free Public Hosting Fallback (`pkg/updater/fallback.go`)
 
-1. Public static mirrors (GitHub Pages/Releases, Cloudflare Pages/R2 WebSeeds, GitLab Pages, plus optional root-signed DoH DNS TXT hints `SALP-DOH-HINT-V1:`) are treated as **untrusted byte transports**.
+1. Public static mirrors (GitHub Pages/Releases, Cloudflare Pages/R2 WebSeeds, GitLab Pages, plus optional threshold root-signed DoH DNS TXT hints `SALP-DOH-HINT-V2:`) are treated as **untrusted byte transports**.
 2. `FallbackClient.CheckAndRecover` makes **zero external HTTP requests** while P2P connectivity is healthy.
 3. When P2P is isolated or `--fallback` is requested, the client shuffles mirror URLs, verifies at least a `2/3` threshold of pinned offline root Ed25519 signatures over `SALP-FALLBACK-V1:`, enforces strict monotonic anti-downgrade (`sequence >= local_sequence`), and either hot-recovers signed `bootstrap_peers` or reassembles chunk-verified binaries from free WebSeeds for A/B slot activation.

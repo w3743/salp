@@ -138,3 +138,51 @@ func TestReplicatorDeterministicAndReplicates(t *testing.T) {
 		}
 	}
 }
+
+func TestMailboxIndexAndEnvelopeIsolation(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.maxPerRecipient = 2
+	e := BlindEnvelope{EnvelopeID: "first", ProtocolID: "/one", RecipientPubKey: []byte("recipient"), Ciphertext: []byte("original")}
+	if err := s.PutEnvelope(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	e.RecipientPubKey[0] = 'X'
+	e.Ciphertext[0] = 'X'
+	e = BlindEnvelope{EnvelopeID: "second", ProtocolID: "/two", RecipientPubKey: []byte("recipient"), Ciphertext: []byte("another")}
+	if err := s.PutEnvelope(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	e.EnvelopeID = "third"
+	if err := s.PutEnvelope(ctx, e); err == nil {
+		t.Fatal("recipient limit should span protocols")
+	}
+	batch, err := s.PullEnvelopes(ctx, "/one", []byte("recipient"), "", int(^uint(0)>>1))
+	if err != nil || len(batch) != 1 || string(batch[0].Ciphertext) != "original" {
+		t.Fatalf("pull: %+v: %v", batch, err)
+	}
+	batch[0].Ciphertext[0] = 'X'
+	again, err := s.PullEnvelopes(ctx, "/one", []byte("recipient"), "", 1)
+	if err != nil || len(again) != 1 || string(again[0].Ciphertext) != "original" {
+		t.Fatalf("pull alias: %+v: %v", again, err)
+	}
+	s, err = NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.maxPerRecipient = 2
+	if err := s.AckEnvelope(ctx, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutEnvelope(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	batch, err = s.PullEnvelopes(ctx, "/two", []byte("recipient"), "second", int(^uint(0)>>1))
+	if err != nil || len(batch) != 1 || batch[0].EnvelopeID != "third" {
+		t.Fatalf("reopened pull: %+v: %v", batch, err)
+	}
+}

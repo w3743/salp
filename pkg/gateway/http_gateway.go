@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -334,24 +335,33 @@ func serveInboundSalpHTTP(_ context.Context, stream transport.Stream, h http.Han
 
 func sanitizePluginRequest(r *http.Request) *http.Request {
 	clone := r.Clone(r.Context())
-	// Strip host console auth/CSRF headers and any host console cookies so a
-	// community WASM website can never steal or replay host management tokens.
-	clone.Header.Del("X-CSRF-Token")
-	clone.Header.Del("X-Auth-Token")
-	clone.Header.Del("Authorization")
-	var safeCookies []*http.Cookie
-	for _, c := range r.Cookies() {
-		nameLower := strings.ToLower(c.Name)
-		if strings.Contains(nameLower, "salp_admin") || strings.Contains(nameLower, "zhq_") || strings.Contains(nameLower, "csrf") {
-			continue
+	clone.Header = make(http.Header)
+	for _, key := range []string{"Accept", "Content-Type", "Range", "If-None-Match", "If-Modified-Since"} {
+		for _, value := range r.Header.Values(key) {
+			clone.Header.Add(key, value)
 		}
-		safeCookies = append(safeCookies, c)
 	}
-	clone.Header.Del("Cookie")
-	for _, c := range safeCookies {
-		clone.AddCookie(c)
+	clone.Header.Set("User-Agent", "Salp-Gateway/1")
+	clone.RemoteAddr = ""
+	for _, c := range r.Cookies() {
+		if siteCookie(c.Name) {
+			clone.AddCookie(c)
+		}
 	}
 	return clone
+}
+
+func siteCookie(name string) bool {
+	name = strings.ToLower(name)
+	return !strings.Contains(name, "salp_admin") && !strings.Contains(name, "zhq_") && !strings.Contains(name, "csrf")
+}
+
+func isRelativeRedirect(raw string) bool {
+	if raw == "" || raw != strings.TrimSpace(raw) || strings.ContainsRune(raw, '\\') || strings.ContainsAny(raw, "\r\n\t") || strings.HasPrefix(raw, "//") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && !u.IsAbs() && u.Host == "" && u.User == nil && u.Opaque == ""
 }
 
 func parseSalpSubdomain(hostPort string) (string, bool) {
@@ -395,19 +405,31 @@ func (b *bufferedResponseWriter) statusCode() int {
 }
 
 func writeIsolatedSiteResponse(w http.ResponseWriter, rec *bufferedResponseWriter, tier pb.TrustTier, publisherFP string) {
-	// Copy safe plugin headers while prohibiting plugin override of host trust headers.
-	for k, vals := range rec.header {
-		kl := strings.ToLower(k)
-		if strings.HasPrefix(kl, "x-salp-") || kl == "content-length" || kl == "content-security-policy" {
-			continue
+	locations := rec.header.Values("Location")
+	if len(locations) > 1 || (len(locations) == 1 && !isRelativeRedirect(locations[0])) {
+		http.Error(w, "external redirects are not allowed", http.StatusBadGateway)
+		return
+	}
+	for _, key := range []string{"Content-Type", "Content-Language", "Cache-Control", "ETag", "Last-Modified", "Content-Range", "Accept-Ranges", "Location"} {
+		for _, value := range rec.header.Values(key) {
+			w.Header().Add(key, value)
 		}
-		for _, v := range vals {
-			w.Header().Add(k, v)
+	}
+	for _, value := range rec.header.Values("Set-Cookie") {
+		cookie, err := http.ParseSetCookie(value)
+		if err == nil && cookie.Domain == "" && siteCookie(cookie.Name) {
+			w.Header().Add("Set-Cookie", cookie.String())
 		}
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-	w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self'; frame-ancestors 'self'")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=()")
+	policy := "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'"
+	if tier == pb.TrustTier_TRUST_TIER_OFFICIAL {
+		policy = "default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self'; frame-ancestors 'self'; object-src 'none'; form-action 'self'; base-uri 'none'"
+	}
+	w.Header().Set("Content-Security-Policy", policy)
 
 	tierLabel := "UNOFFICIAL"
 	bannerText := "非官方社区站点（WASM 沙箱隔离）"

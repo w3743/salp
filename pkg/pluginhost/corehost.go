@@ -2,6 +2,7 @@ package pluginhost
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,6 +84,16 @@ func (h *LocalCoreHost) SelfIdentity(ctx context.Context) (string, []byte, error
 	}
 	if h.Identity == nil {
 		return "", nil, errors.New("pluginhost: no node identity configured")
+	}
+	if h.Tier != pb.TrustTier_TRUST_TIER_OFFICIAL {
+		if h.PluginID == "" || len(h.PublisherPub) != 32 {
+			return "", nil, errors.New("pluginhost: invalid identity scope")
+		}
+		pub, err := h.Identity.ScopedPublicKey("plugin:" + hex.EncodeToString(h.PublisherPub) + ":" + h.PluginID)
+		if err != nil {
+			return "", nil, err
+		}
+		return identity.PeerIDFromPublic(pub), pub, nil
 	}
 	pub, err := h.Identity.PublicKey()
 	if err != nil {

@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/w3743/salp/pkg/identity"
-	"github.com/w3743/salp/pkg/mailbox"
 	"github.com/w3743/salp/pkg/pluginhost/pb"
 )
 
@@ -123,7 +122,7 @@ func (s *RatchetSession) Zero() {
 type Service struct {
 	mu       sync.RWMutex
 	ident    *identity.NodeIdentity
-	mb       *mailbox.Store
+	offline  *offlineInbox
 	sessions map[string]*RatchetSession
 	noise    map[string]*NoiseSession
 	groups   map[string]*GroupState
@@ -132,10 +131,9 @@ type Service struct {
 }
 
 // NewService creates an official IM & Group plugin service.
-func NewService(ident *identity.NodeIdentity, mb *mailbox.Store) *Service {
+func NewService(ident *identity.NodeIdentity) *Service {
 	return &Service{
 		ident:    ident,
-		mb:       mb,
 		sessions: make(map[string]*RatchetSession),
 		noise:    make(map[string]*NoiseSession),
 		groups:   make(map[string]*GroupState),
@@ -243,6 +241,10 @@ func (s *Service) EncryptDM(peerID string, plaintext []byte) (*RatchetEnvelope, 
 func (s *Service) DecryptDM(peerID string, env *RatchetEnvelope) ([]byte, error) {
 	if env == nil || env.Hdr.V != RatchetProtoVersion {
 		return nil, errors.New("im: unsupported ratchet envelope")
+	}
+	nonce, err := base64.RawURLEncoding.DecodeString(env.Nonce)
+	if err != nil || len(nonce) != 12 {
+		return nil, errors.New("im: invalid ratchet nonce")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -453,26 +455,6 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 	return string(pt), nil
 }
 
-// DepositOffline queues a sealed payload into the blind mailbox under /salp/official/im/1.0.
-func (s *Service) DepositOffline(ctx context.Context, recipientPub []byte, payload []byte) error {
-	if s.mb == nil {
-		return errors.New("im: mailbox not configured")
-	}
-	var senderPub []byte
-	if s.ident != nil {
-		senderPub, _ = s.ident.PublicKey()
-	}
-	var idRaw [16]byte
-	if _, err := rand.Read(idRaw[:]); err != nil {
-		return err
-	}
-	env, err := BuildEnvelope(fmt.Sprintf("%x", idRaw[:]), ProtocolIM, recipientPub, senderPub, payload, time.Now().Add(24*time.Hour).Unix())
-	if err != nil {
-		return err
-	}
-	return s.mb.PutEnvelope(ctx, env)
-}
-
 // Serve handles one inbound /salp/official/im/1.0 or /salp/official/group/1.0
 // stream bridged via BuiltinRuntime.
 func (s *Service) Serve(ctx context.Context, conn net.Conn) error {
@@ -551,19 +533,9 @@ func (s *Service) handleFrame(frame StreamFrame) map[string]any {
 	case "dm":
 		var env RatchetEnvelope
 		if err := json.Unmarshal(frame.Payload, &env); err == nil && env.Hdr.V == RatchetProtoVersion {
-			if pt, derr := s.DecryptDM(frame.From, &env); derr == nil {
-				return map[string]any{"ok": true, "decrypted": true, "preview": TruncateMsgPreview(string(pt))}
+			if _, derr := s.DecryptDM(frame.From, &env); derr == nil {
+				return map[string]any{"ok": true, "decrypted": true}
 			}
-		}
-		var plain struct {
-			Text string `json:"text"`
-		}
-		_ = json.Unmarshal(frame.Payload, &plain)
-		if plain.Text != "" {
-			s.mu.Lock()
-			s.appendDMLocked(DMRecord{PeerID: frame.From, From: frame.From, Text: plain.Text, SentAt: frame.SentAt})
-			s.mu.Unlock()
-			return map[string]any{"ok": true, "preview": TruncateMsgPreview(plain.Text)}
 		}
 		return map[string]any{"ok": false, "error": "undecryptable dm"}
 	case "group_msg":

@@ -13,11 +13,11 @@ import (
 	"io"
 	"net"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/w3743/salp/pkg/transport"
+	"github.com/w3743/salp/pkg/transport/egress"
 )
 
 // DialFunc opens an outbound connection.
@@ -27,7 +27,7 @@ type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 type Config struct {
 	Authorize    func(peerID string) bool
 	AllowedPorts map[uint16]bool // empty = all ports
-	AllowPrivate bool            // allow RFC1918/loopback destinations
+	AllowPrivate bool            // Deprecated: private destinations are always denied.
 	Dialer       DialFunc
 }
 
@@ -113,13 +113,13 @@ func (h *Handler) HandleStream(ctx context.Context, stream transport.Stream) err
 		_ = writeReply(stream, repNotAllowed, "0.0.0.0", 0)
 		return err
 	}
-	host, portStr, err := net.SplitHostPort(addr)
+	_, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
 		_ = writeReply(stream, repNotAllowed, "0.0.0.0", 0)
 		return err
 	}
 	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 0 || port > 65535 {
+	if err != nil || port <= 0 || port > 65535 {
 		_ = writeReply(stream, repNotAllowed, "0.0.0.0", 0)
 		return errors.New("socks5: invalid port")
 	}
@@ -127,11 +127,14 @@ func (h *Handler) HandleStream(ctx context.Context, stream transport.Stream) err
 		_ = writeReply(stream, repNotAllowed, "0.0.0.0", 0)
 		return fmt.Errorf("socks5: port %d not allowed", port)
 	}
-	if !h.cfg.AllowPrivate && isPrivateHost(host) {
+	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	pinned, err := egress.Resolve(dialCtx, addr, nil)
+	if err != nil {
 		_ = writeReply(stream, repNotAllowed, "0.0.0.0", 0)
 		return errors.New("socks5: private destination blocked")
 	}
-	target, err := h.cfg.Dialer(ctx, "tcp", addr)
+	target, err := h.cfg.Dialer(dialCtx, "tcp", pinned)
 	if err != nil {
 		_ = writeReply(stream, repUnreachable, "0.0.0.0", 0)
 		return err
@@ -211,17 +214,6 @@ func writeReply(w io.Writer, rep byte, bindHost string, bindPort uint16) error {
 	binary.BigEndian.PutUint16(raw[8:10], bindPort)
 	_, err := w.Write(raw)
 	return err
-}
-
-func isPrivateHost(host string) bool {
-	host = strings.TrimSpace(strings.ToLower(host))
-	if host == "localhost" || host == "" {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
-	}
-	return false
 }
 
 func proxyBoth(ctx context.Context, stream transport.Stream, target net.Conn) error {

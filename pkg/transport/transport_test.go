@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"sync"
 	"testing"
@@ -47,7 +50,7 @@ func (b *pipeBackend) Close() error {
 
 func TestMuxDispatchByProtocol(t *testing.T) {
 	backend := &pipeBackend{}
-	m := NewStreamMux(backend, 1234)
+	m := newTestMux(t, backend)
 	if err := m.Start(context.Background(), GlobalMeshConfig{}); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +93,7 @@ func TestMuxDispatchByProtocol(t *testing.T) {
 
 func TestMuxRejectsUnknownProtocol(t *testing.T) {
 	backend := &pipeBackend{}
-	m := NewStreamMux(backend, 1234)
+	m := newTestMux(t, backend)
 	if err := m.Start(context.Background(), GlobalMeshConfig{}); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +148,7 @@ func TestProbePeerLatencyConfiguration(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	peerPub, peerPriv, _ := ed25519.GenerateKey(rand.Reader)
 	backend := &pipeBackend{}
-	m := NewStreamMux(backend, 1234)
+	m := newTestMux(t, backend)
 	if err := m.Start(context.Background(), GlobalMeshConfig{}); err != nil {
 		t.Fatal(err)
 	}
@@ -167,5 +170,36 @@ func TestProbePeerLatencyConfiguration(t *testing.T) {
 	}
 	if res.PeerID != m.ListenAddr() {
 		t.Fatalf("peer id = %q", res.PeerID)
+	}
+}
+
+func newTestMux(t *testing.T, backend OverlayBackend) *Mux {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewStreamMux(backend, 1234, tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}, func(raw [][]byte) error {
+		if len(raw) != 1 || string(raw[0]) != string(der) {
+			return errors.New("untrusted test certificate")
+		}
+		return nil
+	})
+}
+
+func TestMuxPinsMemberKey(t *testing.T) {
+	m := newTestMux(t, &pipeBackend{})
+	if err := m.Start(context.Background(), GlobalMeshConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if st, err := m.OpenStream(context.Background(), "11111111111111111111111111111111@"+m.ListenAddr(), ProbeProtocolID); err == nil {
+		st.Close()
+		t.Fatal("wrong pinned peer accepted")
 	}
 }

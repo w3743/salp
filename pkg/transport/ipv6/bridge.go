@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/w3743/salp/pkg/transport"
+	"github.com/w3743/salp/pkg/transport/egress"
 )
 
 // DualStackBridgeProtocolID is served by dual-stack RoleEdgeRelay terminals so
@@ -23,9 +24,20 @@ type DialFunc func(ctx context.Context, targetAddr string) (net.Conn, error)
 
 // ServeDualStackBridge registers DualStackBridgeProtocolID on mux and bridges
 // incoming streams from IPv4-only peers to validated IPv6 destinations.
-func ServeDualStackBridge(_ context.Context, mux transport.StreamMux, dialIPv6 DialFunc) error {
+func ServeDualStackBridge(_ context.Context, mux transport.StreamMux, dialIPv6 DialFunc, destinations ...string) error {
 	if mux == nil {
 		return errors.New("ipv6: nil StreamMux for dual-stack bridge")
+	}
+	allowed := make(map[string]bool, len(destinations))
+	for _, dest := range destinations {
+		target, err := egress.IPv6Target(dest)
+		if err != nil {
+			return fmt.Errorf("ipv6 bridge allowlist: %w", err)
+		}
+		allowed[target] = true
+	}
+	if len(allowed) == 0 {
+		return errors.New("ipv6 bridge: destination allowlist required")
 	}
 	if dialIPv6 == nil {
 		dialIPv6 = func(ctx context.Context, targetAddr string) (net.Conn, error) {
@@ -41,16 +53,10 @@ func ServeDualStackBridge(_ context.Context, mux transport.StreamMux, dialIPv6 D
 		if err != nil {
 			return err
 		}
-		target := strings.TrimSpace(line)
-		host, port, err := net.SplitHostPort(target)
-		if err != nil || port == "" {
-			_, _ = io.WriteString(stream, "ERR invalid target\n")
-			return fmt.Errorf("ipv6 bridge: invalid target %q", target)
-		}
-		ip := net.ParseIP(host)
-		if ip == nil || ip.To4() != nil || (!transport.IsGlobalUnicastIPv6(ip) && !ip.IsLoopback()) {
-			_, _ = io.WriteString(stream, "ERR target must be IPv6\n")
-			return fmt.Errorf("ipv6 bridge: refused non-IPv6 target %q", target)
+		target, err := egress.IPv6Target(strings.TrimSpace(line))
+		if err != nil || !allowed[target] {
+			_, _ = io.WriteString(stream, "ERR target not allowed\n")
+			return egress.ErrDestination
 		}
 		_ = stream.SetReadDeadline(time.Time{})
 

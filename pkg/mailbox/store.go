@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -39,10 +40,14 @@ var ErrInvalid = errors.New("mailbox: invalid envelope")
 
 // Store persists blind envelopes to an optional directory and enforces
 // per-recipient and total capacity limits.
+type inboxKey struct{ protocol, recipient string }
+
 type Store struct {
 	mu              sync.Mutex
 	dir             string
 	envs            map[string]BlindEnvelope
+	inboxes         map[inboxKey]map[string]struct{}
+	counts          map[string]int
 	maxPerRecipient int
 	maxTotal        int
 	now             func() time.Time
@@ -53,6 +58,8 @@ func NewStore(dir string) (*Store, error) {
 	s := &Store{
 		dir:             dir,
 		envs:            make(map[string]BlindEnvelope),
+		inboxes:         make(map[inboxKey]map[string]struct{}),
+		counts:          make(map[string]int),
 		maxPerRecipient: 1024,
 		maxTotal:        100000,
 		now:             time.Now,
@@ -78,13 +85,48 @@ func NewStore(dir string) (*Store, error) {
 		return nil, fmt.Errorf("mailbox: decode state: %w", err)
 	}
 	for _, env := range persisted.Envelopes {
-		s.envs[env.EnvelopeID] = env
+		s.indexEnvelopeLocked(env)
 	}
 	return s, nil
 }
 
 // DefaultStore is an in-memory store used by package-level helpers.
-var DefaultStore = &Store{envs: make(map[string]BlindEnvelope), maxPerRecipient: 1024, maxTotal: 100000, now: time.Now}
+var DefaultStore, _ = NewStore("")
+
+func (s *Store) indexEnvelopeLocked(env BlindEnvelope) {
+	if _, exists := s.envs[env.EnvelopeID]; exists {
+		s.removeEnvelopeLocked(env.EnvelopeID)
+	}
+	key := inboxKey{env.ProtocolID, string(env.RecipientPubKey)}
+	if s.inboxes[key] == nil {
+		s.inboxes[key] = make(map[string]struct{})
+	}
+	s.inboxes[key][env.EnvelopeID] = struct{}{}
+	s.counts[key.recipient]++
+	s.envs[env.EnvelopeID] = env
+}
+
+func (s *Store) removeEnvelopeLocked(id string) {
+	env := s.envs[id]
+	key := inboxKey{env.ProtocolID, string(env.RecipientPubKey)}
+	delete(s.inboxes[key], id)
+	if len(s.inboxes[key]) == 0 {
+		delete(s.inboxes, key)
+	}
+	s.counts[key.recipient]--
+	if s.counts[key.recipient] == 0 {
+		delete(s.counts, key.recipient)
+	}
+	delete(s.envs, id)
+}
+
+func cloneEnvelope(env BlindEnvelope) BlindEnvelope {
+	env.SenderPubKey = slices.Clone(env.SenderPubKey)
+	env.RecipientPubKey = slices.Clone(env.RecipientPubKey)
+	env.Ciphertext = slices.Clone(env.Ciphertext)
+	env.ReplicaPeers = slices.Clone(env.ReplicaPeers)
+	return env
+}
 
 // PutEnvelope validates and persists an envelope.
 func (s *Store) PutEnvelope(ctx context.Context, env BlindEnvelope) error {
@@ -109,19 +151,10 @@ func (s *Store) PutEnvelope(ctx context.Context, env BlindEnvelope) error {
 	if s.maxTotal > 0 && len(s.envs) >= s.maxTotal {
 		return fmt.Errorf("%w: store capacity reached", ErrInvalid)
 	}
-	if s.maxPerRecipient > 0 {
-		count := 0
-		for _, e := range s.envs {
-			if string(e.RecipientPubKey) == string(env.RecipientPubKey) {
-				count++
-			}
-		}
-		if count >= s.maxPerRecipient {
-			return fmt.Errorf("%w: recipient capacity reached", ErrInvalid)
-		}
+	if s.maxPerRecipient > 0 && s.counts[string(env.RecipientPubKey)] >= s.maxPerRecipient {
+		return fmt.Errorf("%w: recipient capacity reached", ErrInvalid)
 	}
-	env.ReplicaPeers = append([]string(nil), env.ReplicaPeers...)
-	s.envs[env.EnvelopeID] = env
+	s.indexEnvelopeLocked(cloneEnvelope(env))
 	return s.persistLocked()
 }
 
@@ -137,14 +170,10 @@ func (s *Store) PullEnvelopes(ctx context.Context, protocolID string, recipientP
 	now := s.now().Unix()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	matched := make([]BlindEnvelope, 0)
-	for _, env := range s.envs {
-		if env.ProtocolID != protocolID {
-			continue
-		}
-		if string(env.RecipientPubKey) != string(recipientPub) {
-			continue
-		}
+	inbox := s.inboxes[inboxKey{protocolID, string(recipientPub)}]
+	matched := make([]BlindEnvelope, 0, len(inbox))
+	for id := range inbox {
+		env := s.envs[id]
 		if env.ExpireAt != 0 && env.ExpireAt <= now {
 			continue
 		}
@@ -158,12 +187,11 @@ func (s *Store) PullEnvelopes(ctx context.Context, protocolID string, recipientP
 	if start >= len(matched) {
 		return []BlindEnvelope{}, nil
 	}
-	end := start + limit
-	if end > len(matched) {
-		end = len(matched)
-	}
+	end := start + min(limit, len(matched)-start)
 	out := make([]BlindEnvelope, end-start)
-	copy(out, matched[start:end])
+	for i := range out {
+		out[i] = cloneEnvelope(matched[start+i])
+	}
 	return out, nil
 }
 
@@ -181,7 +209,7 @@ func (s *Store) AckEnvelope(ctx context.Context, envelopeID string) error {
 	if _, ok := s.envs[envelopeID]; !ok {
 		return ErrNotFound
 	}
-	delete(s.envs, envelopeID)
+	s.removeEnvelopeLocked(envelopeID)
 	return s.persistLocked()
 }
 
@@ -195,7 +223,7 @@ func (s *Store) DeleteExpired(now int64) int {
 	removed := 0
 	for id, env := range s.envs {
 		if env.ExpireAt != 0 && env.ExpireAt <= now {
-			delete(s.envs, id)
+			s.removeEnvelopeLocked(id)
 			removed++
 		}
 	}

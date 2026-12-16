@@ -50,7 +50,7 @@ func TestFallbackSilentWhenP2PHealthyAndRecoversDespiteCompromisedMirror(t *test
 	var mirrorHits atomic.Int32
 
 	// Compromised free mirror serving a tampered/downgraded bundle (only 1 root sig or forged sig)
-	evilMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	evilMirror := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		mirrorHits.Add(1)
 		_, evilPriv, _ := ed25519.GenerateKey(rand.Reader)
 		forged := &FallbackBundle{
@@ -69,7 +69,7 @@ func TestFallbackSilentWhenP2PHealthyAndRecoversDespiteCompromisedMirror(t *test
 
 	// Legitimate free public hosting mirror (e.g. Cloudflare Pages + R2 WebSeed) signed by 2-of-3 offline roots
 	var goodMirrorURL string
-	goodMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	goodMirror := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mirrorHits.Add(1)
 		if strings.HasPrefix(r.URL.Path, "/cas/") {
 			wantH := strings.TrimPrefix(r.URL.Path, "/cas/")
@@ -120,6 +120,7 @@ func TestFallbackSilentWhenP2PHealthyAndRecoversDespiteCompromisedMirror(t *test
 	_, _ = cs.Put(newBinary[:16])
 
 	fbClient := &FallbackClient{
+		HTTPClient: goodMirror.Client(),
 		Trust:      trust,
 		Mirrors:    []string{evilMirror.URL + "/index.json", goodMirror.URL + "/index.json"},
 		StageDir:   t.TempDir(),
@@ -164,7 +165,10 @@ func TestFallbackSilentWhenP2PHealthyAndRecoversDespiteCompromisedMirror(t *test
 	}
 
 	// 5. DoH DNS TXT emergency hint sign & verify
-	txt := SignDoHTXTHint(18, goodMirror.URL+"/index.json", roots[1])
+	txt := SignDoHTXTHint(18, goodMirror.URL+"/index.json", roots[1], roots[2])
+	if _, _, err := ParseAndVerifyDoHTXTHint(SignDoHTXTHint(18, goodMirror.URL, roots[1], roots[1]), trust, 17); err == nil {
+		t.Fatal("duplicate root signature met threshold")
+	}
 	gotSeq, gotURL, err := ParseAndVerifyDoHTXTHint(txt, trust, 17)
 	if err != nil || gotSeq != 18 || gotURL != goodMirror.URL+"/index.json" {
 		t.Fatalf("DoH TXT hint verify failed: seq=%d url=%s err=%v", gotSeq, gotURL, err)

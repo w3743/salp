@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/w3743/salp/pkg/transport"
+	"github.com/w3743/salp/pkg/transport/egress"
 )
 
 // JoinRelayProtocolID is the reserved stream protocol used to relay an
@@ -44,7 +45,8 @@ type JoinRelayResponse struct {
 
 // JoinRelay implements member-side forwarding of encrypted join requests.
 type JoinRelay struct {
-	mtx          sync.Mutex
+	mtx sync.Mutex
+	// Client optionally supplies a timeout. Its transport and redirect policy are not used.
 	Client       *http.Client
 	MaxHops      int
 	MaxBodyBytes int64
@@ -144,13 +146,20 @@ func (r *JoinRelay) forward(ctx context.Context, req JoinRelayRequest) ([]byte, 
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, errors.New("identity: join service url must be http or https")
 	}
-	if strings.TrimSpace(u.Host) == "" {
-		return nil, errors.New("identity: join service url missing host")
+	if strings.TrimSpace(u.Hostname()) == "" || u.User != nil || u.Fragment != "" {
+		return nil, errors.New("identity: join service URL requires a host and cannot contain credentials or fragments")
 	}
 	if r.AllowTarget != nil && !r.AllowTarget(u) {
 		return nil, errors.New("identity: join service target not allowed")
 	}
-	body, err := json.Marshal(req)
+	// The downstream service needs only the join envelope, not relay routing.
+	body, err := json.Marshal(struct {
+		InviteID  string `json:"invite_id"`
+		Token     string `json:"token,omitempty"`
+		Payload   []byte `json:"payload"`
+		Nonce     string `json:"nonce"`
+		NetworkID string `json:"network_id,omitempty"`
+	}{req.InviteID, req.Token, req.Payload, req.Nonce, req.NetworkID})
 	if err != nil {
 		return nil, err
 	}
@@ -159,10 +168,13 @@ func (r *JoinRelay) forward(ctx context.Context, req JoinRelayRequest) ([]byte, 
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	client := r.Client
-	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+	timeout := 20 * time.Second
+	if r.Client != nil && r.Client.Timeout > 0 {
+		timeout = r.Client.Timeout
 	}
+	tr := &http.Transport{DialContext: egress.DialContext, TLSHandshakeTimeout: 10 * time.Second, DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	httpResp, err := client.Do(httpReq)
 	if err != nil {
 		return nil, err

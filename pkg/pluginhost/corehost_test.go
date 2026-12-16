@@ -100,3 +100,33 @@ func TestLocalCoreHostCapabilitiesQuotaAndNamespace(t *testing.T) {
 		t.Fatalf("revoked peer should be rejected: admitted=%v err=%v", admitted, err)
 	}
 }
+
+func TestPluginIdentityScope(t *testing.T) {
+	ident, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubA, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(id string, tier pb.TrustTier, pub []byte) string {
+		t.Helper()
+		h := NewLocalCoreHost(id, tier, pub, nil)
+		h.Identity = ident
+		peer, key, e := h.SelfIdentity(context.Background())
+		if e != nil || identity.PeerIDFromPublic(key) != peer {
+			t.Fatalf("identity: %v", e)
+		}
+		return peer
+	}
+	community := pb.TrustTier_TRUST_TIER_COMMUNITY
+	a := get("alpha", community, pubA)
+	if a == ident.PeerID || a != get("alpha", community, pubA) || a == get("beta", community, pubA) || a == get("alpha", community, pubB) || get("alpha", pb.TrustTier_TRUST_TIER_OFFICIAL, pubA) != ident.PeerID {
+		t.Fatal("unexpected identity scoping")
+	}
+}

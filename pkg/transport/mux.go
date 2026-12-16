@@ -2,19 +2,20 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	muxHandshakeMagic = "SLP1"
 	maxProtocolLen    = 256
-	maxPeerLen        = 256
 	muxHandshakeLimit = 8 * time.Second
 )
 
@@ -24,18 +25,24 @@ type streamConn struct {
 	net.Conn
 	protocolID string
 	peerID     string
+	onClose    func()
 }
 
 func (s *streamConn) ProtocolID() string { return s.protocolID }
 func (s *streamConn) PeerID() string     { return s.peerID }
+func (s *streamConn) Close() error {
+	if s.onClose != nil {
+		defer s.onClose()
+	}
+	return s.Conn.Close()
+}
 
-// Mux is the default StreamMux implementation. It frames each stream with a
-// short handshake carrying the dialing peer's identity and protocol ID, then
-// dispatches the connection to the handler registered for that protocol.
+// Mux authenticates both peers with TLS 1.3 before dispatching a protocol.
 type Mux struct {
-	backend    OverlayBackend
-	listenPort uint16
-	listenAddr string
+	backend              OverlayBackend
+	listenPort           uint16
+	listenAddr           string
+	serverTLS, clientTLS *tls.Config
 
 	mu       sync.RWMutex
 	handlers map[string]StreamHandler
@@ -47,8 +54,13 @@ type Mux struct {
 }
 
 // NewStreamMux creates a mux that listens on the given overlay TCP port.
-func NewStreamMux(backend OverlayBackend, listenPort uint16) *Mux {
+func NewStreamMux(backend OverlayBackend, listenPort uint16, cert tls.Certificate, verify PeerVerifier) *Mux {
+	server, client := ServerTLSConfig(cert, verify), ClientTLSConfig(cert, verify)
+	server.NextProtos = []string{overlayALPN}
+	client.NextProtos = []string{overlayALPN}
+	server.SessionTicketsDisabled = true
 	return &Mux{
+		serverTLS: server, clientTLS: client,
 		backend:    backend,
 		listenPort: listenPort,
 		handlers:   make(map[string]StreamHandler),
@@ -121,7 +133,19 @@ func (m *Mux) handleConn(ctx context.Context, conn net.Conn) {
 		_ = conn.Close()
 	}()
 	_ = conn.SetDeadline(time.Now().Add(muxHandshakeLimit))
-	protocolID, peerID, err := readHandshake(conn)
+	secured := tls.Server(conn, m.serverTLS)
+	if err := secured.HandshakeContext(ctx); err != nil {
+		return
+	}
+	state := secured.ConnectionState()
+	if state.NegotiatedProtocol != overlayALPN {
+		return
+	}
+	peerID := certPeerID(state)
+	if peerID == "" {
+		return
+	}
+	protocolID, err := readProtocol(secured)
 	if err != nil {
 		return
 	}
@@ -133,15 +157,15 @@ func (m *Mux) handleConn(ctx context.Context, conn net.Conn) {
 	if closed || h == nil {
 		return
 	}
-	stream := &streamConn{Conn: conn, protocolID: protocolID, peerID: peerID}
+	stream := &streamConn{Conn: secured, protocolID: protocolID, peerID: peerID}
 	handlerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	_ = h(handlerCtx, stream)
 }
 
 // OpenStream dials peerID through the overlay and opens a stream bound to
-// protocolID. The handshake is always sent; the remote side dispatches only
-// to handlers registered for that exact protocol ID.
+// protocolID. Use peer-id@address to pin the remote key; an address alone
+// verifies network membership, not a particular identity.
 func (m *Mux) OpenStream(ctx context.Context, peerID string, protocolID string) (Stream, error) {
 	if m.backend == nil {
 		return nil, errors.New("transport: nil overlay backend")
@@ -149,7 +173,7 @@ func (m *Mux) OpenStream(ctx context.Context, peerID string, protocolID string) 
 	if peerID == "" || protocolID == "" {
 		return nil, errors.New("transport: peerID and protocolID are required")
 	}
-	if len(protocolID) > maxProtocolLen || len(peerID) > maxPeerLen {
+	if len(protocolID) > maxProtocolLen || len(peerID) > 512 {
 		return nil, errors.New("transport: handshake field too long")
 	}
 	m.mu.RLock()
@@ -158,22 +182,44 @@ func (m *Mux) OpenStream(ctx context.Context, peerID string, protocolID string) 
 	if closed {
 		return nil, errors.New("transport: mux closed")
 	}
-	conn, err := m.backend.Dial(ctx, peerID)
+	dialAddress := peerID
+	expected := ""
+	if key, addr, ok := strings.Cut(peerID, "@"); ok {
+		decoded, err := hex.DecodeString(key)
+		if err != nil || len(decoded) != 16 || key != strings.ToLower(key) || addr == "" {
+			return nil, errors.New("transport: expected peer-id@overlay-address")
+		}
+		expected, dialAddress = key, addr
+	}
+	conn, err := m.backend.Dial(ctx, dialAddress)
 	if err != nil {
 		return nil, err
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	} else {
-		_ = conn.SetDeadline(time.Now().Add(muxHandshakeLimit))
+	deadline := time.Now().Add(muxHandshakeLimit)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
 	}
-	if err := writeHandshake(conn, protocolID, peerID); err != nil {
+	_ = conn.SetDeadline(deadline)
+	cfg := m.clientTLS.Clone()
+	cfg.VerifyConnection = func(state tls.ConnectionState) error {
+		if state.NegotiatedProtocol != overlayALPN || !pinPeer(expected, certPeerID(state)) {
+			return errors.New("transport: remote authenticated identity or protocol mismatch")
+		}
+		return nil
+	}
+	secured := tls.Client(conn, cfg)
+	if err = secured.HandshakeContext(ctx); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	actual := certPeerID(secured.ConnectionState())
+	if err := writeProtocol(secured, protocolID); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Time{})
 	m.track(conn, true)
-	return &streamConn{Conn: conn, protocolID: protocolID, peerID: peerID}, nil
+	return &streamConn{Conn: secured, protocolID: protocolID, peerID: actual, onClose: func() { m.track(conn, false) }}, nil
 }
 
 // RegisterProtocol registers the handler for protocolID. Reserved official
@@ -233,36 +279,16 @@ func (m *Mux) Close() error {
 	return err
 }
 
-func writeHandshake(w io.Writer, protocolID, peerID string) error {
-	buf := make([]byte, 0, 4+2+2+len(protocolID)+len(peerID))
-	buf = append(buf, muxHandshakeMagic...)
-	var l [2]byte
-	binary.BigEndian.PutUint16(l[:], uint16(len(protocolID)))
-	buf = append(buf, l[:]...)
-	binary.BigEndian.PutUint16(l[:], uint16(len(peerID)))
-	buf = append(buf, l[:]...)
-	buf = append(buf, protocolID...)
-	buf = append(buf, peerID...)
-	_, err := w.Write(buf)
-	return err
-}
-
-func readHandshake(r io.Reader) (protocolID, peerID string, err error) {
-	header := make([]byte, 8)
-	if _, err = io.ReadFull(r, header); err != nil {
-		return "", "", err
+func readProtocol(r io.Reader) (string, error) {
+	var header [2]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return "", err
 	}
-	if string(header[:4]) != muxHandshakeMagic {
-		return "", "", errors.New("transport: bad mux handshake magic")
+	n := int(binary.BigEndian.Uint16(header[:]))
+	if n == 0 || n > maxProtocolLen {
+		return "", errors.New("transport: invalid protocol length")
 	}
-	plen := int(binary.BigEndian.Uint16(header[4:6]))
-	peerLen := int(binary.BigEndian.Uint16(header[6:8]))
-	if plen == 0 || plen > maxProtocolLen || peerLen == 0 || peerLen > maxPeerLen {
-		return "", "", errors.New("transport: invalid mux handshake lengths")
-	}
-	payload := make([]byte, plen+peerLen)
-	if _, err = io.ReadFull(r, payload); err != nil {
-		return "", "", err
-	}
-	return string(payload[:plen]), string(payload[plen:]), nil
+	p := make([]byte, n)
+	_, err := io.ReadFull(r, p)
+	return string(p), err
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -205,7 +206,7 @@ func TestDualStackBridgeFerriesIPv4IslandToIPv6Target(t *testing.T) {
 			}
 		}()
 		return clientSide, nil
-	})
+	}, "[2408:8207:abcd::88]:18800")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,5 +227,23 @@ func TestDualStackBridgeFerriesIPv4IslandToIPv6Target(t *testing.T) {
 	}
 	if string(reply[:n]) != "ipv6-echo:hello-from-ipv4-island" {
 		t.Fatalf("unexpected bridged response: %q", string(reply[:n]))
+	}
+}
+
+func TestPunchPacketPrivacyAndAuthentication(t *testing.T) {
+	token := []byte("test-random-session-token")
+	peer := "peer-from-verified-session"
+	a := BuildPunchPacket(punchReq, token, peer)
+	b := BuildPunchPacket(punchReq, token, peer)
+	c := BuildPunchPacket(punchAck, token, "short")
+	if len(a) == 0 || len(a) != len(c) || string(a) == string(b) || strings.Contains(string(a), peer) || strings.Contains(string(a), "SPUNCH1") {
+		t.Fatal("punch envelope not randomized and fixed-size")
+	}
+	if kind, id, ok := VerifyPunchPacket(a, token); !ok || kind != punchReq || id != peer {
+		t.Fatal("invalid roundtrip")
+	}
+	a[len(a)-1] ^= 1
+	if _, _, ok := VerifyPunchPacket(a, token); ok {
+		t.Fatal("accepted changed packet")
 	}
 }
