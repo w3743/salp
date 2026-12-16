@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -354,7 +355,7 @@ func TestWASMHostedDecentralizedWebsiteSubdomainIsolationAndHTTPRemoteTunnel(t *
 		t.Fatalf("missing WASM website HTML body: %s", htmlOut)
 	}
 	if !strings.Contains(htmlOut, `data-salp-trust="UNOFFICIAL"`) || !strings.Contains(htmlOut, "a1b2c3d4e5f60718") {
-		t.Fatalf("missing host-injected unforgeable UNOFFICIAL trust banner: %s", htmlOut)
+		t.Fatalf("missing host-owned community trust banner: %s", htmlOut)
 	}
 
 	// 3. CAS static asset endpoint (/_cas/<sha256>) serves offloaded blocks directly
@@ -399,8 +400,107 @@ func TestSiteGatewayPrivacyHeaders(t *testing.T) {
 		if w.Code != tc.want || w.Header().Get("Refresh") != "" || (tc.want == 502 && w.Header().Get("Location") != "") {
 			t.Fatalf("redirect %q: %d %v", tc.location, w.Code, w.Header())
 		}
-		if tc.want == 302 && (len(w.Header().Values("Set-Cookie")) != 1 || !strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'self';") || w.Header().Get("Referrer-Policy") != "no-referrer") {
+		if tc.want == 302 && (len(w.Header().Values("Set-Cookie")) != 1 || !strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'none';") || w.Header().Get("Referrer-Policy") != "no-referrer") {
 			t.Fatalf("isolation headers: %v", w.Header())
+		}
+	}
+}
+
+type rejectingSiteMux struct{ testStreamMux }
+
+func (*rejectingSiteMux) RegisterProtocol(string, transport.StreamHandler) error {
+	return errors.New("registration rejected")
+}
+
+func TestSiteRegistrationLifecycle(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "plugin")
+	})
+	mux := &testStreamMux{}
+	g := NewGateway(Config{StreamMux: mux})
+	reg := SiteRegistration{SiteID: "blog", PublisherFP: "a1b2c3d4e5f60718", PublicProtocol: "/pub/a1b2c3d4e5f60718/blog/1.0", Handler: handler}
+	check := func(g *Gateway, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, httptest.NewRequest("GET", "http://blog.salp.localhost/", nil))
+		if w.Code != want {
+			t.Fatalf("status %d, want %d", w.Code, want)
+		}
+	}
+	broken := NewGateway(Config{StreamMux: &rejectingSiteMux{}})
+	if err := broken.RegisterSite(reg); err == nil {
+		t.Fatal("public registration unexpectedly succeeded")
+	}
+	check(broken, 404)
+	otherProtocol := reg
+	otherProtocol.PublicProtocol = "/salp/core/anything/1.0"
+	if err := g.RegisterSite(otherProtocol); err == nil {
+		t.Fatal("registered an unrelated protocol")
+	}
+	if err := g.RegisterSite(reg); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.RegisterSite(reg); err == nil {
+		t.Fatal("duplicate site registration succeeded")
+	}
+	check(g, 200)
+	g.UnregisterSite(reg.SiteID)
+	check(g, 404)
+	if s, err := mux.OpenStream(t.Context(), "peer", reg.PublicProtocol); err == nil {
+		s.Close()
+		t.Fatal("public route survived unregister")
+	}
+}
+
+func TestConsoleOriginAndPassiveCommunityContent(t *testing.T) {
+	store, err := cas.OpenStore("", 64*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := store.PutBlock([]byte("<html>asset</html>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := NewGateway(Config{
+		CASStore: store,
+		ConsoleHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.NotFound(w, r)
+		}),
+	})
+	err = g.RegisterSite(SiteRegistration{SiteID: "blog", Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, `<style>header{display:none}</style><h1>notes</h1>`)
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		url    string
+		status int
+	}{
+		{"http://outside.invalid/", 421},
+		{"http://unknown.salp.localhost/_cas/" + hash, 404},
+		{"http://127.0.0.1/_cas/" + hash, 404},
+		{"http://blog.salp.localhost/_cas/" + hash, 200},
+		{"http://blog.salp.localhost/", 200},
+	} {
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, httptest.NewRequest("GET", tc.url, nil))
+		if w.Code != tc.status {
+			t.Fatalf("%s: got %d want %d", tc.url, w.Code, tc.status)
+		}
+		if w.Code == 200 && strings.Contains(tc.url, "/_cas/") {
+			if w.Header().Get("Content-Type") != "application/octet-stream" || w.Header().Get("Content-Disposition") != "attachment" {
+				t.Fatalf("active CAS MIME: %v", w.Header())
+			}
+		}
+		if w.Code == 200 && strings.HasSuffix(tc.url, "/") {
+			raw := w.Body.String()
+			if !strings.Contains(raw, `sandbox=""`) || !strings.Contains(raw, "&lt;style&gt;") ||
+				strings.Contains(raw, "<style>header{display:none}</style>") ||
+				!strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'none'") {
+				t.Fatalf("plugin HTML escaped its child document: %s", raw)
+			}
 		}
 	}
 }

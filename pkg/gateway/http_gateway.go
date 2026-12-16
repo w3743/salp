@@ -7,11 +7,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -135,7 +137,7 @@ func (g *Gateway) StartLoopbackGateway(ctx context.Context, listenAddr string) (
 // if PublicProtocol is set on g.mux, exposes it to remote Salp peers over mTLS.
 func (g *Gateway) RegisterSite(reg SiteRegistration) error {
 	id := strings.ToLower(strings.TrimSpace(reg.SiteID))
-	if id == "" || id == "console" || strings.ContainsAny(id, "./:\\ ") {
+	if !validSiteLabel(id) || id == "console" || strings.Contains(id, "--") {
 		return fmt.Errorf("gateway: invalid site id %q", reg.SiteID)
 	}
 	if reg.Handler == nil {
@@ -143,16 +145,24 @@ func (g *Gateway) RegisterSite(reg SiteRegistration) error {
 	}
 	reg.SiteID = id
 	g.mu.Lock()
-	g.sites[id] = reg
-	g.mu.Unlock()
-
-	if reg.PublicProtocol != "" && g.mux != nil {
+	defer g.mu.Unlock()
+	if _, exists := g.sites[id]; exists {
+		return fmt.Errorf("gateway: site %q already registered", id)
+	}
+	if reg.PublicProtocol != "" {
+		if g.mux == nil {
+			return errors.New("gateway: public site requires an active transport")
+		}
+		if !validPublisherPrefix(reg.PublisherFP) || reg.PublicProtocol != publicProtocol(reg.PublisherFP, id) {
+			return errors.New("gateway: public protocol does not match the site registration")
+		}
 		if err := g.mux.RegisterProtocol(reg.PublicProtocol, func(ctx context.Context, stream transport.Stream) error {
 			return serveInboundSalpHTTP(ctx, stream, reg.Handler)
 		}); err != nil {
 			return err
 		}
 	}
+	g.sites[id] = reg
 	return nil
 }
 
@@ -160,32 +170,62 @@ func (g *Gateway) RegisterSite(reg SiteRegistration) error {
 func (g *Gateway) UnregisterSite(siteID string) {
 	id := strings.ToLower(strings.TrimSpace(siteID))
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	reg, ok := g.sites[id]
-	delete(g.sites, id)
-	g.mu.Unlock()
-	if ok && reg.PublicProtocol != "" && g.mux != nil {
+	if ok && reg.PublicProtocol != "" {
 		g.mux.UnregisterProtocol(reg.PublicProtocol)
 	}
+	delete(g.sites, id)
 }
 
-// ServeHTTP enforces per-subdomain Origin isolation, strips host credentials,
-// serves CAS static chunks, and injects unforgeable Official/Unofficial badges.
-func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Universal content-addressed static asset offloading path (/_cas/<sha256>)
-	if strings.HasPrefix(r.URL.Path, "/_cas/") {
-		g.serveCASAsset(w, r)
-		return
+func validSiteLabel(s string) bool {
+	if len(s) == 0 || len(s) > 63 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
 	}
+	for _, c := range s {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
 
+func validPublisherPrefix(s string) bool {
+	if len(s) != 16 || s != strings.ToLower(s) {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func publicProtocol(prefix, site string) string {
+	return "/pub/" + prefix + "/" + site + "/1.0"
+}
+
+// ServeHTTP keeps privileged console requests and plugin-origin requests separate.
+func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sub, isSub := parseSalpSubdomain(r.Host)
-	if !isSub || sub == "console" {
+	host := gatewayHost(r.Host)
+	ip := net.ParseIP(host)
+	if host == "localhost" || (ip != nil && ip.IsLoopback()) || sub == "console" {
 		g.console.ServeHTTP(w, r)
 		return
 	}
+	if !isSub || !validSiteLabel(sub) {
+		http.Error(w, "unrecognized local gateway host", http.StatusMisdirectedRequest)
+		return
+	}
 
-	// Remote HTTP-over-Salp decentralized site address convention: <site>--<16hex_pubkey_prefix>.salp.localhost
-	if siteName, pubPrefix, ok := strings.Cut(sub, "--"); ok && siteName != "" && len(pubPrefix) >= 8 {
-		g.ProxyRemoteSalpSite(w, r, pubPrefix, siteName)
+	if siteName, pubPrefix, ok := strings.Cut(sub, "--"); ok {
+		if !validSiteLabel(siteName) || !validPublisherPrefix(pubPrefix) {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/_cas/") {
+			g.serveCASAsset(w, r)
+		} else {
+			g.ProxyRemoteSalpSite(w, r, pubPrefix, siteName)
+		}
 		return
 	}
 
@@ -196,6 +236,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "salp site not found", http.StatusNotFound)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/_cas/") {
+		g.serveCASAsset(w, r)
+		return
+	}
 
 	cleanReq := sanitizePluginRequest(r)
 	rec := newBufferedResponseWriter()
@@ -204,6 +248,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) serveCASAsset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	hash := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/_cas/")))
 	if !cas.ValidHash(hash) {
 		http.Error(w, "invalid CAS block hash", http.StatusBadRequest)
@@ -211,28 +260,44 @@ func (g *Gateway) serveCASAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	if g.casStor != nil {
 		if blk, err := g.casStor.GetBlock(hash); err == nil {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			_, _ = w.Write(blk)
+			writeCASAsset(w, r, blk)
 			return
 		}
 	}
 	if g.casSwrm != nil {
 		var buf bytes.Buffer
 		if err := g.casSwrm.FetchSwarm(r.Context(), hash, []string{hash}, g.webSeedURLs, &buf); err == nil {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			_, _ = w.Write(buf.Bytes())
+			writeCASAsset(w, r, buf.Bytes())
 			return
 		}
 	}
 	http.NotFound(w, r)
 }
 
+// CAS entries have no authenticated MIME metadata. Serve recognized passive
+// images inline; deliver other bytes as downloads rather than executable assets.
+func writeCASAsset(w http.ResponseWriter, r *http.Request, data []byte) {
+	contentType := http.DetectContentType(data)
+	switch contentType {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/x-icon", "image/bmp":
+	default:
+		contentType = "application/octet-stream"
+		w.Header().Set("Content-Disposition", "attachment")
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+}
+
 // ProxyRemoteSalpSite encapsulates an incoming browser request into a Salp mTLS
 // stream (/pub/<targetPubKeyPrefix>/<siteName>/1.0) to the remote site owner's
 // IPv6 terminal without requiring the visitor to install the plugin locally.
 func (g *Gateway) ProxyRemoteSalpSite(w http.ResponseWriter, r *http.Request, targetPubKeyPrefix string, siteName string) {
+	if !validPublisherPrefix(targetPubKeyPrefix) || !validSiteLabel(siteName) || strings.Contains(siteName, "--") {
+		http.NotFound(w, r)
+		return
+	}
 	if g.mux == nil {
 		http.Error(w, "salp overlay mux offline", http.StatusBadGateway)
 		return
@@ -243,12 +308,16 @@ func (g *Gateway) ProxyRemoteSalpSite(w http.ResponseWriter, r *http.Request, ta
 			targetPeer = resolved
 		}
 	}
-	protocolID := fmt.Sprintf("/pub/%s/%s/1.0", strings.ToLower(targetPubKeyPrefix), siteName)
+	protocolID := publicProtocol(targetPubKeyPrefix, siteName)
 
 	cleanReq := sanitizePluginRequest(r)
-	body, err := io.ReadAll(io.LimitReader(cleanReq.Body, maxTunneledBody))
+	body, err := io.ReadAll(io.LimitReader(cleanReq.Body, maxTunneledBody+1))
 	if err != nil {
 		http.Error(w, "failed reading request body", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxTunneledBody {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	hdrs := make(map[string]string, len(cleanReq.Header))
@@ -262,7 +331,7 @@ func (g *Gateway) ProxyRemoteSalpSite(w http.ResponseWriter, r *http.Request, ta
 	defer cancel()
 	stream, err := g.mux.OpenStream(ctx, targetPeer, protocolID)
 	if err != nil {
-		http.Error(w, "remote salp site unreachable: "+err.Error(), http.StatusBadGateway)
+		http.Error(w, "remote salp site unreachable", http.StatusBadGateway)
 		return
 	}
 	defer stream.Close()
@@ -364,12 +433,16 @@ func isRelativeRedirect(raw string) bool {
 	return err == nil && !u.IsAbs() && u.Host == "" && u.User == nil && u.Opaque == ""
 }
 
-func parseSalpSubdomain(hostPort string) (string, bool) {
+func gatewayHost(hostPort string) string {
 	h := strings.TrimSpace(hostPort)
 	if sh, _, err := net.SplitHostPort(h); err == nil {
 		h = sh
 	}
-	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	return strings.ToLower(strings.TrimSuffix(strings.Trim(h, "[]"), "."))
+}
+
+func parseSalpSubdomain(hostPort string) (string, bool) {
+	h := gatewayHost(hostPort)
 	if !strings.HasSuffix(h, SubdomainSuffix) {
 		return "", false
 	}
@@ -425,7 +498,7 @@ func writeIsolatedSiteResponse(w http.ResponseWriter, rec *bufferedResponseWrite
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=()")
-	policy := "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'none'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'"
+	policy := "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; frame-src 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'"
 	if tier == pb.TrustTier_TRUST_TIER_OFFICIAL {
 		policy = "default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self'; frame-ancestors 'self'; object-src 'none'; form-action 'self'; base-uri 'none'"
 	}
@@ -446,11 +519,36 @@ func writeIsolatedSiteResponse(w http.ResponseWriter, rec *bufferedResponseWrite
 	w.Header().Set("X-Salp-Trust-Tier", tierLabel)
 
 	payload := rec.body.Bytes()
-	ct := strings.ToLower(w.Header().Get("Content-Type"))
-	if ct == "" {
-		ct = strings.ToLower(http.DetectContentType(payload))
+	contentType := w.Header().Get("Content-Type")
+	if contentType == "" {
+		contentType = http.DetectContentType(payload)
 	}
-	if strings.Contains(ct, "text/html") {
+	ct, _, _ := mime.ParseMediaType(contentType)
+	if tier != pb.TrustTier_TRUST_TIER_OFFICIAL {
+		w.Header().Del("Content-Type")
+		switch ct {
+		case "text/html", "text/plain", "text/css", "application/json",
+			"image/png", "image/jpeg", "image/gif", "image/webp", "image/x-icon", "image/bmp":
+			w.Header().Set("Content-Type", contentType)
+		default:
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", "attachment")
+		}
+	}
+	if ct == "text/html" && len(payload) != 0 && len(locations) == 0 {
+		if tier != pb.TrustTier_TRUST_TIER_OFFICIAL {
+			// The page source is untrusted; escape it into a sandboxed child.
+			// The trust banner and its styles are owned by the outer document.
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			for _, key := range []string{"Accept-Ranges", "Content-Range", "ETag", "Last-Modified"} {
+				w.Header().Del(key)
+			}
+			page := fmt.Sprintf(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Salp 社区站点</title><style>body{margin:0;height:100vh;display:flex;flex-direction:column;font:14px system-ui}header{padding:8px 12px;background:#7c2d12;color:white}iframe{border:0;flex:1;width:100%%}</style></head><body><header data-salp-trust="UNOFFICIAL">%s</header><iframe title="社区站点内容" sandbox="" referrerpolicy="no-referrer" srcdoc="%s"></iframe></body></html>`, bannerText, html.EscapeString(string(payload)))
+			w.WriteHeader(rec.statusCode())
+			_, _ = io.WriteString(w, page)
+			return
+		}
 		badgeHTML := fmt.Sprintf(
 			`<div id="salp-host-trust-bar" data-salp-trust="%s" style="position:sticky;top:0;z-index:2147483647;background:%s;color:#fff;font:600 12px/28px system-ui,sans-serif;padding:0 12px;text-align:left;box-shadow:0 1px 3px rgba(0,0,0,.3)">%s</div>`,
 			tierLabel, bannerBg, bannerText,
