@@ -201,6 +201,26 @@ func (d *Node) secure(next http.Handler) http.Handler {
 			http.Error(w, "invalid path", 400)
 			return
 		}
+		host := r.Host
+		if name, _, err := net.SplitHostPort(host); err == nil {
+			host = name
+		}
+		if strings.EqualFold(host, "im.salp.localhost") {
+			client, _, _ := net.SplitHostPort(r.RemoteAddr)
+			if !net.ParseIP(client).IsLoopback() || h != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
+				(origin != "" && origin != "http://"+r.Host) ||
+				(r.Method != http.MethodGet && r.Method != http.MethodHead && origin == "") {
+				http.Error(w, "IM requires its local origin", http.StatusForbidden)
+				return
+			}
+			if d.imWorkspace == nil {
+				http.NotFound(w, r)
+				return
+			}
+			d.imWorkspace.ServeHTTP(w, r)
+			return
+		}
+
 		if p == "/p/im" || strings.HasPrefix(p, "/p/im/") || strings.HasPrefix(p, "/api/im/offline/") {
 			client, _, _ := net.SplitHostPort(r.RemoteAddr)
 			if !localHost(r.Host) || !net.ParseIP(client).IsLoopback() || r.Header.Get("Sec-Fetch-Site") == "cross-site" {

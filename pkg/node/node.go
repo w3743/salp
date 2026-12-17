@@ -95,6 +95,7 @@ type Node struct {
 	privateCRL          *privateCRL
 	closing             bool
 
+	imWorkspace  http.Handler
 	offlineAPI   http.HandlerFunc
 	pollOffline  func(context.Context) (int, error)
 	agentCAS     *cas.Store

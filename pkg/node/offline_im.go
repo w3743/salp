@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,9 @@ func (d *Node) configureOfflineIM(bundle *builtinBundle) error {
 			svc = v
 			break
 		}
+	}
+	if svc != nil {
+		d.imWorkspace = http.HandlerFunc(svc.ServeWorkspace)
 	}
 	if d.cfg.OfflineContactsFile == "" && len(d.cfg.OfflineMailboxPeers) == 0 {
 		if svc != nil {

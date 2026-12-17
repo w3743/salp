@@ -128,6 +128,8 @@ type Service struct {
 	groups   map[string]*GroupState
 	dms      []DMRecord
 	maxMsgs  int
+	changed  chan struct{}
+	viewers  chan struct{}
 }
 
 // NewService creates an official IM & Group plugin service.
@@ -138,6 +140,8 @@ func NewService(ident *identity.NodeIdentity) *Service {
 		noise:    make(map[string]*NoiseSession),
 		groups:   make(map[string]*GroupState),
 		maxMsgs:  500,
+		changed:  make(chan struct{}),
+		viewers:  make(chan struct{}, 8),
 	}
 }
 
@@ -367,6 +371,7 @@ func openDMWithKey(mk []byte, env *RatchetEnvelope) ([]byte, error) {
 
 func (s *Service) appendDMLocked(rec DMRecord) {
 	s.dms = append(s.dms, rec)
+	s.notifyLocked()
 	if len(s.dms) > s.maxMsgs {
 		s.dms = s.dms[len(s.dms)-s.maxMsgs:]
 	}
@@ -410,6 +415,7 @@ func (s *Service) CreateGroup(groupID, name string) (*GroupState, error) {
 		CreatedAt: time.Now().Unix(),
 	}
 	s.groups[groupID] = g
+	s.notifyLocked()
 	return g, nil
 }
 
@@ -431,6 +437,7 @@ func (s *Service) SealGroupMessage(groupID, sender, text string) (uint64, string
 	if len(g.Messages) > s.maxMsgs {
 		g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
 	}
+	s.notifyLocked()
 	return g.Epoch, ct, nil
 }
 
@@ -452,6 +459,10 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 	g.Messages = append(g.Messages, GroupMessage{
 		GroupID: groupID, Epoch: epoch, Sender: sender, Text: string(pt), SentAt: time.Now().Unix(),
 	})
+	if len(g.Messages) > s.maxMsgs {
+		g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
+	}
+	s.notifyLocked()
 	return string(pt), nil
 }
 
@@ -592,6 +603,7 @@ func (s *Service) acceptGroupInvite(inv GroupInvite) error {
 		g.Epoch = inv.Epoch
 		g.Seq = inv.Seq
 		g.EpochKey = key
+		s.notifyLocked()
 		return nil
 	}
 	s.groups[inv.GroupID] = &GroupState{
@@ -605,6 +617,7 @@ func (s *Service) acceptGroupInvite(inv GroupInvite) error {
 		SeenIDs:   map[string]bool{inv.EventID: true},
 		CreatedAt: time.Now().Unix(),
 	}
+	s.notifyLocked()
 	return nil
 }
 
@@ -616,7 +629,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case path == "/" && r.Method == http.MethodGet:
-		s.renderUI(w)
+		s.renderUI(w, r)
 	case path == "/api/state" && r.Method == http.MethodGet:
 		s.mu.RLock()
 		groups := make([]*GroupState, 0, len(s.groups))
@@ -625,8 +638,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		sort.Slice(groups, func(i, j int) bool { return groups[i].GroupID < groups[j].GroupID })
 		dms := append([]DMRecord(nil), s.dms...)
-		s.mu.RUnlock()
 		writeIMJSON(w, map[string]any{"dms": dms, "groups": groups})
+		s.mu.RUnlock()
 	case path == "/api/groups/create" && r.Method == http.MethodPost:
 		var req struct {
 			GroupID string `json:"group_id"`
@@ -641,7 +654,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		s.mu.RLock()
 		writeIMJSON(w, map[string]any{"ok": true, "group": g})
+		s.mu.RUnlock()
 	case path == "/api/groups/send" && r.Method == http.MethodPost:
 		var req struct {
 			GroupID string `json:"group_id"`
@@ -666,14 +681,18 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Service) renderUI(w http.ResponseWriter) {
+func (s *Service) renderUI(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	dmCount := len(s.dms)
 	grpCount := len(s.groups)
 	var b strings.Builder
 	b.WriteString("<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Salp IM</title></head><body>")
 	b.WriteString(fmt.Sprintf("<h1>Salp 推荐 · 即时通讯与群聊</h1><p>私聊消息: %d · 群组: %d · 协议: %s / %s</p>", dmCount, grpCount, ProtocolIM, ProtocolGroup))
-	b.WriteString("<h2>最近私聊</h2><ul>")
+	port := ""
+	if _, p, err := net.SplitHostPort(r.Host); err == nil {
+		port = ":" + p
+	}
+	b.WriteString(`<p><a target="_blank" rel="noopener noreferrer" href="http://im.salp.localhost` + html.EscapeString(port) + `/">打开独立聊天界面</a></p><h2>最近私聊</h2><ul>`)
 	for _, m := range s.dms {
 		b.WriteString("<li>" + html.EscapeString(m.From+": "+m.Text) + "</li>")
 	}
