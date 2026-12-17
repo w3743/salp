@@ -15,8 +15,11 @@ import (
 )
 
 const (
-	maxProtocolLen    = 256
-	muxHandshakeLimit = 8 * time.Second
+	maxProtocolLen        = 256
+	muxPeerMaxConcurrent  = 64
+	muxPeerRateBurst      = 128
+	muxPeerRefillInterval = 100 * time.Millisecond
+	muxHandshakeLimit     = 8 * time.Second
 )
 
 // streamConn wraps a raw net.Conn with the protocol/peer metadata selected
@@ -37,6 +40,12 @@ func (s *streamConn) Close() error {
 	return s.Conn.Close()
 }
 
+type peerBudget struct {
+	inFlight int
+	tokens   int
+	refilled time.Time
+}
+
 // Mux authenticates both peers with TLS 1.3 before dispatching a protocol.
 type Mux struct {
 	backend              OverlayBackend
@@ -51,6 +60,12 @@ type Mux struct {
 	closed   bool
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
+
+	// Separate from the handler/connection lock; the table is keyed only by
+	// authenticated membership identities, never source addresses.
+	budgetMu  sync.Mutex
+	budgets   map[string]*peerBudget
+	nextSweep time.Time
 }
 
 // NewStreamMux creates a mux that listens on the given overlay TCP port.
@@ -65,6 +80,7 @@ func NewStreamMux(backend OverlayBackend, listenPort uint16, cert tls.Certificat
 		listenPort: listenPort,
 		handlers:   make(map[string]StreamHandler),
 		conns:      make(map[net.Conn]struct{}),
+		budgets:    make(map[string]*peerBudget),
 	}
 }
 
@@ -145,6 +161,13 @@ func (m *Mux) handleConn(ctx context.Context, conn net.Conn) {
 	if peerID == "" {
 		return
 	}
+	if !m.takePeerSlot(peerID, time.Now()) {
+		return
+	}
+	defer m.releasePeerSlot(peerID)
+	// The original bounded handshake deadline also protects these reads.
+	// Do not impose that deadline on an established application stream;
+	// long-lived protocols own their own read deadline.
 	protocolID, err := readProtocol(secured)
 	if err != nil {
 		return
@@ -161,6 +184,45 @@ func (m *Mux) handleConn(ctx context.Context, conn net.Conn) {
 	handlerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	_ = h(handlerCtx, stream)
+}
+
+// takePeerSlot limits both open streams and authenticated connection attempts.
+// Reserve before reading protocol bytes so partial headers also count.
+func (m *Mux) takePeerSlot(peerID string, now time.Time) bool {
+	m.budgetMu.Lock()
+	defer m.budgetMu.Unlock()
+	if !now.Before(m.nextSweep) {
+		for id, b := range m.budgets {
+			if b.inFlight == 0 && now.Sub(b.refilled) >= muxPeerRateBurst*muxPeerRefillInterval {
+				delete(m.budgets, id)
+			}
+		}
+		m.nextSweep = now.Add(muxPeerRateBurst * muxPeerRefillInterval)
+	}
+	b := m.budgets[peerID]
+	if b == nil {
+		b = &peerBudget{tokens: muxPeerRateBurst, refilled: now}
+		m.budgets[peerID] = b
+	}
+	if steps := now.Sub(b.refilled) / muxPeerRefillInterval; steps > 0 {
+		b.tokens = min(muxPeerRateBurst, b.tokens+int(min(steps, muxPeerRateBurst)))
+		b.refilled = b.refilled.Add(steps * muxPeerRefillInterval)
+	}
+	if b.tokens == 0 {
+		return false
+	}
+	b.tokens--
+	if b.inFlight >= muxPeerMaxConcurrent {
+		return false
+	}
+	b.inFlight++
+	return true
+}
+
+func (m *Mux) releasePeerSlot(peerID string) {
+	m.budgetMu.Lock()
+	defer m.budgetMu.Unlock()
+	m.budgets[peerID].inFlight--
 }
 
 // OpenStream dials peerID through the overlay and opens a stream bound to

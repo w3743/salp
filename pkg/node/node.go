@@ -54,6 +54,8 @@ var DefaultFallbackMirrors = []string{
 
 // Config is the salpd JSON configuration file format.
 type Config struct {
+	SharedFabricIPv4      string   `json:"shared_fabric_ipv4,omitempty"`
+	SharedFabricListen    bool     `json:"shared_fabric_listen,omitempty"`
 	SealerRequireHardware bool     `json:"sealer_require_hardware,omitempty"`
 	SealerPassphraseFile  string   `json:"sealer_passphrase_file,omitempty"`
 	DesktopStartupArgs    []string `json:"-"`
@@ -83,11 +85,15 @@ type Config struct {
 }
 
 type Node struct {
-	privateStartFailed bool
-	privateMu          sync.Mutex
-	privateNet         *privateNetwork
-	privateMux         *transport.Mux
-	closing            bool
+	fabric              transport.OverlayBackend
+	stopFabric          func()
+	privateStartFailure string
+	fabricIPv4          string
+	privateMu           sync.Mutex
+	privateNet          *privateNetwork
+	privateMux          *transport.Mux
+	privateCRL          *privateCRL
+	closing             bool
 
 	offlineAPI   http.HandlerFunc
 	pollOffline  func(context.Context) (int, error)
@@ -133,8 +139,15 @@ func LoadConfig(path string) (Config, error) {
 		if err != nil {
 			return cfg, err
 		}
-		if err := json.Unmarshal(raw, &cfg); err != nil {
+		doc := struct {
+			*Config
+			RemovedIsolationKey string `json:"shared_fabric_isolation_key"`
+		}{Config: &cfg}
+		if err := json.Unmarshal(raw, &doc); err != nil {
 			return cfg, err
+		}
+		if doc.RemovedIsolationKey != "" {
+			return cfg, errors.New("isolated shared fabric was removed; configure a separate profile for the shared transport")
 		}
 	}
 	if cfg.DataDir == "" {
@@ -187,6 +200,19 @@ func New(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg, err = loadFabricSettings(context.Background(), cfg, seal)
+	if err != nil {
+		return nil, fmt.Errorf("load shared fabric settings: %w", err)
+	}
+	var fabricCfg transport.GlobalMeshConfig
+	if cfg.SharedFabricIPv4 != "" || cfg.SharedFabricListen {
+		var err error
+		fabricCfg, err = cfg.sharedFabricConfig()
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	var roots []ed25519.PublicKey
 	for _, s := range cfg.RootPublicKeys {
 		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(s))
@@ -347,6 +373,13 @@ func New(cfg Config) (*Node, error) {
 			})
 		}
 	}
+	if fabricCfg.NetworkName != "" {
+		m.fabricIPv4 = cfg.SharedFabricIPv4
+		if err := m.bootSharedFabric(fabricCfg); err != nil {
+			_ = m.Close(context.Background())
+			return nil, fmt.Errorf("start shared fabric: %w", err)
+		}
+	}
 	if err := m.restorePrivateNetwork(); err != nil {
 		_ = m.Close(context.Background())
 		return nil, fmt.Errorf("restore private network: %w", err)
@@ -442,13 +475,21 @@ func (d *Node) Close(ctx context.Context) error {
 	d.privateMu.Lock()
 	d.closing = true
 	privateMux := d.privateMux
+	crl := d.privateCRL
+	d.privateCRL = nil
 	d.privateMux = nil
+	stopFabric := d.stopFabric
+	d.stopFabric = nil
 	d.privateMu.Unlock()
+	crl.stopSync()
 	if privateMux != nil {
 		_ = privateMux.Close()
 	}
 	if d.mux != nil {
 		_ = d.mux.Close()
+	}
+	if stopFabric != nil {
+		stopFabric()
 	}
 	return d.manager.WASM().Close(ctx)
 }
@@ -533,9 +574,11 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/plugins/action", d.handlePluginAction)
 	mux.HandleFunc("/api/join", d.handleJoin)
 	mux.HandleFunc("/api/network/device", d.handlePrivateNetwork)
+	mux.HandleFunc("/api/network/fabric", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/create", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/invite/create", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/probe", d.handlePrivateProbe)
+	mux.HandleFunc("/api/network/revoke", d.handlePrivateRevoke)
 	mux.HandleFunc("/api/community-index", d.handleCommunityIndex)
 	mux.HandleFunc("/api/community-index/merge", d.handleCommunityMerge)
 	mux.HandleFunc("/api/chunks/", d.handleChunk)
@@ -555,19 +598,17 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.privateMu.Lock()
-	name, owner, joined, private, seed := d.cfg.NetworkName, false, d.mux != nil, false, ""
+	name, owner, joined, private := d.cfg.NetworkName, false, d.mux != nil, false
 	listenAddr := ""
 	if d.privateNet != nil {
 		name, joined, private = d.privateNet.Name, true, true
 		owner = len(d.privateNet.Issuer) != 0
-		if owner {
-			seed = localSeed()
-		}
 		if d.privateMux != nil {
 			listenAddr = d.privateMux.ListenAddr()
 		}
 	}
-	startFailed := d.privateStartFailed
+	startFailure := d.privateStartFailure
+	fabricReady := d.fabric != nil
 	d.privateMu.Unlock()
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -575,22 +616,24 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 		listenAddr = d.mux.ListenAddr()
 	}
 	writeJSON(w, map[string]any{
-		"role":                 d.cfg.Role,
-		"peer_id":              d.ident.PeerID,
-		"network":              name,
-		"joined":               joined,
-		"network_owner":        owner,
-		"private_network":      private,
-		"network_start_failed": startFailed,
-		"bootstrap_address":    seed,
-		"listen_addr":          listenAddr,
-		"api_port":             d.cfg.APIPort,
-		"has_global_ipv6":      d.netProf.HasGlobalIPv6,
-		"is_dual_stack":        d.netProf.IsDualStack,
-		"plugins":              len(d.manager.List()),
-		"mailbox":              d.mailbox.Len(),
-		"uptime_secs":          int(time.Since(d.started).Seconds()),
-		"mode":                 d.cfg.Mode,
+		"role":                  d.cfg.Role,
+		"peer_id":               d.ident.PeerID,
+		"network":               name,
+		"joined":                joined,
+		"network_owner":         owner,
+		"private_network":       private,
+		"shared_fabric":         private,
+		"network_start_failed":  startFailure != "",
+		"network_start_failure": startFailure,
+		"fabric_ready":          fabricReady,
+		"listen_addr":           listenAddr,
+		"api_port":              d.cfg.APIPort,
+		"has_global_ipv6":       d.netProf.HasGlobalIPv6,
+		"is_dual_stack":         d.netProf.IsDualStack,
+		"plugins":               len(d.manager.List()),
+		"mailbox":               d.mailbox.Len(),
+		"uptime_secs":           int(time.Since(d.started).Seconds()),
+		"mode":                  d.cfg.Mode,
 	})
 }
 
@@ -818,18 +861,22 @@ func (d *Node) handleJoin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 400)
 			return
 		}
+		d.privateMu.Lock()
+		defer d.privateMu.Unlock()
+		if err := d.validatePrivateTransport(n); err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
 		if dryRun {
 			writeJSON(w, map[string]any{"dry_run": true, "network_name": n.Name})
 			return
 		}
-		d.privateMu.Lock()
-		defer d.privateMu.Unlock()
 		if d.privateNet != nil || d.cfg.NetworkName != "" {
 			http.Error(w, "profile already joined", 409)
 			return
 		}
 		if err = d.activatePrivateNetwork(r.Context(), n); err != nil {
-			http.Error(w, "could not start or save private network", 503)
+			reportPrivateFailure(w, "join", privateFailureCode(err), err)
 			return
 		}
 		writeJSON(w, map[string]any{"joined": true, "network_name": n.Name})
