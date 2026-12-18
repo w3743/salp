@@ -24,13 +24,13 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/w3743/salp/pkg/appmgr"
 	"github.com/w3743/salp/pkg/cas"
 	"github.com/w3743/salp/pkg/gateway"
 	"github.com/w3743/salp/pkg/identity"
 	"github.com/w3743/salp/pkg/mailbox"
 	"github.com/w3743/salp/pkg/pluginhost"
 	"github.com/w3743/salp/pkg/pluginhost/pb"
-	"github.com/w3743/salp/pkg/pluginhost/webapp"
 	"github.com/w3743/salp/pkg/routing"
 	"github.com/w3743/salp/pkg/sealer"
 	"github.com/w3743/salp/pkg/transport"
@@ -73,6 +73,7 @@ type Config struct {
 	APIPort               int      `json:"api_port"`
 	DataDir               string   `json:"data_dir"`
 	RootPublicKeys        []string `json:"root_public_keys"`
+	AppRegistryURL        string   `json:"app_registry_url,omitempty"`
 	AdmissionCertFile     string   `json:"admission_cert_file,omitempty"`
 	AllowEdgeRelay        bool     `json:"allow_edge_relay,omitempty"`
 	AllowLAN              bool     `json:"allow_lan"`
@@ -96,7 +97,7 @@ type Node struct {
 	privateCRL          *privateCRL
 	closing             bool
 
-	webApps      *webapp.Store
+	webApps      *appmgr.Store
 	imWorkspace  http.Handler
 	offlineAPI   http.HandlerFunc
 	pollOffline  func(context.Context) (int, error)
@@ -299,7 +300,7 @@ func New(cfg Config) (*Node, error) {
 
 	m := &Node{
 		agentCAS: agentCAS,
-		webApps:  webapp.NewStore(filepath.Join(cfg.DataDir, "web-apps")),
+		webApps:  appmgr.NewStore(filepath.Join(cfg.DataDir, "web-apps")),
 		auth:     auth, csrf: csrf, staticMounts: staticMounts,
 		cfg:         cfg,
 		sealer:      seal,
@@ -409,6 +410,7 @@ func New(cfg Config) (*Node, error) {
 	m.syncShellMounts()
 	m.gateway = gateway.NewGateway(gateway.Config{
 		ConsoleHandler: m.consoleMux(),
+		InstalledApp:   m.serveInstalledWebApp,
 		StreamMux:      active,
 		CASStore:       m.casStore,
 		CASSwarm:       m.casSwarm,
@@ -558,6 +560,13 @@ func (d *Node) consoleMux() http.Handler {
 		mux.Handle("/p/", d.shell)
 	}
 	mux.HandleFunc("/apps/", d.handleWebApps)
+	mux.HandleFunc("/_salp/theme.css", func(w http.ResponseWriter, r *http.Request) {
+		if !localHost(r.Host) {
+			http.NotFound(w, r)
+			return
+		}
+		webui.ServeTheme(w, r)
+	})
 	mux.HandleFunc("/api/status", d.handleStatus)
 	mux.HandleFunc("/api/settings", d.handleDesktopSettings)
 	mux.HandleFunc("/api/settings/autostart", d.handleDesktopSettings)

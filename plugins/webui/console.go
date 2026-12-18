@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-//go:embed console/index.html console/app.css console/app.min.js console/network.html console/network.js
+//go:embed console/index.html console/theme.css console/app.css console/app.min.js console/network.html console/network.js
 //go:generate npx --yes --package=terser@5.44.1 terser console/app.js --compress passes=3 --mangle --output console/app.min.js
 var consoleFS embed.FS
 
@@ -59,6 +59,7 @@ func initConsoleAssets() {
 			kind  string
 		}{
 			{"/", "console/index.html", "text/html; charset=utf-8", "html"},
+			{"/_salp/theme.css", "console/theme.css", "text/css; charset=utf-8", "css"},
 			{"/assets/app.css", "console/app.css", "text/css; charset=utf-8", "css"},
 			{"/assets/app.js", "console/app.min.js", "application/javascript; charset=utf-8", "js"},
 			{"/network/setup", "console/network.html", "text/html; charset=utf-8", "html"},
@@ -88,6 +89,18 @@ func initConsoleAssets() {
 // on "/" and "/assets/*". It enforces strict CSP (no inline script/style) and
 // pre-compressed gzip responses for minimal transfer size.
 func (s *Shell) ServeConsole(w http.ResponseWriter, r *http.Request) {
+	serveConsoleAsset(w, r)
+}
+
+func ServeTheme(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/_salp/theme.css" {
+		http.NotFound(w, r)
+		return
+	}
+	serveConsoleAsset(w, r)
+}
+
+func serveConsoleAsset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return

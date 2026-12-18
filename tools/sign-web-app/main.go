@@ -10,7 +10,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/w3743/salp/pkg/pluginhost/webapp"
+	"github.com/w3743/salp/pkg/appmgr"
 )
 
 func main() {
@@ -37,7 +37,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	pkg, err := webapp.Sign(*id, *version, *name, page, key)
+	pkg, err := appmgr.Sign(*id, *version, *name, page, key)
 	if err != nil {
 		log.Fatal(err)
 	}

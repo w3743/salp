@@ -62,10 +62,11 @@ type TunneledHTTPResponse struct {
 // plugin sites (<plugin>.salp.localhost), CAS block acceleration (/_cas/<sha256>),
 // and remote HTTP-over-Salp websites (<site>--<pubkey_prefix>.salp.localhost).
 type Gateway struct {
-	console http.Handler
-	mux     transport.StreamMux
-	casSwrm *cas.SwarmFetcher
-	casStor *cas.Store
+	console      http.Handler
+	installedApp func(http.ResponseWriter, *http.Request, string)
+	mux          transport.StreamMux
+	casSwrm      *cas.SwarmFetcher
+	casStor      *cas.Store
 
 	mu          sync.RWMutex
 	sites       map[string]SiteRegistration
@@ -76,6 +77,7 @@ type Gateway struct {
 // Config configures the local Origin-isolation and HTTP-over-Salp gateway.
 type Config struct {
 	ConsoleHandler http.Handler
+	InstalledApp   func(http.ResponseWriter, *http.Request, string)
 	StreamMux      transport.StreamMux
 	CASStore       *cas.Store
 	CASSwarm       *cas.SwarmFetcher
@@ -90,13 +92,14 @@ func NewGateway(cfg Config) *Gateway {
 		console = http.NotFoundHandler()
 	}
 	return &Gateway{
-		console:     console,
-		mux:         cfg.StreamMux,
-		casStor:     cfg.CASStore,
-		casSwrm:     cfg.CASSwarm,
-		sites:       make(map[string]SiteRegistration),
-		peerLookup:  cfg.PeerLookup,
-		webSeedURLs: append([]string(nil), cfg.WebSeedURLs...),
+		console:      console,
+		installedApp: cfg.InstalledApp,
+		mux:          cfg.StreamMux,
+		casStor:      cfg.CASStore,
+		casSwrm:      cfg.CASSwarm,
+		sites:        make(map[string]SiteRegistration),
+		peerLookup:   cfg.PeerLookup,
+		webSeedURLs:  append([]string(nil), cfg.WebSeedURLs...),
 	}
 }
 
@@ -188,6 +191,14 @@ func (g *Gateway) UnregisterSite(siteID string) {
 	delete(g.sites, id)
 }
 
+// HasRegisteredSite checks if an existing site owns the local origin.
+func (g *Gateway) HasRegisteredSite(id string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	_, exists := g.sites[id]
+	return exists
+}
+
 func validSiteLabel(s string) bool {
 	if len(s) == 0 || len(s) > 63 || s[0] == '-' || s[len(s)-1] == '-' {
 		return false
@@ -243,6 +254,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reg, exists := g.sites[sub]
 	g.mu.RUnlock()
 	if !exists {
+		client, _, _ := net.SplitHostPort(r.RemoteAddr)
+		if g.installedApp != nil && net.ParseIP(client).IsLoopback() {
+			g.installedApp(w, sanitizePluginRequest(r), sub)
+			return
+		}
 		http.Error(w, "salp site not found", http.StatusNotFound)
 		return
 	}

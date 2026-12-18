@@ -1,6 +1,6 @@
-// Package webapp stores signed, static Web apps. These apps have no core
+// Package appmgr stores signed, static Web apps. These apps have no core
 // capabilities and do not share trust with executable plugins or the network.
-package webapp
+package appmgr
 
 import (
 	"bytes"
@@ -65,7 +65,7 @@ func Sign(id, version, name string, html []byte, key ed25519.PrivateKey) ([]byte
 
 func (p Package) verify(key []byte) error {
 	m := p.Manifest
-	if m.Format != 1 || !idPattern.MatchString(m.ID) || !versionPattern.MatchString(m.Version) || len(m.Name) == 0 || len(m.Name) > 100 || len(p.HTML) == 0 || len(p.HTML) > maxHTML || !utf8.Valid(p.HTML) {
+	if m.Format != 1 || !ValidID(m.ID) || !versionPattern.MatchString(m.Version) || len(m.Name) == 0 || len(m.Name) > 100 || len(p.HTML) == 0 || len(p.HTML) > maxHTML || !utf8.Valid(p.HTML) {
 		return errors.New("invalid static Web app manifest or HTML")
 	}
 	digest := sha256.Sum256(p.HTML)
@@ -149,8 +149,13 @@ func (s *Store) Install(raw []byte, publisherKey string) (Manifest, error) {
 	return e.Package.Manifest, nil
 }
 
+// ValidID excludes privileged and remote-site labels.
+func ValidID(id string) bool {
+	return idPattern.MatchString(id) && id != "console" && id != "im" && !bytes.Contains([]byte(id), []byte("--"))
+}
+
 func (s *Store) Open(id string) (Package, error) {
-	if !idPattern.MatchString(id) {
+	if !ValidID(id) {
 		return Package{}, os.ErrNotExist
 	}
 	f, err := os.Open(filepath.Join(s.dir, id+".json"))
@@ -195,11 +200,56 @@ func (s *Store) List() ([]Manifest, error) {
 	}
 	return out, nil
 }
+
+// IsEnabled reports whether the app can be opened. A marker is separate from
+// the signed manifest so local controls never alter publisher-signed data.
+func (s *Store) IsEnabled(id string) (bool, error) {
+	if !ValidID(id) {
+		return false, os.ErrNotExist
+	}
+	_, err := os.Stat(filepath.Join(s.dir, id+".disabled"))
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	return false, err
+}
+
+func (s *Store) SetEnabled(id string, enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.Open(id); err != nil {
+		return err
+	}
+	path := filepath.Join(s.dir, id+".disabled")
+	if enabled {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
 func (s *Store) Remove(id string) error {
-	if !idPattern.MatchString(id) {
+	if !ValidID(id) {
 		return os.ErrNotExist
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return os.Remove(filepath.Join(s.dir, id+".json"))
+	if err := os.Remove(filepath.Join(s.dir, id+".json")); err != nil {
+		return err
+	}
+	err := os.Remove(filepath.Join(s.dir, id+".disabled"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }

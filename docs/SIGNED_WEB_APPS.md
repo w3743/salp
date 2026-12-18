@@ -1,8 +1,14 @@
 # Signed static Web apps (phase one)
 
-An independently packaged page can be installed from **插件与应用 → 管理签名 Web 应用** in a local Salp desktop profile. Download the package outside Salp and obtain the publisher's Ed25519 public key from a trusted separate channel. Select the package, paste the public key and install. The page appears in the app list after verification; uninstall removes it and its local URL no longer opens. The same desktop profile retains its installed apps across restarts.
+Open **插件与应用 → 应用中心** in a local Salp desktop profile. When a signed catalog is configured, choose **下载并启用**. An independently packaged page can also be installed from a local file with its publisher's independently verified Ed25519 public key. Enabled apps open in a separate tab at `<id>.salp.localhost` on the console's port. Enable and disable persist across restarts. Uninstall also removes the app from the local origin.
 
-A package contains one UTF-8 HTML file (at most 256 KiB). Scripts, forms, browser-origin storage, and Salp APIs are not available to that page. It is rendered in a sandboxed frame with no same-origin permission, without the console token. This phase supports no service processes, updates in place, runtime capabilities, app marketplace, or node-to-node publication.
+A v1 package contains one UTF-8 HTML file (at most 256 KiB). The app origin serves no console session, permission grants, Salp APIs, scripts, or forms. Authors can optionally link `/_salp/theme.css` from the app document for the same light/dark palette, fonts, and radius as the console. The stylesheet defines variables only and does not impose a layout. Service processes, tunnel presets, Web capabilities, and package upgrades are not supported yet.
+
+## Configure a signed catalog
+
+Set `app_registry_url` to an HTTPS static `registry.json` and configure at least three distinct pinned Ed25519 roots through `root_public_keys`. The node accepts the registry only with signatures from at least two thirds of those roots and future expiry no more than 30 days away. Keep root private keys offline; publish only the signed catalog and packages. There is no built-in public registry endpoint in this change.
+
+The top-level keys are `registry` and `signatures` (standard-base64 signatures). The signature input is `salp.app-registry.v1` followed by one zero byte and the compact JSON from `appmgr.Registry.SigningBytes()`. Registry fields: `format` (1), `expires_unix` (seconds), and `entries`. Entry fields: `id`, `name`, `version`, `type` (currently `web`), HTTPS `url`, lowercase hex `sha256` (entire downloaded package), lowercase hex `publisher` (Ed25519 public key). The catalog cannot install or update anything on its own: a local console action is required, and the node re-fetches and re-verifies the catalog, package digest, metadata, and publisher signature on each installation.
 
 ## Package a page outside the node
 
