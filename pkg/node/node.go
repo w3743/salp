@@ -42,8 +42,7 @@ import (
 )
 
 // DefaultFallbackMirrors lists multi-provider free public static hosting endpoints
-// (Cloudflare Pages, GitHub Pages, GitLab Pages) polled ONLY when P2P self-update
-// is unreachable or manually forced via `salp update --fallback`.
+// (Cloudflare Pages, GitHub Pages, GitLab Pages) for signed release metadata.
 var DefaultFallbackMirrors = []string{
 	"https://salp-fallback.pages.dev/official-fallback-v2.json",
 	"https://salp-fallback.pages.dev/official-fallback.json",
@@ -77,6 +76,9 @@ type Config struct {
 	AllowEdgeRelay        bool     `json:"allow_edge_relay,omitempty"`
 	AllowLAN              bool     `json:"allow_lan"`
 	MaxRelayRatio         float64  `json:"max_relay_ratio"`
+	UpdateRootPublicKeys  []string `json:"update_root_public_keys,omitempty"`
+	DisableStartupUpdate  bool     `json:"disable_startup_update,omitempty"`
+	RunningVersion        string   `json:"-"`
 	CoreSequence          uint64   `json:"core_sequence"`
 	FallbackMirrors       []string `json:"fallback_mirrors"`
 	SyncPeers             []string `json:"sync_peers,omitempty"`
@@ -86,6 +88,8 @@ type Config struct {
 }
 
 type Node struct {
+	startupUpdater *updater.FallbackClient
+
 	fabric              transport.OverlayBackend
 	stopFabric          func()
 	privateStartFailure string
@@ -298,6 +302,8 @@ func New(cfg Config) (*Node, error) {
 	}
 
 	m := &Node{
+		startupUpdater: configureStartupUpdater(cfg, mirrors, chunkStore),
+
 		agentCAS: agentCAS,
 		webApps:  webapp.NewStore(filepath.Join(cfg.DataDir, "web-apps")),
 		auth:     auth, csrf: csrf, staticMounts: staticMounts,
@@ -467,6 +473,7 @@ func (d *Node) RunListener(ctx context.Context, ln net.Listener, wrap func(http.
 	log.Printf("salp listening api=%s role=%s ipv6_gua=%v", ln.Addr().String(), d.cfg.Role, d.netProf.HasGlobalIPv6)
 	d.startSyncLoop(ctx)
 	d.startOfflineLoop(ctx)
+	d.startUpdateCheck(ctx)
 	err := srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
