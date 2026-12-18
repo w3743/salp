@@ -22,7 +22,8 @@ func TestServeConsoleStrictCSPAndGzipSizeBudget(t *testing.T) {
 		want string
 	}{
 		{"/", "text/html", "樽海鞘 Salp 控制台"},
-		{"/assets/app.css", "text/css", "--pri:"},
+		{"/assets/app.css", "text/css", "var(--pri)"},
+		{"/_salp/theme.css", "text/css", "--pri:"},
 		{"/assets/app.js", "application/javascript", "/api/fallback/recover"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)

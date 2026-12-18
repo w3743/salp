@@ -1,0 +1,32 @@
+:root {
+  color-scheme: light dark;
+  --radius: 6px;
+  --bg: #f6f7f9;
+  --surf: #ffffff;
+  --surf-2: #f0f2f5;
+  --bd: #e2e5ea;
+  --tx: #111827;
+  --muted: #6b7280;
+  --pri: #1d4ed8;
+  --pri-h: #1e40af;
+  --ok: #15803d;
+  --warn: #b45309;
+  --err: #b91c1c;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115;
+    --surf: #171a21;
+    --surf-2: #1f242d;
+    --bd: #2a303c;
+    --tx: #e5e7eb;
+    --muted: #9ca3af;
+    --pri: #3b82f6;
+    --pri-h: #2563eb;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+  }
+}
