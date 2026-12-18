@@ -37,6 +37,7 @@ jobs:
 
       - name: Build and package unified executables
         env:
+          SALP_UPDATE_ROOTS: ${{ vars.SALP_FALLBACK_ROOT_PUBLIC_KEYS }}
           SALP_VERSION: ${{ inputs.tag || github.ref_name }}
         run: |
           ./scripts/build-cross.sh dist/cross
