@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/w3743/salp/internal/agentcli"
 	startup "github.com/w3743/salp/pkg/autostart"
 	"github.com/w3743/salp/pkg/desktop"
 	"github.com/w3743/salp/pkg/node"
@@ -17,6 +18,9 @@ import (
 	"syscall"
 	"time"
 )
+
+// ReleaseUpdateRoots may be set at build time to comma-separated public keys.
+var ReleaseUpdateRoots string
 
 func Run(mode string, args []string, embedded string) int {
 	f := flag.NewFlagSet("salp "+mode, flag.ContinueOnError)
@@ -60,6 +64,10 @@ func Run(mode string, args []string, embedded string) int {
 		return fail(fmt.Errorf("config: %w", err))
 	}
 	cfg.Mode = mode
+	cfg.RunningVersion = agentcli.Version
+	if len(cfg.UpdateRootPublicKeys) == 0 && ReleaseUpdateRoots != "" {
+		cfg.UpdateRootPublicKeys = strings.Split(ReleaseUpdateRoots, ",")
+	}
 	if mode == "desktop" && *config == "" {
 		cfg.DataDir = filepath.Join(filepath.Dir(cfg.DataDir), "desktop")
 		cfg.Role = "leaf"

@@ -42,8 +42,7 @@ import (
 )
 
 // DefaultFallbackMirrors lists multi-provider free public static hosting endpoints
-// (Cloudflare Pages, GitHub Pages, GitLab Pages) polled ONLY when P2P self-update
-// is unreachable or manually forced via `salp update --fallback`.
+// (Cloudflare Pages, GitHub Pages, GitLab Pages) for signed release metadata.
 var DefaultFallbackMirrors = []string{
 	"https://salp-fallback.pages.dev/official-fallback-v2.json",
 	"https://salp-fallback.pages.dev/official-fallback.json",
@@ -73,20 +72,28 @@ type Config struct {
 	APIPort               int      `json:"api_port"`
 	DataDir               string   `json:"data_dir"`
 	RootPublicKeys        []string `json:"root_public_keys"`
-	AppRegistryURL        string   `json:"app_registry_url,omitempty"`
-	AdmissionCertFile     string   `json:"admission_cert_file,omitempty"`
-	AllowEdgeRelay        bool     `json:"allow_edge_relay,omitempty"`
-	AllowLAN              bool     `json:"allow_lan"`
-	MaxRelayRatio         float64  `json:"max_relay_ratio"`
-	CoreSequence          uint64   `json:"core_sequence"`
-	FallbackMirrors       []string `json:"fallback_mirrors"`
-	SyncPeers             []string `json:"sync_peers,omitempty"`
-	SyncIntervalSec       int      `json:"sync_interval_sec,omitempty"`
+
+	AppRegistryURL            string   `json:"app_registry_url,omitempty"`
+	AppRegistryRootPublicKeys []string `json:"app_registry_root_public_keys,omitempty"`
+
+	AdmissionCertFile    string   `json:"admission_cert_file,omitempty"`
+	AllowEdgeRelay       bool     `json:"allow_edge_relay,omitempty"`
+	AllowLAN             bool     `json:"allow_lan"`
+	MaxRelayRatio        float64  `json:"max_relay_ratio"`
+	UpdateRootPublicKeys []string `json:"update_root_public_keys,omitempty"`
+	DisableStartupUpdate bool     `json:"disable_startup_update,omitempty"`
+	RunningVersion       string   `json:"-"`
+	CoreSequence         uint64   `json:"core_sequence"`
+	FallbackMirrors      []string `json:"fallback_mirrors"`
+	SyncPeers            []string `json:"sync_peers,omitempty"`
+	SyncIntervalSec      int      `json:"sync_interval_sec,omitempty"`
 	// BridgeDestinations opts an edge relay in to exact public IPv6 host:port targets.
 	BridgeDestinations []string `json:"bridge_destinations,omitempty"`
 }
 
 type Node struct {
+	startupUpdater *updater.FallbackClient
+
 	fabric              transport.OverlayBackend
 	stopFabric          func()
 	privateStartFailure string
@@ -97,7 +104,10 @@ type Node struct {
 	privateCRL          *privateCRL
 	closing             bool
 
-	webApps      *appmgr.Store
+	webApps *appmgr.Store
+
+	appRegistryTrust *identity.TrustStore
+
 	imWorkspace  http.Handler
 	offlineAPI   http.HandlerFunc
 	pollOffline  func(context.Context) (int, error)
@@ -229,6 +239,10 @@ func New(cfg Config) (*Node, error) {
 	for _, r := range roots {
 		_ = trust.AddRoot(r)
 	}
+	appRegistryTrust, err := configureAppRegistryTrust(cfg, trust)
+	if err != nil {
+		return nil, err
+	}
 	store, err := mailbox.NewStore(filepath.Join(cfg.DataDir, "mailbox"))
 	if err != nil {
 		return nil, err
@@ -299,29 +313,32 @@ func New(cfg Config) (*Node, error) {
 	}
 
 	m := &Node{
+		startupUpdater: configureStartupUpdater(cfg, mirrors, chunkStore),
+
 		agentCAS: agentCAS,
 		webApps:  appmgr.NewStore(filepath.Join(cfg.DataDir, "web-apps")),
 		auth:     auth, csrf: csrf, staticMounts: staticMounts,
-		cfg:         cfg,
-		sealer:      seal,
-		ident:       ident,
-		manager:     manager,
-		mailbox:     store,
-		router:      rtr,
-		shaper:      shaper,
-		netProf:     netProf,
-		casStore:    casStore,
-		casSwarm:    casSwarm,
-		shell:       shell,
-		ledger:      ledgerSvc,
-		fallback:    fbClient,
-		trust:       trust,
-		community:   communityStore,
-		official:    officialStore,
-		revocations: revocationStore,
-		chunks:      chunkStore,
-		slots:       slotStore,
-		started:     time.Now(),
+		cfg:              cfg,
+		sealer:           seal,
+		ident:            ident,
+		manager:          manager,
+		mailbox:          store,
+		router:           rtr,
+		shaper:           shaper,
+		netProf:          netProf,
+		casStore:         casStore,
+		casSwarm:         casSwarm,
+		shell:            shell,
+		ledger:           ledgerSvc,
+		fallback:         fbClient,
+		trust:            trust,
+		appRegistryTrust: appRegistryTrust,
+		community:        communityStore,
+		official:         officialStore,
+		revocations:      revocationStore,
+		chunks:           chunkStore,
+		slots:            slotStore,
+		started:          time.Now(),
 	}
 	if cfg.NetworkName != "" {
 		if cfg.AdmissionCertFile == "" {
@@ -469,6 +486,7 @@ func (d *Node) RunListener(ctx context.Context, ln net.Listener, wrap func(http.
 	log.Printf("salp listening api=%s role=%s ipv6_gua=%v", ln.Addr().String(), d.cfg.Role, d.netProf.HasGlobalIPv6)
 	d.startSyncLoop(ctx)
 	d.startOfflineLoop(ctx)
+	d.startUpdateCheck(ctx)
 	err := srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil

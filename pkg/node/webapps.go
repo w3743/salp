@@ -1,19 +1,52 @@
 package node
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"html/template"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
-
-	"github.com/w3743/salp/plugins/webui"
 	"os"
 	"strings"
 
 	"github.com/w3743/salp/pkg/appmgr"
+	"github.com/w3743/salp/pkg/identity"
+	"github.com/w3743/salp/plugins/webui"
 )
+
+// A catalog is an independent authority, not a grant to sign admission,
+// legacy plugins or node updates. Do not fall back to the other root sets.
+func configureAppRegistryTrust(cfg Config, networkTrust *identity.TrustStore) (*identity.TrustStore, error) {
+	if cfg.AppRegistryURL == "" {
+		return nil, nil
+	}
+	roots := identity.NewTrustStore()
+	updateRoots := identity.NewTrustStore()
+	for _, encoded := range cfg.UpdateRootPublicKeys {
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(encoded))
+		if err == nil && len(raw) == ed25519.PublicKeySize {
+			_ = updateRoots.AddRoot(raw)
+		}
+	}
+	for _, encoded := range cfg.AppRegistryRootPublicKeys {
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(encoded))
+		if err != nil || len(raw) != ed25519.PublicKeySize {
+			return nil, errors.New("invalid app registry root public key")
+		}
+		key := ed25519.PublicKey(raw)
+		if networkTrust.IsTrustedRoot(key) || updateRoots.IsTrustedRoot(key) {
+			return nil, errors.New("app registry roots must be separate from network and software update roots")
+		}
+		_ = roots.AddRoot(key)
+	}
+	if len(roots.Roots()) < 3 || len(roots.Roots()) > 32 {
+		return nil, errors.New("the app registry requires between 3 and 32 distinct app registry roots")
+	}
+	return roots, nil
+}
 
 var webAppList = template.Must(template.New("apps").Parse(`<!doctype html>
 <html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Salp 应用中心</title>
@@ -108,7 +141,7 @@ func (d *Node) handleWebApps(w http.ResponseWriter, r *http.Request) {
 		var catalog []appmgr.RegistryEntry
 		var registryErr error
 		if d.cfg.AppRegistryURL != "" {
-			catalog, registryErr = appmgr.FetchRegistry(r.Context(), d.cfg.AppRegistryURL, d.trust)
+			catalog, registryErr = appmgr.FetchRegistry(r.Context(), d.cfg.AppRegistryURL, d.appRegistryTrust)
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = webAppList.Execute(w, struct {
@@ -192,7 +225,7 @@ func (d *Node) handleWebApps(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "app is unavailable", 400)
 				return
 			}
-			if _, err := d.webApps.InstallFromRegistry(r.Context(), d.cfg.AppRegistryURL, id, d.trust); err != nil {
+			if _, err := d.webApps.InstallFromRegistry(r.Context(), d.cfg.AppRegistryURL, id, d.appRegistryTrust); err != nil {
 				if errors.Is(err, appmgr.ErrExists) {
 					http.Error(w, "app is already installed", 409)
 					return

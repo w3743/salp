@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -13,9 +14,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/w3743/salp/pkg/appmgr"
 	"github.com/w3743/salp/pkg/gateway"
+	"github.com/w3743/salp/pkg/identity"
 )
 
 func TestSignedWebAppDesktopLifecycle(t *testing.T) {
@@ -134,5 +137,65 @@ func TestSignedWebAppDesktopLifecycle(t *testing.T) {
 	expect(request(app+"/", "127.0.0.1:12345"), 404)
 	if _, err := appmgr.NewStore(dir).Open("hello"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("app remained on disk: %v", err)
+	}
+}
+
+func TestAppRegistryDedicatedTrust(t *testing.T) {
+	generate := func() ([]string, []ed25519.PrivateKey) {
+		t.Helper()
+		var roots []string
+		var keys []ed25519.PrivateKey
+		for i := 0; i < 3; i++ {
+			pub, key, err := ed25519.GenerateKey(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			roots = append(roots, base64.RawURLEncoding.EncodeToString(pub))
+			keys = append(keys, key)
+		}
+		return roots, keys
+	}
+	catalog, catalogKeys := generate()
+	admission, admissionKeys := generate()
+	release, releaseKeys := generate()
+	cfg := Config{
+		AppRegistryURL:       "https://example.org/registry.json",
+		UpdateRootPublicKeys: release,
+	}
+	network := identity.NewTrustStore()
+	for _, k := range admissionKeys {
+		if err := network.AddRoot(k.Public().(ed25519.PublicKey)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, roots := range [][]string{nil, admission, release, {catalog[0], catalog[0], catalog[1]}, {"malformed"}} {
+		cfg.AppRegistryRootPublicKeys = roots
+		if _, err := configureAppRegistryTrust(cfg, network); err == nil {
+			t.Fatalf("accepted invalid or overlapping catalog roots: %v", roots)
+		}
+	}
+	cfg.AppRegistryRootPublicKeys = catalog
+	store, err := configureAppRegistryTrust(cfg, network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	r := appmgr.SignedRegistry{Registry: appmgr.Registry{Format: 1, Expires: now.Add(time.Hour).Unix()}}
+	payload, err := r.Registry.SigningBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign := func(keys []ed25519.PrivateKey) {
+		r.Signatures = [][]byte{ed25519.Sign(keys[0], payload), ed25519.Sign(keys[1], payload)}
+	}
+	for _, keys := range [][]ed25519.PrivateKey{admissionKeys, releaseKeys} {
+		sign(keys)
+		if err := appmgr.VerifyRegistry(r, store, now); err == nil {
+			t.Fatal("accepted a registry signed by a different authority")
+		}
+	}
+	sign(catalogKeys)
+	if err := appmgr.VerifyRegistry(r, store, now); err != nil {
+		t.Fatal(err)
 	}
 }

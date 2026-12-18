@@ -67,6 +67,7 @@ jobs:
 
       - name: Build static CAS mirror tree and fallback manifest
         env:
+          SALP_UPDATE_ROOTS: ${{ vars.SALP_FALLBACK_ROOT_PUBLIC_KEYS }}
           REL_TAG: ${{ steps.meta.outputs.tag }}
           REL_VER: ${{ steps.meta.outputs.version }}
           REL_SEQ: ${{ steps.meta.outputs.sequence }}
