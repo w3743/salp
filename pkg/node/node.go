@@ -30,6 +30,7 @@ import (
 	"github.com/w3743/salp/pkg/mailbox"
 	"github.com/w3743/salp/pkg/pluginhost"
 	"github.com/w3743/salp/pkg/pluginhost/pb"
+	"github.com/w3743/salp/pkg/pluginhost/webapp"
 	"github.com/w3743/salp/pkg/routing"
 	"github.com/w3743/salp/pkg/sealer"
 	"github.com/w3743/salp/pkg/transport"
@@ -95,6 +96,7 @@ type Node struct {
 	privateCRL          *privateCRL
 	closing             bool
 
+	webApps      *webapp.Store
 	imWorkspace  http.Handler
 	offlineAPI   http.HandlerFunc
 	pollOffline  func(context.Context) (int, error)
@@ -297,6 +299,7 @@ func New(cfg Config) (*Node, error) {
 
 	m := &Node{
 		agentCAS: agentCAS,
+		webApps:  webapp.NewStore(filepath.Join(cfg.DataDir, "web-apps")),
 		auth:     auth, csrf: csrf, staticMounts: staticMounts,
 		cfg:         cfg,
 		sealer:      seal,
@@ -554,6 +557,7 @@ func (d *Node) consoleMux() http.Handler {
 		mux.Handle("/p", d.shell)
 		mux.Handle("/p/", d.shell)
 	}
+	mux.HandleFunc("/apps/", d.handleWebApps)
 	mux.HandleFunc("/api/status", d.handleStatus)
 	mux.HandleFunc("/api/settings", d.handleDesktopSettings)
 	mux.HandleFunc("/api/settings/autostart", d.handleDesktopSettings)
