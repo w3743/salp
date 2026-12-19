@@ -65,11 +65,25 @@ or port has not been verified. The preview does not change firewall rules.
 ### Test boundaries
 
 Windows AMD64 and ARM64 each passed interface selection and a local TCP dial
-on the fallback port with TCP 11010 already in use. Cross-host TCP timed out
-in both directions. Two-host UDP discovery, private admission and authenticated
-traffic remain unverified. In the ARM64 SSH test session Windows denied DPAPI
-protection. Use an interactive session with a working user profile for the
-full node test. Do not disable identity protection.
+on the fallback port with TCP 11010 already in use. Cross-host TCP initially timed out. With temporary private-profile
+inbound rules limited to the test executable and ARM64 peer on the AMD64
+owner, UDP discovery on 17913 found the expected endpoint and the overlay
+exchanged ping/pong on the fallback listener. A separate run verified
+device-bound invitation import, mutual TLS and a signed private probe.
+The test firewall rules were removed afterward.
+
+These are two-host test results with disposable in-memory identities.
+The guest ran under SSH, where Windows denied DPAPI protection. Full desktop
+enrollment, restart persistence and IM delivery still require interactive
+testing. Do not disable identity protection.
+
+To reproduce with Windows node test binaries, run only TestLANTransportPair
+with verbose output and a bounded timeout. Set SALP_LAN_PROBE to listen on
+the owner and to the expected LAN IPv4:port on the guest. Enable
+SALP_TEST_DISCOVERY=1 on both to require the discovered address to match.
+With SALP_TEST_PAIRING=1 on both, use a trusted harness to forward the value
+after DEVICE from guest stdout to owner stdin, then the value after INVITE
+back to guest stdin. Never retain these lines in logs. Check both exit codes.
 
 ## Across routers: use the shared Salp fabric
 

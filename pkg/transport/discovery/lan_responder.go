@@ -45,7 +45,7 @@ func (b *replyBudget) allow(now time.Time, ip netip.Addr) bool {
 	return true
 }
 
-func serveQueries(ctx context.Context, c *net.UDPConn, local netip.Prefix, port uint16, window time.Duration) error {
+func serveQueries(ctx context.Context, c discoverySocket, local netip.Prefix, port uint16, window time.Duration) error {
 	defer c.Close()
 	if err := ctx.Err(); err != nil {
 		return err

@@ -35,8 +35,15 @@ func ScanLAN(ctx context.Context, local netip.Prefix) ([]netip.AddrPort, error) 
 	return p.scan(ctx, conn, target, 3*time.Second)
 }
 
+type discoverySocket interface {
+	Close() error
+	SetDeadline(time.Time) error
+	ReadFromUDPAddrPort([]byte) (int, netip.AddrPort, error)
+	WriteToUDPAddrPort([]byte, netip.AddrPort) (int, error)
+}
+
 // scan takes ownership of conn. A fixed deadline also bounds noisy rounds.
-func (p *LANProbe) scan(ctx context.Context, conn *net.UDPConn, target netip.AddrPort, window time.Duration) ([]netip.AddrPort, error) {
+func (p *LANProbe) scan(ctx context.Context, conn discoverySocket, target netip.AddrPort, window time.Duration) ([]netip.AddrPort, error) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
