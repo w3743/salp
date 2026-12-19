@@ -2,57 +2,48 @@
   'use strict';
   const $ = id => document.getElementById(id);
   let csrf;
-  async function json(path, options) {
-    const res = await fetch(path, options);
-    if (!res.ok) throw new Error((await res.text()).trim());
-    return res.json();
+  const show = m => { const o = $('network-result'); o.textContent = m || ''; o.classList.toggle('hidden', !m); };
+  async function req(p, o) {
+    const r = await fetch(p, o);
+    if (!r.ok) throw new Error((await r.text()).trim() || `HTTP ${r.status}`);
+    return r.json();
   }
   async function refresh() {
-    const st = await json('/api/status');
-    $('network-new').classList.toggle('hidden', st.joined);
-    $('network-fabric').classList.toggle('hidden', st.fabric_ready);
-    $('network-create').classList.toggle('hidden', !st.fabric_ready);
-    for (const id of ['network-owner', 'network-revoke']) $(id).classList.toggle('hidden', !st.network_owner || st.network_start_failed);
-    $('network-check').classList.toggle('hidden', !st.private_network || st.network_owner || st.network_start_failed);
-    if (st.network_start_failed) $('network-result').textContent = '入网配置已保留，网络未启动：' + st.network_start_failure;
+    const s = await req('/api/status');
+    $('network-new').classList.toggle('hidden', s.joined);
+    $('network-fabric').classList.toggle('hidden', s.fabric_ready);
+    $('network-create').classList.toggle('hidden', !s.fabric_ready);
+    for (const id of ['network-owner', 'network-revoke']) $(id).classList.toggle('hidden', !s.network_owner || s.network_start_failed);
+    $('network-check').classList.toggle('hidden', !s.private_network || s.network_owner || s.network_start_failed);
+    if (s.network_start_failed) { $('network-state').textContent = '状态：未启动'; show('网络未启动：' + s.network_start_failure); }
+    else if (s.joined) $('network-state').textContent = '状态：已入网 ' + (s.network || '') + (s.network_owner ? '（建网人）' : '');
+    else $('network-state').textContent = s.fabric_ready ? '状态：底网就绪，可创建或加入私网。' : '状态：请先完成步骤 1 配置底网。';
   }
-  async function init() {
-    csrf = (await json('/api/settings', {headers: {'X-Salp-Console': '1'}, cache: 'no-store'})).csrf;
-    await refresh();
-  }
-  const ready = init().catch(err => { $('network-result').textContent = err.message; });
-  $('network-setup').addEventListener('submit', async (e) => {
+  const ready = req('/api/settings', {headers: {'X-Salp-Console': '1'}, cache: 'no-store'}).then(d => { csrf = d.csrf; return refresh(); }).catch(e => show(e.message));
+  $('network-copy').addEventListener('click', async () => {
+    const v = $('network-code').value;
+    if (!v) return;
+    try { await navigator.clipboard.writeText(v); show('已复制到剪贴板。'); }
+    catch { $('network-code').select(); show('已选中，请按 Ctrl+C 复制。'); }
+  });
+  $('network-setup').addEventListener('submit', async e => {
     e.preventDefault();
     await ready;
     if (!csrf) return;
-    const form = e.target, button = e.submitter || form.querySelector('button'), output = $('network-result'), code = $('network-code');
-    if (form.id === 'network-revoke' && !confirm('永久撤销此设备的私网访问？')) return;
-    if (button) button.disabled = true;
-    output.textContent = '正在处理…';
-    code.value = '';
-    code.classList.add('hidden');
+    const f = e.target, b = e.submitter || f.querySelector('button'), c = $('network-code'), w = $('network-code-wrap');
+    if (f.id === 'network-revoke' && !confirm('永久撤销此设备访问？')) return;
+    if (b) b.disabled = true;
+    show('处理中…'); c.value = ''; w.classList.add('hidden');
     try {
-      const res = await json(form.dataset.endpoint, {
-        method: 'POST', headers: {'Content-Type': 'application/json', 'X-Salp-CSRF': csrf},
-        body: JSON.stringify(Object.fromEntries(new FormData(form)))
-      });
-      code.value = res.device_code || res.invite_code || '';
-      code.classList.toggle('hidden', !code.value);
-      if (code.value) { code.select(); output.textContent = '请复制下面的代码发给对方。'; }
-      else if (res.revoked) {
-        form.reset();
-        output.textContent = '已撤销设备。其他成员同步后会拒绝其新连接。';
-      } else if (res.configured) {
-        form.reset();
-        await refresh();
-        output.textContent = '已保存中继设置，可以创建或加入网络。';
-      } else if (res.joined) {
-        form.reset();
-        output.textContent = '已保存入网配置并启动。对端是否可达，请用连接测试确认。';
-        await refresh();
-      } else output.textContent = res.connected ? '已与建网设备建立加密连接。' : '暂未连到建网设备，请检查对端在线和地址可达。';
-    } catch (err) { output.textContent = err.message; }
-    finally { if (button) button.disabled = false; }
+      const r = await req(f.dataset.endpoint, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Salp-CSRF': csrf}, body: JSON.stringify(Object.fromEntries(new FormData(f)))});
+      c.value = r.device_code || r.invite_code || '';
+      w.classList.toggle('hidden', !c.value);
+      if (c.value) { c.select(); show('已生成，点击“一键复制”发给对方。'); }
+      else if (r.revoked) { f.reset(); show('已撤销该设备。'); }
+      else if (r.configured) { f.reset(); await refresh(); show('中继已启用，现在可创建或加入私网。'); }
+      else if (r.joined) { f.reset(); show('已保存并启动，可用下方测试连接。'); await refresh(); }
+      else show(r.connected ? '已与建网设备建立加密连接。' : '暂未连到建网设备，请检查对端在线与中继。');
+    } catch (err) { show(err.message); }
+    finally { if (b) b.disabled = false; }
   });
-
 })();

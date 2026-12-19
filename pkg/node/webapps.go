@@ -13,23 +13,23 @@ import (
 )
 
 var webAppList = template.Must(template.New("apps").Parse(`<!doctype html>
-<html lang="zh-CN"><meta charset=utf-8><title>Salp Web 应用</title>
-<style>body{max-width:42rem;margin:3rem auto;padding:0 1rem;font:16px system-ui}label{display:block;margin:.7rem 0}input[type=text]{width:min(42rem,100%)}li{margin:.8rem 0}li form{display:inline;margin-left:1rem}</style>
-<p><a href="/">‹ Salp 控制台</a></p><h1>签名 Web 应用</h1>
-<p>下载应用包后，从独立可信的渠道核对发布者公钥。验签通过才会安装。</p>
-<form method=post action="/apps/install" enctype="multipart/form-data">
-<input type=hidden name=csrf value="{{.CSRF}}">
-<label>应用包 <input type=file name=package accept=".json,application/json" required></label>
-<label>发布者 Ed25519 公钥（64 个十六进制字符） <input type=text name=publisher minlength=64 maxlength=64 required autocomplete=off></label>
-<button>验签并安装</button></form>
-<h2>已安装</h2><ul>{{range .Apps}}<li><a href="/apps/open/{{.ID}}">{{.Name}}</a> <small>{{.Version}}</small>
-<form method=post action="/apps/remove"><input type=hidden name=csrf value="{{$.CSRF}}"><input type=hidden name=id value="{{.ID}}"><button>卸载</button></form></li>{{else}}<li>还未安装应用</li>{{end}}</ul></html>`))
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Salp · 签名 Web 应用</title>
+<style>:root{--bg:#f6f7f9;--surf:#fff;--surf-2:#f0f2f5;--bd:#e2e5ea;--tx:#111827;--muted:#6b7280;--pri:#1d4ed8;--pri-h:#1e40af;--err:#b91c1c;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--surf:#171a21;--surf-2:#1f242d;--bd:#2a303c;--tx:#e5e7eb;--muted:#9ca3af;--pri:#3b82f6;--pri-h:#2563eb;--err:#ef4444}}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 var(--sans)}.wrap{max-width:680px;margin:24px auto;padding:0 16px;display:flex;flex-direction:column;gap:14px}.head{display:flex;align-items:center;justify-content:space-between;gap:12px}h1{margin:0;font-size:16px}h2{margin:0 0 10px;font-size:14px}.panel{background:var(--surf);border:1px solid var(--bd);border-radius:6px;padding:14px 16px}.muted{color:var(--muted);font-size:12px;margin:0 0 12px}label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}input[type=text],input[type=file]{width:100%;border:1px solid var(--bd);background:var(--surf);color:var(--tx);border-radius:5px;padding:7px 9px;font:inherit}input[type=text]{font-family:var(--mono);font-size:12px}.btn{display:inline-block;border:1px solid var(--bd);background:var(--surf);color:var(--tx);border-radius:5px;padding:6px 12px;font:inherit;cursor:pointer;text-decoration:none}.btn:hover{background:var(--surf-2)}.btn-pri{background:var(--pri);border-color:var(--pri);color:#fff;margin-top:12px}.btn-pri:hover{background:var(--pri-h)}.btn-err{color:var(--err);border-color:var(--err);padding:4px 9px;font-size:12px}ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 12px;border:1px solid var(--bd);border-radius:5px}li a{color:var(--pri);font-weight:600;text-decoration:none}li a:hover{text-decoration:underline}li small{color:var(--muted);font-family:var(--mono);margin-left:6px}.empty{justify-content:center;color:var(--muted);border-style:dashed}</style></head>
+<body><main class="wrap"><div class="head"><h1>签名 Web 应用</h1><a class="btn" href="/">返回控制台</a></div>
+<section class="panel"><h2>安装新应用</h2><p class="muted">下载应用包后，请从独立可信渠道核对发布者公钥，验签通过后才会安装。</p>
+<form method="post" action="/apps/install" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label>应用包（.json）</label><input type="file" name="package" accept=".json,application/json" required>
+<label>发布者 Ed25519 公钥（64 位十六进制）</label><input type="text" name="publisher" minlength="64" maxlength="64" placeholder="64 位十六进制公钥" required autocomplete="off">
+<button class="btn btn-pri">验签并安装</button></form></section>
+<section class="panel"><h2>已安装应用</h2><ul>{{range .Apps}}<li><div><a href="/apps/open/{{.ID}}">{{.Name}}</a><small>{{.Version}}</small></div>
+<form method="post" action="/apps/remove"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><button class="btn btn-err">卸载</button></form></li>{{else}}<li class="empty">还未安装签名 Web 应用</li>{{end}}</ul></section></main></body></html>`))
 
 var webAppFrame = template.Must(template.New("app").Parse(`<!doctype html>
-<html lang="zh-CN"><meta charset=utf-8><title>{{.Name}} · Salp</title>
-<style>body{margin:0;font:16px system-ui}header{padding:.8rem 1rem;background:#e7edf8}iframe{width:100%;height:85vh;border:0}</style>
-<header><a href="/apps/">‹ Web 应用</a> · {{.Name}} {{.Version}} · 第三方应用</header>
-<iframe sandbox referrerpolicy="no-referrer" title="{{.Name}}" srcdoc="{{.HTML}}"></iframe></html>`))
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Name}} · Salp</title>
+<style>:root{--bg:#f6f7f9;--surf:#fff;--bd:#e2e5ea;--tx:#111827;--muted:#6b7280;--pri:#1d4ed8}@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--surf:#171a21;--bd:#2a303c;--tx:#e5e7eb;--muted:#9ca3af;--pri:#3b82f6}}*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;display:flex;flex-direction:column}header{padding:10px 16px;background:var(--surf);border-bottom:1px solid var(--bd);display:flex;align-items:center;justify-content:space-between;gap:12px}header a{color:var(--pri);text-decoration:none}header a:hover{text-decoration:underline}.meta{color:var(--muted);font-size:12px}iframe{flex:1;width:100%;border:0;background:#fff}</style></head>
+<body><header><div><a href="/apps/">‹ Web 应用</a> · <strong>{{.Name}}</strong> <span class="meta">{{.Version}}</span></div><span class="meta">第三方沙箱应用</span></header>
+<iframe sandbox referrerpolicy="no-referrer" title="{{.Name}}" srcdoc="{{.HTML}}"></iframe></body></html>`))
 
 func (d *Node) handleWebApps(w http.ResponseWriter, r *http.Request) {
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)

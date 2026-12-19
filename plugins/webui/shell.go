@@ -198,14 +198,25 @@ func bannerColor(t pb.TrustTier) string {
 func (s *Shell) renderDirectory(w http.ResponseWriter) {
 	mounted := s.ListMounted()
 	var rows strings.Builder
-	for _, m := range mounted {
-		rows.WriteString(fmt.Sprintf(`<li><a href="/p/%s/">%s</a> <span class="%s">%s</span></li>`,
-			html.EscapeString(m.PluginID),
-			html.EscapeString(m.Name),
-			TierBadgeClass(m.TrustTier),
-			html.EscapeString(TierLabel(m.TrustTier)),
-		))
+	if len(mounted) == 0 {
+		rows.WriteString(`<div class="empty">当前暂无已挂载的插件工作区。</div>`)
+	} else {
+		for _, m := range mounted {
+			badge := "b-warn"
+			if m.TrustTier == pb.TrustTier_TRUST_TIER_OFFICIAL {
+				badge = "b-ok"
+			} else if m.TrustTier == pb.TrustTier_TRUST_TIER_REVOKED {
+				badge = "b-err"
+			}
+			rows.WriteString(fmt.Sprintf(`<div class="item"><div><strong>%s</strong> <span class="badge %s">%s</span> <span class="muted small mono">%s</span></div><a class="btn btn-sm btn-primary" href="/p/%s/">打开</a></div>`,
+				html.EscapeString(m.Name),
+				badge,
+				html.EscapeString(TierLabel(m.TrustTier)),
+				html.EscapeString(m.PluginID),
+				html.EscapeString(m.PluginID),
+			))
+		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = fmt.Fprintf(w, "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Salp 插件工作区</title></head><body><h1>已挂载插件路由</h1><ul>%s</ul></body></html>", rows.String())
+	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Salp · 插件工作区</title><link rel="stylesheet" href="/assets/app.css"></head><body><main class="setup-wrap"><div class="panel-head"><h1>已挂载插件工作区</h1><a class="btn btn-sm" href="/">返回控制台</a></div><section class="panel"><div class="list">%s</div></section></main></body></html>`, rows.String())
 }

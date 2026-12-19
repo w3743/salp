@@ -131,6 +131,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		e := envelope{OK: code == 0, Command: cmd, Data: data, Error: problem, Meta: metadata{Version, time.Since(start).Milliseconds(), opt.dry}}
 		if opt.human && code != 0 {
 			fmt.Fprintf(stderr, "%s: %s\n", problem.Code, problem.Message)
+			if problem.Hint != "" {
+				fmt.Fprintf(stderr, "提示: %s\n", problem.Hint)
+			}
 			return code
 		}
 		var outputErr error
@@ -155,6 +158,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	commands := registry()
 	if opt.sub["help"] != "" || len(pos) == 1 && pos[0] == "help" {
+		if opt.human {
+			printHumanHelp(stdout, commands)
+			return 0
+		}
 		return emit(0, map[string]any{"commands": commands}, nil)
 	}
 	if len(pos) == 0 {
@@ -313,4 +320,26 @@ func httpFault(status int, scope string) (int, *fault) {
 	default:
 		return 1, &fault{"NODE_ERROR", "unexpected response from the local node", false, "Check the node logs."}
 	}
+}
+
+func printHumanHelp(w io.Writer, commands []command) {
+	fmt.Fprintln(w, "樽海鞘 Salp — 无中心网络基础设施与插件平台")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "常用启动方式：")
+	fmt.Fprintln(w, "  salp                        启动桌面模式并打开本地控制台")
+	fmt.Fprintln(w, "  salp desktop [--no-browser] 启动桌面节点与系统托盘")
+	fmt.Fprintln(w, "  salp serve [flags]          以服务端/后台模式运行节点")
+	fmt.Fprintln(w, "  salp mcp                    启动 MCP 标准输入输出接口")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "本地节点管理命令（支持 --json 输出结构化结果）：")
+	for _, c := range commands {
+		scope := ""
+		if c.Scope != "" {
+			scope = " [" + c.Scope + "]"
+		}
+		fmt.Fprintf(w, "  salp %-36s%s\n", c.Usage, scope)
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "常用选项：--api <url>  --token <token>  --dry-run  --json  --human")
+	fmt.Fprintln(w, "示例：salp status --human  或  salp schema --json")
 }

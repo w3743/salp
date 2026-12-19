@@ -1,34 +1,44 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Salp · 私有网络</title><link rel="stylesheet" href="/assets/app.css"><script defer src="/assets/network.js"></script></head>
-<body><main class="main"><p><a href="/">返回控制台</a></p>
-<div class="panel" id="network-setup">
-        <h2>私有网络</h2>
-        <div id="network-new" class="hidden">
-          <form id="network-fabric" data-endpoint="/api/network/fabric" class="hidden">
-            <details><summary>跨网：配置公共或自建中继</summary>
-              <p class="small">创建私网前先连接共享底网。每行一条 URI，最多 5 条；双方至少共用一个可达中继。公共和自建中继均接入同一张底网，私网独立验证成员。中继可见连接元数据。</p>
-              <textarea class="input" name="relays" aria-label="中继 URI 列表" placeholder="tcp://relay.example:11010" required></textarea>
-              <input class="input" name="ipv4" placeholder="虚拟 IPv4（可选）">
-              <button class="btn">启用中继</button>
-            </details>
-          </form>
-          <form id="network-create" data-endpoint="/api/network/create" class="row"><input class="input grow" name="network_name" placeholder="网络名称" required><button class="btn btn-primary">创建网络</button></form>
-          <p class="small">或把本机设备码发给网络所有者，再粘贴对方发回的邀请。</p>
-          <form data-endpoint="/api/network/device"><button class="btn">生成本机设备码</button></form>
-          <form data-endpoint="/api/join" class="row"><input class="input grow" name="invite" placeholder="SALP-PRIVATE1:…" autocomplete="off" required><button class="btn btn-primary">加入网络</button></form>
-        </div>
-        <form id="network-owner" data-endpoint="/api/invite/create" class="hidden">
-          <p class="small">发出绑定对方设备的邀请。请保持本机在线，并确保对方已配置共享底网。</p>
-          <div class="row"><input class="input grow" name="device_code" placeholder="对方的设备码" required><button class="btn">生成邀请</button></div>
-        </form>
-        <form id="network-revoke" data-endpoint="/api/network/revoke" class="hidden">
-          <details><summary>撤销设备</summary>
-            <input class="input" name="device_code" placeholder="要撤销的设备码" required>
-            <button class="btn">撤销该设备</button>
-          </details>
-        </form>
-        <form id="network-check" data-endpoint="/api/network/probe" class="hidden"><button class="btn">测试和建网设备的连接</button></form>
-        <output id="network-result" class="note" aria-live="polite"></output>
-        <textarea id="network-code" class="input hidden" aria-label="设备码或邀请" readonly></textarea>
-      </div></main></body></html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Salp · 私有网络</title><link rel="stylesheet" href="/assets/app.css"><script defer src="/assets/network.js"></script></head>
+<body><main class="setup-wrap">
+  <div class="panel-head"><h1>私有网络向导</h1><a class="btn btn-sm" href="/">返回控制台</a></div>
+  <div class="panel" id="network-setup">
+    <p class="muted small" id="network-state">读取状态中…</p>
+    <div id="network-new" class="list hidden">
+      <form id="network-fabric" data-endpoint="/api/network/fabric" class="step hidden">
+        <div class="step-head"><span class="step-num">1</span>配置底网中继（跨网必选）</div>
+        <p class="muted small">每行一条 URI（最多 5 条），双方共用至少一个可达中继。</p>
+        <textarea class="input mono" name="relays" rows="3" placeholder="tcp://relay.example:11010" required></textarea>
+        <input class="input mono" name="ipv4" placeholder="虚拟 IPv4（可选）">
+        <div class="row right-align"><button class="btn btn-primary">启用中继</button></div>
+      </form>
+      <div id="network-create" class="step hidden">
+        <div class="step-head"><span class="step-num">2</span>创建私有网络</div>
+        <form data-endpoint="/api/network/create" class="row"><input class="input grow" name="network_name" placeholder="网络名称" required><button class="btn btn-primary">创建</button></form>
+      </div>
+      <div class="step">
+        <div class="step-head"><span class="step-num">2</span>或加入私有网络</div>
+        <form data-endpoint="/api/network/device"><button class="btn">生成本机设备码</button></form>
+        <form data-endpoint="/api/join" class="row"><input class="input grow mono" name="invite" placeholder="粘贴邀请码 SALP-PRIVATE1:…" autocomplete="off" required><button class="btn btn-primary">加入</button></form>
+      </div>
+    </div>
+    <div class="list">
+      <form id="network-owner" data-endpoint="/api/invite/create" class="step hidden">
+        <div class="step-head">邀请新设备</div>
+        <div class="row"><input class="input grow mono" name="device_code" placeholder="对方设备码" required><button class="btn btn-primary">生成邀请</button></div>
+      </form>
+      <form id="network-check" data-endpoint="/api/network/probe" class="step hidden"><button class="btn btn-primary">测试与建网设备的连接</button></form>
+      <form id="network-revoke" data-endpoint="/api/network/revoke" class="hidden">
+        <details class="step"><summary class="step-head">撤销设备（高级）</summary>
+          <div class="row top-gap"><input class="input grow mono" name="device_code" placeholder="要撤销的设备码" required><button class="btn btn-danger">撤销</button></div>
+        </details>
+      </form>
+    </div>
+    <output id="network-result" class="note hidden" aria-live="polite"></output>
+    <div id="network-code-wrap" class="top-gap hidden">
+      <textarea id="network-code" class="input mono" rows="3" readonly></textarea>
+      <div class="row right-align top-gap"><button type="button" class="btn btn-sm btn-primary" id="network-copy">一键复制</button></div>
+    </div>
+  </div>
+</main></body></html>

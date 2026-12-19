@@ -4,9 +4,10 @@
   const $ = (id) => document.getElementById(id);
   const state = { view: 'overview', marketTab: 'official', peerId: '', mounted: new Map(), settings: null, app: null, grantId: '', grantCaps: [] };
   const TITLES = { overview: '总览与入网', plugins: '插件与应用', market: '市场与更新', network: '网络与运维', settings: '系统设置', app: '应用工作区' };
-  const ROLE_MAP = { leaf: '终端 (leaf)', edge_relay: '边缘超级节点 (edge_relay)', core_seed: '核心引导 (core_seed)' };
+  const ROLE_MAP = { leaf: '普通节点 (leaf)', edge_relay: '中继节点 (edge_relay)', core_seed: '引导节点 (core_seed)' };
   const TIER_MAP = { 1: ['推荐', 'b-ok'], 2: ['社区', 'b-warn'], 3: ['已撤销', 'b-err'] };
   const RT_MAP = { 1: '内置', 2: 'WASM 沙箱', 3: '原生 IPC' };
+  const ACT_MAP = { enable: '已启用', disable: '已停用', start: '已启动', stop: '已停止', remove: '已卸载' };
 
   function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -82,15 +83,21 @@
   }
 
   // --- Navigation ---
+  function syncNavActive() {
+    document.querySelectorAll('#nav-list .nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
+    document.querySelectorAll('#nav-plugins .nav-btn').forEach((b) => b.classList.toggle('active', state.view === 'app' && b.dataset.app === state.app));
+  }
+
   function switchView(v) {
     if (v !== 'app' && state.view === 'app') {
       $('plugin-frame').removeAttribute('src');
+      $('app-loading').classList.add('hidden');
       state.app = null;
       history.replaceState(null, '', location.pathname + location.search);
     }
     state.view = v;
     $('view-title').textContent = TITLES[v] || v;
-    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+    syncNavActive();
     document.querySelectorAll('.view').forEach((s) => s.classList.toggle('hidden', s.id !== 'view-' + v));
     loadCurrent();
   }
@@ -109,21 +116,34 @@
       api('/api/mounted-plugins').catch(() => ({ plugins: [] }))
     ]);
     state.peerId = st.peer_id || '';
-    $('hdr-dot').className = st.joined ? 'dot ok' : 'dot';
+    $('hdr-dot').className = st.network_start_failed ? 'dot err' : (st.joined ? 'dot ok' : 'dot');
     $('hdr-role').textContent = ROLE_MAP[st.role] || st.role || '在线';
     $('hdr-peer').textContent = state.peerId || '—';
+
+    if (st.network_start_failed) {
+      $('overview-headline').textContent = '网络未正常启动';
+      $('overview-sub').textContent = st.network_start_failure || '请检查私网配置';
+    } else if (st.joined) {
+      $('overview-headline').textContent = `已连接到网络：${st.network || '默认网络'}`;
+      $('overview-sub').textContent = `已挂载 ${(mounted.plugins || []).length} 个应用`;
+    } else {
+      $('overview-headline').textContent = '节点已就绪，尚未入网';
+      $('overview-sub').textContent = '可创建/加入私网，或直接打开应用';
+    }
 
     renderKV($('overview-kv'), [
       ['节点角色', ROLE_MAP[st.role] || st.role],
       ['所属网络', st.network || '尚未入网'],
       ['公网 IPv6', st.has_global_ipv6 ? (st.is_dual_stack ? '双栈可用' : '仅 IPv6') : '未检测到'],
       ['已安装插件', String(st.plugins ?? 0)],
-      ['盲信箱积压', String(st.mailbox ?? 0)],
+      ['离线消息暂存', String(st.mailbox ?? 0)],
       ['运行时长', fmtUptime(st.uptime_secs)],
       ['监听地址', st.listen_addr || '—', 'mono']
     ]);
 
-    $('network-entry').classList.toggle('hidden', st.mode !== 'desktop' || (st.joined && !st.private_network));
+    const entry = $('network-entry');
+    entry.classList.toggle('hidden', st.mode !== 'desktop' || (st.joined && !st.private_network));
+    entry.textContent = st.private_network ? '管理私有网络' : '创建或加入私有网络';
     renderMounted(mounted);
   }
 
@@ -137,7 +157,7 @@
 
   function openApp(id) {
     const item = state.mounted.get(id);
-    if (!item) return notify('该插件没有可打开的界面。', true);
+    if (!item) return notify('暂无可打开界面', true);
     const frame = $('plugin-frame');
     frame.removeAttribute('src');
     // Never give community content access to the console origin. Scripts are
@@ -146,6 +166,7 @@
     $('app-name').textContent = item.name || id;
     $('app-source').replaceWith(Object.assign(tierBadge(item), { id: 'app-source' }));
     $('app-new-tab').href = '/' + appHash(id);
+    $('app-loading').classList.remove('hidden');
     state.app = id;
     history.replaceState(null, '', '/' + appHash(id));
     frame.src = appPath(id);
@@ -168,13 +189,14 @@
     for (const item of items) {
       const id = item.plugin_id;
       const name = item.name || id;
-      nav.appendChild(h('button', { class: 'nav-btn', type: 'button', onclick: () => openApp(id) }, name, ' ', tierBadge(item)));
+      nav.appendChild(h('button', { class: 'nav-btn', type: 'button', 'data-app': id, onclick: () => openApp(id) }, name, ' ', tierBadge(item)));
       list.appendChild(h('article', { class: 'item plugin-card' },
         h('div', null, h('strong', null, name), ' ', tierBadge(item), ' ', h('span', { class: 'muted small mono' }, item.version || '')),
         h('div', { class: 'row' },
           h('button', { class: 'btn btn-sm btn-primary', type: 'button', onclick: () => openApp(id) }, '直接打开'),
           h('a', { class: 'btn btn-sm', href: '/' + appHash(id), target: '_blank', rel: 'noopener noreferrer' }, '新窗口'))));
     }
+    syncNavActive();
   }
 
   async function loadPlugins() {
@@ -195,10 +217,8 @@
       const [tl, tc] = TIER_MAP[p.trust_tier] || ['未知', ''];
       const caps = p.granted_capabilities || [];
       const acts = [];
-      acts.push(h('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: () => openApp(id) }, '打开'));
+      if (state.mounted.has(id)) acts.push(h('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: () => openApp(id) }, '打开'));
       acts.push(h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pluginAction(id, p.enabled ? 'disable' : 'enable') }, p.enabled ? '停用' : '启用'));
-      acts.push(h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pluginAction(id, 'start') }, '启动'));
-      acts.push(h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pluginAction(id, 'stop') }, '停止'));
       acts.push(h('button', { type: 'button', class: 'btn btn-sm', onclick: () => openGrant(id, caps) }, '权限'));
       acts.push(h('button', { type: 'button', class: 'btn btn-sm btn-danger', onclick: () => { if (confirm(`确认卸载插件 ${id}？`)) pluginAction(id, 'remove'); } }, '卸载'));
 
@@ -216,7 +236,7 @@
   async function pluginAction(id, action) {
     try {
       await postJSON('/api/plugins/action', { id, action });
-      notify(`插件 ${id} 已执行 ${action}`);
+      notify(`插件 ${id} ${ACT_MAP[action] || action}`);
       await loadPlugins();
     } catch (e) { notify(e.message, true); }
   }
@@ -233,7 +253,7 @@
     const box = $('grant-rows');
     clear(box);
     if (!state.grantCaps.length) {
-      box.appendChild(h('div', { class: 'empty' }, '当前无已授予权限（沙箱默认零权限）。'));
+      box.appendChild(h('div', { class: 'empty' }, '暂无权限（默认零权限）'));
       return;
     }
     state.grantCaps.forEach((c, idx) => {
@@ -261,7 +281,7 @@
         const pid = m.pluginId || m.plugin_id || m.id || '—';
         list.appendChild(h('div', { class: 'item' },
           h('div', null, h('strong', null, m.name || pid), ' ', h('span', { class: 'mono small muted' }, `${pid} v${m.version || '-'}`)),
-          h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { $('ab-stage-id').value = pid; $('ab-ctrl-id').value = pid; notify(`已填入 ${pid} 到下方 A/B 槽位面板`); } }, '填入升级栏')
+          h('button', { type: 'button', class: 'btn btn-sm', onclick: () => { $('ab-panel').open = true; $('ab-stage-id').value = pid; $('ab-ctrl-id').value = pid; notify(`已填入 ${pid} 到升级栏`); } }, '填入升级栏')
         ));
       }
       box.appendChild(list);
@@ -271,7 +291,7 @@
       clear(box);
       const entries = (data && (data.entries || data.plugins)) || (Array.isArray(data) ? data : []);
       if (!entries.length) {
-        box.appendChild(h('div', { class: 'empty' }, '社区索引为空。节点同步 Gossip 或手动合并条目后将显示于此。'));
+        box.appendChild(h('div', { class: 'empty' }, '社区索引为空。'));
         return;
       }
       const list = h('div', { class: 'list' });
@@ -287,7 +307,7 @@
           h('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: async () => {
             try {
               await postJSON('/api/community/install', { plugin_id: pid, version: ver, capabilities: [] });
-              notify(`社区插件 ${pid} 已安装（默认零权限，可在插件页授权）`);
+              notify(`已安装 ${pid}（默认零权限）`);
             } catch (err) { notify(err.message, true); }
           } }, '沙箱安装')
         ));
@@ -364,8 +384,9 @@
     await loadSettings();
   });
 
+  $('plugin-frame').addEventListener('load', () => $('app-loading').classList.add('hidden'));
   $('app-reload').addEventListener('click', () => {
-    if (state.app) $('plugin-frame').src = appPath(state.app);
+    if (state.app) { $('app-loading').classList.remove('hidden'); $('plugin-frame').src = appPath(state.app); }
   });
 
   async function loadCurrent() {
@@ -411,8 +432,14 @@
     } catch (err) { notify(err.message, true); }
   });
 
+  function parseScope(raw) {
+    const m = /^(\d+(?:\.\d+)?)\s*(kb|mb|gb)$/i.exec(raw);
+    if (!m) return raw;
+    const mul = { kb: 1024, mb: 1048576, gb: 1073741824 }[m[2].toLowerCase()];
+    return String(Math.round(Number(m[1]) * mul));
+  }
   $('btn-grant-add').addEventListener('click', () => {
-    const type = $('grant-new-type').value.trim(), scope = $('grant-new-scope').value.trim();
+    const type = $('grant-new-type').value.trim(), scope = parseScope($('grant-new-scope').value.trim());
     if (!type) return notify('请填写权限类型', true);
     state.grantCaps.push({ type, scope });
     $('grant-new-type').value = '';
@@ -457,7 +484,7 @@
         artifact_base64: btoa(bin)
       });
       $('ab-ctrl-id').value = res.plugin_id || $('ab-stage-id').value.trim();
-      notify(`已暂存至槽位 ${res.slot}（v${res.version}），请点击“切换生效”`);
+      notify(`已暂存至槽位 ${res.slot}（v${res.version}）`);
     } catch (err) { notify(err.message, true); }
   });
 
@@ -472,7 +499,7 @@
   $('btn-ab-rollback').addEventListener('click', async () => {
     const id = $('ab-ctrl-id').value.trim();
     if (!id) return notify('请先填写目标插件 ID', true);
-    if (!confirm(`确认将插件 ${id} 回滚到上一个槽位版本？`)) return;
+    if (!confirm(`确认回滚插件 ${id}？`)) return;
     try {
       const res = await postJSON('/api/official-plugin/rollback', { plugin_id: id });
       notify(`已回滚至槽位 ${res.slot}（v${res.version}）`);
@@ -494,7 +521,7 @@
   $('btn-toggle-rev-add').addEventListener('click', () => $('form-rev-add').classList.toggle('hidden'));
   $('form-rev-add').addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!confirm('确认导入该撤销记录？匹配的已安装插件将被立即清除。')) return;
+    if (!confirm('确认导入撤销记录？匹配插件将被清除。')) return;
     try {
       await postJSON('/api/plugin-revocations', JSON.parse($('rev-json').value));
       $('rev-json').value = '';
@@ -534,7 +561,7 @@
   $('form-fallback').addEventListener('submit', async (e) => {
     e.preventDefault();
     const force = $('fb-force').checked;
-    if (force && !confirm('确认强制触发带外镜像救砖检查？')) return;
+    if (force && !confirm('确认强制触发带外恢复？')) return;
     const mirrors = $('fb-mirrors').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     try {
       const res = await postJSON('/api/fallback/recover', {

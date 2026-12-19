@@ -11,10 +11,7 @@
   <aside class="nav" aria-label="主导航">
     <div class="brand">
       <span class="dot" id="hdr-dot"></span>
-      <div>
-        <div class="brand-name">樽海鞘 Salp</div>
-        <div class="brand-sub" id="hdr-role">连接中…</div>
-      </div>
+      <div><div class="brand-name">樽海鞘 Salp</div><div class="brand-sub" id="hdr-role">连接中…</div></div>
     </div>
     <nav class="nav-list" id="nav-list">
       <button type="button" class="nav-btn active" data-view="overview">总览与入网</button>
@@ -41,233 +38,186 @@
 
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <!-- 1. 总览与入网 -->
     <section class="view" id="view-overview">
-      <div class="kv-grid" id="overview-kv"></div>
-
-      <div class="panel hidden" id="network-entry"><a class="btn btn-primary" href="/network/setup">创建或加入私有网络</a></div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <h2>已挂载的插件工作区</h2>
-          <a href="/p/" class="link small">查看全部路由</a>
+      <div class="panel banner">
+        <div>
+          <div class="banner-title" id="overview-headline">检测节点状态…</div>
+          <div class="muted small" id="overview-sub">本地回环控制台</div>
         </div>
+        <div class="row">
+          <a class="btn btn-primary hidden" id="network-entry" href="/network/setup">创建或加入私网</a>
+          <a class="btn btn-sm" href="/apps/">签名 Web 应用</a>
+        </div>
+      </div>
+      <div class="kv-grid" id="overview-kv"></div>
+      <div class="panel">
+        <div class="panel-head"><h2>已挂载工作区</h2><a href="/p/" class="small">全部路由</a></div>
         <div id="mounted-list" class="plugin-grid"></div>
       </div>
     </section>
 
-    <!-- 2. 插件与应用 -->
     <section class="view hidden" id="view-plugins">
       <div class="panel">
         <div class="panel-head">
           <h2>已安装插件</h2>
-          <a class="btn btn-sm" href="/apps/">管理签名 Web 应用</a>
-          <button type="button" class="btn btn-sm" id="btn-toggle-install">安装本地插件</button>
+          <div class="row">
+            <a class="btn btn-sm" href="/apps/">签名 Web 应用</a>
+            <button type="button" class="btn btn-sm" id="btn-toggle-install">安装本地插件</button>
+          </div>
         </div>
         <form id="form-install-local" class="subform hidden">
-          <label class="label" for="local-plugin-path">插件包或清单本地路径</label>
+          <label class="label" for="local-plugin-path">插件包或清单路径</label>
           <div class="row">
-            <input type="text" id="local-plugin-path" class="input grow mono" placeholder="/path/to/plugin.wasm 或 manifest.json" required>
+            <input id="local-plugin-path" class="input grow mono" placeholder="/path/to/plugin.wasm 或 manifest.json" required>
             <button type="submit" class="btn btn-primary">安装</button>
           </div>
         </form>
         <div class="table-wrap">
           <table class="tbl">
-            <thead>
-              <tr>
-                <th>插件</th>
-                <th>来源</th>
-                <th>运行环境</th>
-                <th>状态</th>
-                <th>权限</th>
-                <th class="right">操作</th>
-              </tr>
-            </thead>
+            <thead><tr><th>插件</th><th>来源</th><th>环境</th><th>状态</th><th>权限</th><th class="right">操作</th></tr></thead>
             <tbody id="plugins-tbody"></tbody>
           </table>
         </div>
       </div>
     </section>
 
-    <!-- 3. 市场与更新 -->
     <section class="view hidden" id="view-market">
       <div class="tabs" id="market-tabs">
-        <button type="button" class="tab active" data-tab="official">推荐索引与 A/B 升级</button>
-        <button type="button" class="tab" data-tab="community">社区插件市场</button>
+        <button type="button" class="tab active" data-tab="official">推荐索引</button>
+        <button type="button" class="tab" data-tab="community">社区市场</button>
         <button type="button" class="tab" data-tab="revocations">撤销名单</button>
       </div>
-
       <div class="tab-pane" id="tab-official">
         <div class="panel">
-          <div class="panel-head">
-            <h2>推荐插件索引</h2>
-            <button type="button" class="btn btn-sm" id="btn-toggle-official-apply">导入签名索引</button>
-          </div>
+          <div class="panel-head"><h2>推荐插件索引</h2><button type="button" class="btn btn-sm" id="btn-toggle-official-apply">导入索引</button></div>
           <form id="form-official-apply" class="subform hidden">
-            <label class="label" for="official-index-json">2/3 离线根签名推荐索引 JSON</label>
-            <textarea id="official-index-json" class="input mono" rows="5" placeholder='{"sequence":1,"plugins":[...]}' required></textarea>
-            <div class="row right-align">
-              <button type="submit" class="btn btn-primary">验签并应用索引</button>
-            </div>
+            <label class="label" for="official-index-json">签名推荐索引 JSON</label>
+            <textarea id="official-index-json" class="input mono" rows="4" placeholder='{"sequence":1,"plugins":[...]}' required></textarea>
+            <div class="row right-align"><button type="submit" class="btn btn-primary">验签并应用</button></div>
           </form>
           <div id="official-index-body"></div>
         </div>
-
-        <div class="panel">
-          <div class="panel-head">
-            <h2>推荐插件 A/B 槽位更新</h2>
-            <span class="muted small">暂存 → 切换 → 回滚</span>
-          </div>
+        <details class="panel" id="ab-panel">
+          <summary class="panel-head"><h2>手动 A/B 升级（高级）</h2><span class="muted small">暂存 → 切换 → 回滚</span></summary>
           <div class="ab-grid">
             <form id="form-ab-stage" class="subbox">
-              <h3>步骤 1：暂存新版本 (Stage)</h3>
-              <input type="text" id="ab-stage-id" class="input" placeholder="插件 ID（如 im）" required>
-              <textarea id="ab-stage-manifest" class="input mono" rows="3" placeholder="已签名 PluginManifest JSON" required></textarea>
-              <label class="label" for="ab-stage-file">选择产物文件（自动转 Base64）</label>
+              <h3>1. 暂存新版本</h3>
+              <input id="ab-stage-id" class="input" placeholder="插件 ID（如 im）" required>
+              <textarea id="ab-stage-manifest" class="input mono" rows="3" placeholder="已签名 Manifest JSON" required></textarea>
               <input type="file" id="ab-stage-file" class="input" required>
-              <button type="submit" class="btn btn-primary">验签并暂存至备用槽位</button>
+              <button type="submit" class="btn btn-primary">验签并暂存</button>
             </form>
             <div class="subbox">
-              <h3>步骤 2 &amp; 3：切换或回滚</h3>
-              <label class="label" for="ab-ctrl-id">目标插件 ID</label>
-              <input type="text" id="ab-ctrl-id" class="input" placeholder="插件 ID（如 im）">
+              <h3>2. 切换或回滚</h3>
+              <input id="ab-ctrl-id" class="input" placeholder="插件 ID（如 im）">
               <div class="row">
-                <button type="button" class="btn btn-primary" id="btn-ab-activate">切换生效 (Activate)</button>
-                <button type="button" class="btn btn-danger" id="btn-ab-rollback">回滚上一版本</button>
+                <button type="button" class="btn btn-primary" id="btn-ab-activate">切换生效</button>
+                <button type="button" class="btn btn-danger" id="btn-ab-rollback">回滚</button>
               </div>
-              </div>
+            </div>
           </div>
-        </div>
+        </details>
       </div>
-
       <div class="tab-pane hidden" id="tab-community">
         <div class="panel">
-          <div class="panel-head">
-            <h2>社区插件索引</h2>
-            <button type="button" class="btn btn-sm" id="btn-toggle-comm-merge">合并社区条目</button>
-          </div>
+          <div class="panel-head"><h2>社区插件索引</h2><button type="button" class="btn btn-sm" id="btn-toggle-comm-merge">合并条目</button></div>
           <form id="form-comm-merge" class="subform hidden">
-            <label class="label" for="comm-entry-json">带 AdmissionCert 签名的社区索引条目 JSON</label>
-            <textarea id="comm-entry-json" class="input mono" rows="5" placeholder='{"plugin_id":"...","version":"..."}' required></textarea>
-            <div class="row right-align">
-              <button type="submit" class="btn btn-primary">验签并合并</button>
-            </div>
+            <textarea id="comm-entry-json" class="input mono" rows="4" placeholder='{"plugin_id":"...","version":"..."}' required></textarea>
+            <div class="row right-align"><button type="submit" class="btn btn-primary">验签并合并</button></div>
           </form>
           <div id="community-list"></div>
         </div>
       </div>
-
       <div class="tab-pane hidden" id="tab-revocations">
         <div class="panel">
-          <div class="panel-head">
-            <h2>插件撤销名单</h2>
-            <button type="button" class="btn btn-sm" id="btn-toggle-rev-add">导入撤销记录</button>
-          </div>
+          <div class="panel-head"><h2>插件撤销名单</h2><button type="button" class="btn btn-sm" id="btn-toggle-rev-add">导入撤销</button></div>
           <form id="form-rev-add" class="subform hidden">
-            <label class="label" for="rev-json">签名撤销记录 JSON</label>
             <textarea id="rev-json" class="input mono" rows="4" placeholder='{"artifact_sha256":"...","reason":"..."}' required></textarea>
-            <div class="row right-align">
-              <button type="submit" class="btn btn-danger">写入撤销并清除受影响插件</button>
-            </div>
+            <div class="row right-align"><button type="submit" class="btn btn-danger">写入并清除</button></div>
           </form>
           <div id="revocations-list"></div>
         </div>
       </div>
     </section>
 
-    <!-- 4. 网络与运维 -->
     <section class="view hidden" id="view-network">
       <div class="panel">
-        <div class="panel-head">
-          <h2>IPv6 终端分级与连通性</h2>
-          <button type="button" class="btn btn-sm" id="btn-regrade">重新评估</button>
-        </div>
+        <div class="panel-head"><h2>连通性与节点分级</h2><button type="button" class="btn btn-sm" id="btn-regrade">重新评估</button></div>
         <div class="kv-grid" id="netgrade-kv"></div>
       </div>
-
       <div class="panel">
-        <div class="panel-head">
-          <h2>闲置上行贡献与前台避让</h2>
-        </div>
+        <div class="panel-head"><h2>闲置上行贡献与前台避让</h2></div>
         <div class="kv-grid" id="traffic-kv"></div>
         <form id="form-ratio" class="row top-gap">
-          <label class="label inline" for="relay-ratio">最大中继上行占比</label>
+          <label class="label inline" for="relay-ratio">最大中继占比</label>
           <input type="range" id="relay-ratio" min="5" max="50" step="5" value="20">
           <span class="mono" id="relay-ratio-val">20%</span>
-          <button type="submit" class="btn btn-primary btn-sm">保存比例</button>
+          <button type="submit" class="btn btn-primary btn-sm">保存</button>
         </form>
       </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <h2>CAS 分片校验与存取</h2>
-        </div>
+      <details class="panel">
+        <summary class="panel-head"><h2>CAS 分片存取（高级）</h2><span class="muted small">SHA-256</span></summary>
         <div class="row">
-          <input type="text" id="chunk-hash" class="input grow mono" placeholder="64 位十六进制 SHA-256">
-          <button type="button" class="btn" id="btn-chunk-get">下载分片</button>
-          <label class="btn" for="chunk-file">上传分片</label>
+          <input id="chunk-hash" class="input grow mono" placeholder="64 位十六进制 SHA-256">
+          <button type="button" class="btn" id="btn-chunk-get">下载</button>
+          <label class="btn" for="chunk-file">上传</label>
           <input type="file" id="chunk-file" class="hidden">
         </div>
-      </div>
-
+      </details>
       <details class="panel">
-        <summary class="panel-head clickable">
-          <h2>带外应急救砖（高级）</h2>
-          <span class="muted small">P2P 失联时使用</span>
-        </summary>
+        <summary class="panel-head"><h2>带外应急救砖（高级）</h2><span class="muted small">P2P 失联时</span></summary>
         <form id="form-fallback" class="subform">
           <div class="row">
-            <label class="check"><input type="checkbox" id="fb-force"> 强制跳过 P2P 健康检查</label>
+            <label class="check"><input type="checkbox" id="fb-force"> 强制跳过 P2P 检查</label>
             <label class="check"><input type="checkbox" id="fb-p2p"> 当前 P2P 正常</label>
           </div>
-          <label class="label" for="fb-seq">本地已知最大序号（防降级）</label>
+          <label class="label" for="fb-seq">本地已知最大序号</label>
           <input type="number" id="fb-seq" class="input" min="0" value="0">
-          <label class="label" for="fb-mirrors">自定义镜像地址（每行一个，留空使用内置多平台镜像）</label>
+          <label class="label" for="fb-mirrors">自定义镜像（每行一条，留空用内置）</label>
           <textarea id="fb-mirrors" class="input mono" rows="3" placeholder="https://example.pages.dev/official-fallback.json"></textarea>
-          <div class="row right-align">
-            <button type="submit" class="btn btn-danger">触发带外恢复检查</button>
-          </div>
+          <div class="row right-align"><button type="submit" class="btn btn-danger">触发恢复检查</button></div>
           <pre id="fb-result" class="code hidden"></pre>
         </form>
       </details>
     </section>
+
     <section class="view hidden" id="view-settings">
       <div class="panel">
         <h2>开机自动启动</h2>
         <p id="startup-info" class="muted">读取设置中</p>
-        <label><input id="startup-enabled" type="checkbox" disabled> 登录系统后自动运行 Salp</label>
+        <label class="check"><input id="startup-enabled" type="checkbox" disabled> 登录系统后自动运行 Salp</label>
         <div id="startup-detail" class="kv-grid top-gap"></div>
       </div>
-      <p class="muted">自启不打开浏览器。手动启动可用 --no-browser。</p>
+      <p class="muted small">自启默认静默在托盘运行。手动静默启动可用 <code>salp desktop --no-browser</code>。</p>
     </section>
+
     <section class="view hidden" id="view-app">
       <div class="panel-head">
-        <h2 id="app-name"></h2><span class="badge" id="app-source"></span>
-        <button type="button" class="btn btn-sm" id="app-reload">刷新插件</button>
-        <a class="btn btn-sm" id="app-new-tab" target="_blank" rel="noopener noreferrer">新标签页打开</a>
+        <div class="row"><h2 id="app-name"></h2><span class="badge" id="app-source"></span><span class="muted small hidden" id="app-loading">加载中…</span></div>
+        <div class="row"><button type="button" class="btn btn-sm" id="app-reload">刷新</button><a class="btn btn-sm" id="app-new-tab" target="_blank" rel="noopener noreferrer">新标签页</a></div>
       </div>
       <iframe class="plugin-frame" id="plugin-frame" title="插件内容" referrerpolicy="no-referrer" sandbox></iframe>
     </section>
   </main>
 </div>
 
-<!-- 权限授权弹窗 -->
 <dialog id="dlg-grant" class="dlg">
   <form id="form-grant" method="dialog">
-    <div class="panel-head">
-      <h2 id="dlg-grant-title">插件权限授权</h2>
-      <button type="button" class="btn btn-sm" id="btn-grant-close">关闭</button>
-    </div>
-    <p class="muted small">scope 为协议前缀或字节配额。</p>
+    <div class="panel-head"><h2 id="dlg-grant-title">插件权限授权</h2><button type="button" class="btn btn-sm" id="btn-grant-close">关闭</button></div>
+    <p class="muted small">作用域支持协议前缀或容量（如 10MB）。</p>
     <div id="grant-rows" class="list"></div>
     <div class="row top-gap">
-      <input type="text" id="grant-new-type" class="input" placeholder="权限类型（如 stream_open / kv_store）">
-      <input type="text" id="grant-new-scope" class="input grow mono" placeholder="作用域（如 /salp/official/im/ 或 10485760）">
+      <input id="grant-new-type" class="input" list="grant-type-list" placeholder="权限类型">
+      <datalist id="grant-type-list">
+        <option value="stream_open"></option>
+        <option value="kv_store"></option>
+        <option value="cas_read"></option>
+        <option value="cas_write"></option>
+      </datalist>
+      <input id="grant-new-scope" class="input grow mono" placeholder="作用域（如 /salp/official/im/ 或 10MB）">
       <button type="button" class="btn" id="btn-grant-add">添加</button>
     </div>
-    <div class="row right-align top-gap">
-      <button type="submit" class="btn btn-primary">保存授权</button>
-    </div>
+    <div class="row right-align top-gap"><button type="submit" class="btn btn-primary">保存授权</button></div>
   </form>
 </dialog>
 

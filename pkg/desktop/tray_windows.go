@@ -158,7 +158,7 @@ func RunTray(ctx context.Context, console string, startup autostart.Item, quit f
 		case trayMessage:
 			if ctx.Err() == nil {
 				switch l & 0xffff {
-				case 0x203:
+				case 0x202, 0x203:
 					show(OpenURL(console))
 				case 0x205, 0x7b:
 					menu(hwnd)
@@ -195,7 +195,7 @@ func RunTray(ctx context.Context, console string, startup autostart.Item, quit f
 		return fmt.Errorf("load Salp tray icon: %w", err)
 	}
 	icon = notifyIcon{size: uint32(unsafe.Sizeof(icon)), hwnd: hwnd, id: 1, flags: 7, message: trayMessage, icon: trayIcon}
-	tip, _ := syscall.UTF16FromString("Salp")
+	tip, _ := syscall.UTF16FromString("Salp 控制台（点击打开）")
 	copy(icon.tip[:], tip)
 	if ok, _, err := notify.Call(0, uintptr(unsafe.Pointer(&icon))); ok == 0 {
 		return fmt.Errorf("add Salp tray icon: %w", err)
