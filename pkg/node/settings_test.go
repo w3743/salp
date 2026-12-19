@@ -13,7 +13,7 @@ func TestDesktopSettingsBootstrapRequiresLocalConsole(t *testing.T) {
 		remote, origin, site, marker string
 		want                         int
 	}{
-		{"127.0.0.1:12000", "", "same-origin", "1", 200},
+		{"127.0.0.1:12000", "", "", "1", 200},
 		{"127.0.0.1:12000", "", "", "", 401},
 		{"127.0.0.1:12000", "http://other.localhost", "cross-site", "1", 403},
 		{"127.0.0.1:12000", "", "cross-site", "1", 403},
@@ -23,7 +23,7 @@ func TestDesktopSettingsBootstrapRequiresLocalConsole(t *testing.T) {
 		req.RemoteAddr = c.remote
 		req.Header.Set("Origin", c.origin)
 		req.Header.Set("Sec-Fetch-Site", c.site)
-		req.Header.Set("X-Salp-Console", c.marker)
+		req.Header.Set("X-Salp-Terminal", c.marker)
 		w := httptest.NewRecorder()
 		d.Handler().ServeHTTP(w, req)
 		if w.Code != c.want || strings.Contains(w.Body.String(), d.csrf) != (c.want == 200) {

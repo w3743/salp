@@ -6,17 +6,17 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/w3743/salp/internal/agentcli"
-	startup "github.com/w3743/salp/pkg/autostart"
-	"github.com/w3743/salp/pkg/desktop"
-	"github.com/w3743/salp/pkg/node"
 	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
+
+	"github.com/w3743/salp/internal/agentcli"
+	"github.com/w3743/salp/internal/tui"
+	"github.com/w3743/salp/pkg/desktop"
+	"github.com/w3743/salp/pkg/node"
 )
 
 // ReleaseUpdateRoots may be set at build time to comma-separated public keys.
@@ -30,34 +30,51 @@ func Run(mode string, args []string, embedded string) int {
 	port := f.Int("api-port", 0, "override API port")
 	listen := f.String("listen", "", "numeric loopback API address")
 	roots := f.String("root-public-keys", "", "comma-separated base64url trusted roots")
-	var noBrowser, autostart bool
+	var autostart bool
+	var api, token, lang string
 	if mode == "desktop" {
-		f.BoolVar(&noBrowser, "no-browser", false, "do not launch browser")
+		f.StringVar(&api, "api", "", "connect to an existing node API")
+		f.StringVar(&token, "token", "", "optional API bearer token")
+		f.StringVar(&lang, "lang", "", "terminal UI language: zh or en")
 		f.BoolVar(&autostart, "autostart", false, "start quietly")
 	}
 	fail := func(err error) int {
-		if mode == "desktop" && !autostart {
-			desktop.StartupError(err)
-		} else {
-			fmt.Fprintln(os.Stderr, "salp:", err)
-		}
+		fmt.Fprintln(os.Stderr, "salp:", err)
 		return 1
 	}
 	if err := f.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
-		if mode == "desktop" && !autostart {
-			desktop.StartupError(err)
-		}
 		return 2
 	}
 	if f.NArg() != 0 {
-		if mode == "desktop" && !autostart {
-			desktop.StartupError(fmt.Errorf("unexpected node argument"))
-		}
 		fmt.Fprintln(os.Stderr, "unexpected node argument")
 		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	runTUI := func(url string) error {
+		c, err := tui.NewClient(url, token)
+		if err != nil {
+			return err
+		}
+		if _, err := c.Status(ctx); err != nil {
+			return fmt.Errorf("connect to Salp node: %w", err)
+		}
+		return tui.NewApp(c, os.Stdout, tui.DetectLang(lang)).RunLoop(ctx)
+	}
+	if mode == "desktop" && !autostart && api == "" {
+		api = strings.TrimSpace(os.Getenv("SALP_API"))
+	}
+	if api != "" {
+		if autostart {
+			return fail(fmt.Errorf("--api and --autostart cannot be used together"))
+		}
+		if err := runTUI(api); err != nil {
+			return fail(err)
+		}
+		return 0
 	}
 	cfg, err := node.LoadConfig(*config)
 	if err != nil {
@@ -111,8 +128,8 @@ func Run(mode string, args []string, embedded string) int {
 			return fail(err)
 		}
 		if ln == nil {
-			if !noBrowser && !autostart {
-				if err = desktop.OpenURL(instance.URL()); err != nil {
+			if !autostart {
+				if err := runTUI(instance.URL()); err != nil {
 					return fail(err)
 				}
 			}
@@ -145,8 +162,6 @@ func Run(mode string, args []string, embedded string) int {
 	if err != nil {
 		return fail(err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if ln == nil {
 		if err = d.Run(ctx); err != nil {
 			return fail(err)
@@ -157,32 +172,24 @@ func Run(mode string, args []string, embedded string) int {
 		_ = d.Close(context.Background())
 		return fail(err)
 	}
-	if !noBrowser && !autostart {
-		if err = desktop.OpenURL(instance.URL()); err != nil {
-			desktop.StartupError(fmt.Errorf("请手动打开控制台 %s：%w", instance.URL(), err))
+	if autostart {
+		if err = d.RunListener(ctx, ln, instance.Wrap); err != nil {
+			return fail(err)
 		}
+		return 0
 	}
-	if exe, e := os.Executable(); e == nil {
-		item := startup.Item{ExecPath: exe, Args: cfg.DesktopStartupArgs}
-		done := make(chan struct{})
-		defer func() {
-			stop()
-			timer := time.NewTimer(time.Second)
-			defer timer.Stop()
-			select {
-			case <-done:
-			case <-timer.C:
-			}
-		}()
-		go func() {
-			defer close(done)
-			if e := desktop.RunTray(ctx, instance.URL(), item, stop); e != nil {
-				fmt.Fprintln(os.Stderr, "salp: tray:", e)
-			}
-		}()
-	}
-	if err = d.RunListener(ctx, ln, instance.Wrap); err != nil {
+	done := make(chan error, 1)
+	go func() {
+		done <- d.RunListener(ctx, ln, instance.Wrap)
+		stop()
+	}()
+	uiErr := runTUI(instance.URL())
+	stop()
+	if err := <-done; err != nil {
 		return fail(err)
+	}
+	if uiErr != nil {
+		return fail(uiErr)
 	}
 	return 0
 }

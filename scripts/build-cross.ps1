@@ -13,10 +13,6 @@ try {
         go build -trimpath -tags builtin_official_plugins -ldflags "-s -w -X github.com/w3743/salp/internal/agentcli.Version=$version" -o (Join-Path $dir $name) ./cmd/salp
         if ($LASTEXITCODE -ne 0) { throw "salp build failed for $target" }
         Write-Host "OK $target -> $dir"
-        if ($env:GOOS -eq "windows" -and $env:SALP_BUILD_DESKTOP_GUI -eq "1") {
-            go build -trimpath -tags builtin_official_plugins -ldflags "-s -w -H=windowsgui -X main.DesktopGUI=1 -X github.com/w3743/salp/internal/agentcli.Version=$version" -o (Join-Path $dir "salp-desktop.exe") ./cmd/salp
-            if ($LASTEXITCODE -ne 0) { throw "salp desktop GUI build failed for $target" }
-        }
     }
 } finally {
     $env:GOOS,$env:GOARCH,$env:CGO_ENABLED = $old

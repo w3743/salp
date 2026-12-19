@@ -25,8 +25,7 @@ func (d *Node) handleDesktopSettings(w http.ResponseWriter, r *http.Request) {
 	item := autostart.Item{ExecPath: exe, Args: d.cfg.DesktopStartupArgs}
 	switch {
 	case r.URL.Path == "/api/settings" && r.Method == http.MethodGet:
-		// CLI administrators may read status but only the same-origin browser
-		// bootstrap receives the token used by the desktop console.
+		// Only the loopback terminal bootstrap receives the desktop credential.
 		info, err := item.Status()
 		out := map[string]any{"autostart": info, "listen": d.cfg.Listen, "data_dir": d.cfg.DataDir}
 		if err != nil {
@@ -35,7 +34,7 @@ func (d *Node) handleDesktopSettings(w http.ResponseWriter, r *http.Request) {
 		if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
 			out["listen"] = addr.String()
 		}
-		if r.Header.Get("X-Salp-Console") == "1" && r.Header.Get("Authorization") == "" {
+		if r.Header.Get("X-Salp-Terminal") == "1" && r.Header.Get("Authorization") == "" {
 			out["csrf"] = d.csrf
 		}
 		writeJSON(w, out)

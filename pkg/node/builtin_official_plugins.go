@@ -6,18 +6,17 @@ import (
 	"github.com/w3743/salp/pkg/identity"
 	"github.com/w3743/salp/pkg/mailbox"
 	"github.com/w3743/salp/pkg/pluginhost"
-	"github.com/w3743/salp/pkg/pluginhost/pb"
 	"github.com/w3743/salp/pkg/routing"
 	"github.com/w3743/salp/plugins/drive"
 	"github.com/w3743/salp/plugins/im"
 	"github.com/w3743/salp/plugins/ledger"
 	"github.com/w3743/salp/plugins/voice"
-	"github.com/w3743/salp/plugins/webui"
+	"net/http"
 )
 
 type builtinBundle struct {
 	Plugins []pluginhost.BuiltinPlugin
-	Shell   *webui.Shell
+	API     map[string]http.Handler
 	Ledger  *ledger.Service
 }
 
@@ -35,26 +34,9 @@ func buildBuiltinBundle(ident *identity.NodeIdentity, _ *mailbox.Store, rtr *rou
 	if rtr != nil {
 		rtr.RegisterQuotaHook(ledgerSvc.Ledger)
 	}
-	shell := webui.NewShell(peerID)
-	_ = shell.Mount(webui.MountedPlugin{
-		PluginID: "im", Name: "Salp IM", Version: "1.0.0",
-		TrustTier: pb.TrustTier_TRUST_TIER_OFFICIAL, Handler: imSvc,
-	})
-	_ = shell.Mount(webui.MountedPlugin{
-		PluginID: "voice", Name: "Salp Voice", Version: "1.0.0",
-		TrustTier: pb.TrustTier_TRUST_TIER_OFFICIAL, Handler: voiceSvc,
-	})
-	_ = shell.Mount(webui.MountedPlugin{
-		PluginID: "drive", Name: "Salp Drive", Version: "1.0.0",
-		TrustTier: pb.TrustTier_TRUST_TIER_OFFICIAL, Handler: driveSvc,
-	})
-	_ = shell.Mount(webui.MountedPlugin{
-		PluginID: "ledger", Name: "Salp Ledger", Version: "1.0.0",
-		TrustTier: pb.TrustTier_TRUST_TIER_OFFICIAL, Handler: ledgerSvc,
-	})
 	return &builtinBundle{
-		Plugins: []pluginhost.BuiltinPlugin{imSvc, voiceSvc, driveSvc, ledgerSvc, shell},
-		Shell:   shell,
+		Plugins: []pluginhost.BuiltinPlugin{imSvc, voiceSvc, driveSvc, ledgerSvc},
+		API:     map[string]http.Handler{"drive": driveSvc, "voice": voiceSvc, "ledger": ledgerSvc},
 		Ledger:  ledgerSvc,
 	}
 }
