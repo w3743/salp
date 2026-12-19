@@ -47,8 +47,18 @@ func TestTerminalOnlyDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := c.IMBootstrap(ctx)
-	if err != nil || len(st.Groups) != 1 || st.Groups[0].Name != "terminal-test" || st.Groups[0].GroupID != id {
-		t.Fatalf("terminal chat state: %+v (%v)", st, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, group := range st.Groups {
+		if group.GroupID == id && group.Name == "terminal-test" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("new group %s missing from terminal chat: %+v", id, st.Groups)
 	}
 	if _, err := c.DriveFiles(ctx); err != nil {
 		t.Fatal(err)

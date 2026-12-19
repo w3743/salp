@@ -98,9 +98,9 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 			_, _ = w.Write([]byte(`{"csrf":"tok"}`))
 		case "/api/status":
 			_, _ = w.Write([]byte(`{"peer_id":"peer-self-123456","joined":true,"network":"lab","network_owner":true,"fabric_ready":true}`))
-		case "/api/bootstrap":
+		case "/api/desktop/im/bootstrap":
 			_, _ = w.Write([]byte(`{"self":"peer-self-123456","offline_ready":true,"peers":["peer-alice-999"],"groups":[],"dms":[{"peer_id":"peer-alice-999","from":"peer-alice-999","text":"hello","sent_at":1700000000}]}`))
-		case "/api/groups/create":
+		case "/api/desktop/im/groups/create":
 			var req struct {
 				Name string `json:"name"`
 			}
@@ -114,9 +114,9 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			sentText = req.Text
 			_, _ = w.Write([]byte(`{"ok":true}`))
-		case "/p/drive/api/files":
+		case "/api/desktop/drive/api/files":
 			_, _ = w.Write([]byte(`{"files":[{"file_id":"f1","name":"doc.txt","size":2048,"chunk_hashes":["a"]}]}`))
-		case "/p/voice/api/rooms":
+		case "/api/desktop/voice/api/rooms":
 			_, _ = w.Write([]byte(`{"rooms":[{"group_id":"r1","latest_seq":1,"participants":[{"sign_pub":"p1","alias":"Alice","role":"speaker"}]}]}`))
 		case "/api/plugins":
 			_, _ = w.Write([]byte(`[{"id":"im","name":"Salp IM","state":"running","trust_tier":"official"}]`))

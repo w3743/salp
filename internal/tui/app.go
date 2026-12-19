@@ -285,9 +285,6 @@ func (a *App) RunLoop(parentCtx context.Context) error {
 		}
 	}()
 
-	imNotify := make(chan struct{}, 4)
-	go a.client.WatchIMEvents(ctx, imNotify)
-
 	ticker := time.NewTicker(4 * time.Second)
 	defer ticker.Stop()
 	resizeTick := time.NewTicker(350 * time.Millisecond)
@@ -302,9 +299,6 @@ func (a *App) RunLoop(parentCtx context.Context) error {
 				return nil
 			}
 			a.HandleKey(ctx, ev)
-			a.Render()
-		case <-imNotify:
-			a.refreshIM(ctx)
 			a.Render()
 		case <-ticker.C:
 			a.Refresh(ctx)

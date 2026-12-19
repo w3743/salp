@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -285,48 +284,6 @@ func (c *Client) CreateGroup(ctx context.Context, name string) (string, error) {
 		"name":     name,
 	}, nil)
 	return id, err
-}
-
-// WatchIMEvents listens to the local desktop IM event stream.
-func (c *Client) WatchIMEvents(ctx context.Context, ch chan<- struct{}) {
-	sseClient := &http.Client{Transport: c.http.Transport, CheckRedirect: c.http.CheckRedirect}
-	token, csrf := c.token, c.csrf
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		reqURL := strings.TrimRight(c.baseURL.String(), "/") + "/api/desktop/im/events"
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-		if err != nil {
-			return
-		}
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		} else if csrf != "" {
-			req.Header.Set("X-Salp-CSRF", csrf)
-		}
-		req.Header.Set("Accept", "text/event-stream")
-		resp, err := sseClient.Do(req)
-		if err == nil && resp.StatusCode == http.StatusOK {
-			sc := bufio.NewScanner(resp.Body)
-			for sc.Scan() {
-				if strings.HasPrefix(sc.Text(), "data:") {
-					select {
-					case ch <- struct{}{}:
-					default:
-					}
-				}
-			}
-			_ = resp.Body.Close()
-		} else if resp != nil {
-			_ = resp.Body.Close()
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(3 * time.Second):
-		}
-	}
 }
 
 type DriveFile struct {
