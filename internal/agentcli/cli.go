@@ -326,6 +326,7 @@ func printHumanHelp(w io.Writer, commands []command) {
 	fmt.Fprintln(w, "樽海鞘 Salp — 无中心网络基础设施与插件平台")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "常用启动方式：")
+	fmt.Fprintln(w, "  salp tui [--lang zh|en]     打开 pi 风格多语言终端界面（聊天/组网/插件）")
 	fmt.Fprintln(w, "  salp                        启动桌面模式并打开本地控制台")
 	fmt.Fprintln(w, "  salp desktop [--no-browser] 启动桌面节点与系统托盘")
 	fmt.Fprintln(w, "  salp serve [flags]          以服务端/后台模式运行节点")

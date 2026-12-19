@@ -4,6 +4,7 @@ import (
 	"github.com/w3743/salp/internal/agentcli"
 	"github.com/w3743/salp/internal/appctl"
 	"github.com/w3743/salp/internal/appnode"
+	"github.com/w3743/salp/internal/tui"
 	"os"
 	"strings"
 )
@@ -26,6 +27,8 @@ func run(a []string) int {
 		return appnode.Run("desktop", nil, EmbeddedReleaseTrustRootB64)
 	}
 	switch a[0] {
+	case "tui":
+		return tui.Run(a[1:])
 	case "mcp":
 		return agentcli.RunMCP(a[1:], os.Stdin, os.Stdout, os.Stderr)
 	case "serve", "desktop":

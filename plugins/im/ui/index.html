@@ -1,20 +1,109 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Salp 聊天</title><link rel="stylesheet" href="/assets/im.css"><script src="/assets/im.js" defer></script></head>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Salp 聊天</title>
+<link rel="stylesheet" href="/assets/im.css">
+<script src="/assets/im.js" defer></script>
+</head>
 <body>
 <div class="shell" id="shell">
-  <aside class="island sidebar" aria-label="会话">
-    <div class="tools"><input id="filter" type="search" placeholder="搜索会话" aria-label="搜索会话"><button id="new-group" class="round" title="创建群组" aria-label="创建群组">＋</button></div>
-    <nav id="tabs" aria-label="会话类型"><button data-kind="all" aria-pressed="true">全部</button><button data-kind="dm" aria-pressed="false">私聊</button><button data-kind="group" aria-pressed="false">群组</button></nav>
-    <div id="conversations"></div>
-    <footer class="account"><span class="avatar small" aria-hidden="true">S</span><span class="identity"><strong>本机</strong><small id="self"></small></span><button id="sync" disabled aria-label="同步离线信箱">同步</button></footer>
+  <aside class="island sidebar" aria-label="会话列表">
+    <div class="account-bar">
+      <button id="copy-self" type="button" class="account-btn" title="复制我的节点 ID">
+        <span class="av-wrap">
+          <span class="avatar small av-0" id="self-av" aria-hidden="true">S</span>
+          <span class="presence on" id="self-dot" aria-hidden="true"></span>
+        </span>
+        <span class="identity">
+          <strong>本机节点</strong>
+          <small id="self">正在连接…</small>
+        </span>
+      </button>
+      <button id="sync" type="button" class="icon-btn" disabled title="同步离线信箱" aria-label="同步离线信箱">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+    </div>
+    <div class="tools search-row">
+      <div class="search-box">
+        <svg class="search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="filter" type="search" placeholder="搜索联系人或群组" aria-label="搜索会话">
+      </div>
+      <button id="new-group" type="button" class="icon-btn primary-soft" title="新建群组" aria-label="新建群组">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+    </div>
+    <nav id="tabs" class="seg-tabs" aria-label="会话类型">
+      <button type="button" data-kind="all" aria-pressed="true">全部</button>
+      <button type="button" data-kind="dm" aria-pressed="false">私聊</button>
+      <button type="button" data-kind="group" aria-pressed="false">群组</button>
+    </nav>
+    <div id="conversations" class="conv-list"></div>
   </aside>
+
   <main class="chat">
-    <header><button id="back" aria-label="返回会话">‹</button><div class="heading"><strong id="title">Salp 聊天</strong><small id="subtitle">选择一个会话</small></div><button id="find" disabled>搜索</button><button id="detail" disabled>详情</button></header>
-    <section id="messages" aria-label="消息" tabindex="0"><p class="empty">从左侧选择一个会话</p></section>
-    <footer class="composer"><p id="notice" role="status"></p><form id="send" hidden><textarea id="text" rows="1" aria-label="消息正文" placeholder="写一条消息…" required maxlength="3500"></textarea><button class="accent" type="submit">投递</button></form></footer>
+    <header class="chat-head">
+      <button id="back" type="button" class="icon-btn" aria-label="返回会话列表">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <span class="av-wrap" id="head-av-wrap" hidden>
+        <span class="avatar small av-0" id="head-av" aria-hidden="true">S</span>
+        <span class="presence" id="head-dot" aria-hidden="true"></span>
+      </span>
+      <div class="heading">
+        <strong id="title">Salp 聊天</strong>
+        <small id="subtitle">端到端加密点对点会话</small>
+      </div>
+      <div class="head-actions">
+        <button id="find" type="button" class="icon-btn" disabled title="搜索聊天记录" aria-label="搜索聊天记录">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        </button>
+        <button id="detail" type="button" class="icon-btn" disabled title="会话详情" aria-label="会话详情">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 10v6M12 7h.01"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <section id="messages" aria-label="消息记录" tabindex="0"></section>
+
+    <footer class="composer">
+      <p id="notice" role="status" hidden></p>
+      <p id="composer-hint" class="composer-hint" hidden></p>
+      <form id="send" hidden>
+        <textarea id="text" rows="1" aria-label="消息正文" placeholder="输入消息…（Enter 发送，Shift+Enter 换行）" required maxlength="3500"></textarea>
+        <button class="icon-btn accent" id="send-btn" type="submit" title="发送" aria-label="发送">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4Z"/></svg>
+        </button>
+      </form>
+    </footer>
   </main>
-  <aside class="island extras" id="extras" aria-label="会话工具" hidden><div class="tools"><strong id="extra-title"></strong><button id="close-extra" aria-label="关闭">×</button></div><div id="extra-body"></div></aside>
+
+  <aside class="island extras" id="extras" aria-label="会话工具" hidden>
+    <div class="tools extra-head">
+      <strong id="extra-title"></strong>
+      <button id="close-extra" type="button" class="icon-btn" aria-label="关闭面板">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div id="extra-body"></div>
+  </aside>
 </div>
-<dialog id="group-dialog"><form id="create"><h2>创建群组</h2><label>群组名称<input name="name" required maxlength="80" autofocus></label><p class="muted">当前仅创建本机群组，邀请与网络投递尚未开放。</p><p id="group-error" role="status"></p><div class="tools"><button type="button" id="cancel">取消</button><button type="submit" class="accent">创建</button></div></form></dialog>
-</body></html>
+
+<dialog id="group-dialog">
+  <form id="create">
+    <h2>新建群组</h2>
+    <label class="field">
+      <span>群组名称</span>
+      <input name="name" placeholder="例如：核心研发组" required maxlength="80" autofocus>
+    </label>
+    <p class="muted small-note">当前创建本机加密群组，成员邀请与群消息网络投递将在后续版本开放。</p>
+    <p id="group-error" class="err-text" role="status"></p>
+    <div class="tools dlg-actions">
+      <button type="button" id="cancel">取消</button>
+      <button type="submit" class="accent">创建群组</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>
