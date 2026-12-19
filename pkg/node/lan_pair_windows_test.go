@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -317,6 +318,38 @@ func testPrivatePair(t *testing.T, ctx context.Context, d *Node, owner bool, c n
 		}
 
 		t.Log("IM exchange with resume verified")
+		// Revoked certificate propagation test
+		p, _, err := verifyDevice(device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := decode32(p.Signing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq, err := crl.revoke(key, profile.Issuer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seq <= 0 {
+			t.Fatalf("revoke seq %d, expected >0", seq)
+		}
+		if !crl.revokedDevice(device) {
+			t.Fatal("crl.revokedDevice(device) returned false after revoke")
+		}
+
+		if err := c.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Write([]byte{2}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(c, ack[:]); err != nil {
+			t.Fatalf("revoke ack: %v", err)
+		}
+		if ack[0] != 3 {
+			t.Fatalf("revoke ack %d, expected 3", ack[0])
+		}
 		return
 	}
 
@@ -445,6 +478,44 @@ func testPrivatePair(t *testing.T, ctx context.Context, d *Node, owner bool, c n
 
 	// Existing ack
 	if _, err = c.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Revoked certificate propagation test
+	if err := c.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var msg [1]byte
+	if _, err := io.ReadFull(c, msg[:]); err != nil {
+		t.Fatalf("revoke msg: %v", err)
+	}
+	if msg[0] != 2 {
+		t.Fatalf("revoke msg %d, expected 2", msg[0])
+	}
+
+	openCtx, openCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer openCancel()
+
+	var probeErr error
+	revokedStream, err := mux.OpenStream(openCtx, crl.ownerAt, transport.ProbeProtocolID)
+	if err != nil {
+		probeErr = err
+	} else {
+		defer revokedStream.Close()
+		_, probeErr = transport.PingDropPeer(openCtx, revokedStream, priv, ed25519.PublicKey(crl.owner[:]))
+	}
+	if probeErr == nil {
+		t.Fatal("revoked probe succeeded, expected TLS certificate error")
+	}
+	errText := probeErr.Error()
+	t.Logf("revoked probe error: %v", probeErr)
+	if !strings.Contains(errText, "bad certificate") &&
+		!strings.Contains(errText, "unknown certificate") &&
+		!strings.Contains(errText, "certificate revoked") {
+		t.Fatalf("revoked probe: unexpected error %q", errText)
+	}
+
+	if _, err := c.Write([]byte{3}); err != nil {
 		t.Fatal(err)
 	}
 }

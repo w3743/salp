@@ -88,6 +88,8 @@ in-memory IM session. ARM64 interactive persistence, two-host process
 restart, automatic recovery after network loss and the chat UI remain
 unverified.
 
+In a two-host pairing run over the shared fabric, after the IM session resumed the AMD64 owner revoked the ARM64 guest locally via the signed revocation list. The guest's subsequent fresh signed probe failed with `remote error: tls: bad certificate`, as expected. This does not test propagation of the revocation list to other members, nor does it verify that established streams are forcibly closed.
+
 To reproduce with Windows node test binaries, run only TestLANTransportPair
 with verbose output and a bounded timeout. Set SALP_LAN_PROBE to listen on
 the owner and to the expected LAN IPv4:port on the guest. Enable
