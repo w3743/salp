@@ -173,4 +173,35 @@ func TestOfflineIMThroughPinnedRelay(t *testing.T) {
 	if rows, _ := store.Pull(ctx, slot, "", 4); len(rows) != 0 {
 		t.Fatal("lagging replica was not acknowledged")
 	}
+	req2 := httptest.NewRequest(http.MethodPost, "/api/im/offline/send", bytes.NewBufferString(`{"peer_id":"`+b.PeerID+`","text":"第二条离线消息"}`))
+	res2 := httptest.NewRecorder()
+	alice.ServeOfflineAPI(res2, req2)
+	if res2.Code != 200 {
+		t.Fatal(res2.Code, res2.Body)
+	}
+	if n, err := reboot.SyncOfflineInbox(ctx); n != 1 || err != nil || len(reboot.dms) != 2 {
+		t.Fatal("second offline message failed to sync after reboot", n, err, len(reboot.dms))
+	}
+	after := bob(seal)
+	if n, err := after.SyncOfflineInbox(ctx); n != 0 || err != nil {
+		t.Fatal("no new messages expected on reopen", n, err)
+	}
+	if len(after.dms) != 2 {
+		t.Fatal("expected 2 dms after reopen", len(after.dms))
+	}
+	for _, dm := range after.dms {
+		if dm.From != a.PeerID {
+			t.Fatal("unexpected dm.From", dm.From)
+		}
+	}
+	texts := make(map[string]bool)
+	for _, dm := range after.dms {
+		texts[dm.Text] = true
+	}
+	if !texts["test offline content"] || !texts["第二条离线消息"] {
+		t.Fatal("expected both texts regardless of order", texts)
+	}
+	if rows, err := store.Pull(ctx, slot, "", 4); err != nil || len(rows) != 0 {
+		t.Fatal("final Pull check: unexpected non-nil error or non-zero rows", err, len(rows))
+	}
 }
