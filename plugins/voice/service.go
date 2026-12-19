@@ -7,8 +7,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"html"
 	"io"
 	"net"
 	"net/http"
@@ -277,16 +275,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		path = "/"
 	}
 	switch {
-	case path == "/" && r.Method == http.MethodGet:
-		s.mu.RLock()
-		roomCount := len(s.rooms)
-		var items strings.Builder
-		for id, rm := range s.rooms {
-			items.WriteString(fmt.Sprintf("<li>%s (%d 人, seq=%d)</li>", html.EscapeString(id), len(rm.participants), rm.latestSeq))
-		}
-		s.mu.RUnlock()
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = fmt.Fprintf(w, "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Salp Voice</title></head><body><h1>Salp 推荐 · 低延迟群语音</h1><p>房间数: %d · 协议: %s · 低延迟路由上限: %dms</p><ul>%s</ul></body></html>", roomCount, ProtocolVoice, LowLatencyRoutePolicy().MaxLatencyMs, items.String())
 	case path == "/api/rooms" && r.Method == http.MethodGet:
 		s.mu.RLock()
 		views := make([]VoiceRoomView, 0, len(s.rooms))

@@ -26,7 +26,7 @@ func (d *Node) configureOfflineIM(bundle *builtinBundle) error {
 		}
 	}
 	if svc != nil {
-		d.imWorkspace = http.HandlerFunc(svc.ServeWorkspace)
+		d.imWorkspace = http.HandlerFunc(svc.ServeTerminal)
 	}
 	if d.cfg.OfflineContactsFile == "" && len(d.cfg.OfflineMailboxPeers) == 0 {
 		if svc != nil {

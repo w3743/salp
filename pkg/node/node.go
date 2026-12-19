@@ -30,7 +30,6 @@ import (
 	"github.com/w3743/salp/pkg/mailbox"
 	"github.com/w3743/salp/pkg/pluginhost"
 	"github.com/w3743/salp/pkg/pluginhost/pb"
-	"github.com/w3743/salp/pkg/pluginhost/webapp"
 	"github.com/w3743/salp/pkg/routing"
 	"github.com/w3743/salp/pkg/sealer"
 	"github.com/w3743/salp/pkg/transport"
@@ -38,7 +37,6 @@ import (
 	"github.com/w3743/salp/pkg/transport/ipv6"
 	"github.com/w3743/salp/pkg/updater"
 	"github.com/w3743/salp/plugins/ledger"
-	"github.com/w3743/salp/plugins/webui"
 )
 
 // DefaultFallbackMirrors lists multi-provider free public static hosting endpoints
@@ -100,37 +98,35 @@ type Node struct {
 	privateCRL          *privateCRL
 	closing             bool
 
-	webApps      *webapp.Store
-	imWorkspace  http.Handler
-	offlineAPI   http.HandlerFunc
-	pollOffline  func(context.Context) (int, error)
-	agentCAS     *cas.Store
-	auth         *agentAuth
-	csrf         string
-	staticMounts map[string]bool
-	cfg          Config
-	sealer       sealer.Sealer
-	ident        *identity.NodeIdentity
-	mux          *transport.Mux
-	manager      *pluginhost.Manager
-	mailbox      *mailbox.Store
-	router       *routing.Router
-	shaper       *routing.IdleUploadShaper
-	netProf      transport.ConnectivityProfile
-	casStore     *cas.Store
-	casSwarm     *cas.SwarmFetcher
-	gateway      *gateway.Gateway
-	shell        *webui.Shell
-	ledger       *ledger.Service
-	fallback     *updater.FallbackClient
-	trust        *identity.TrustStore
-	community    *updater.IndexStore
-	official     *updater.OfficialIndexStore
-	revocations  *updater.RevocationStore
-	chunks       *updater.ChunkStore
-	slots        *updater.PluginSlotStore
-	started      time.Time
-	mu           sync.RWMutex
+	imWorkspace    http.Handler
+	desktopPlugins map[string]http.Handler
+	offlineAPI     http.HandlerFunc
+	pollOffline    func(context.Context) (int, error)
+	agentCAS       *cas.Store
+	auth           *agentAuth
+	csrf           string
+	cfg            Config
+	sealer         sealer.Sealer
+	ident          *identity.NodeIdentity
+	mux            *transport.Mux
+	manager        *pluginhost.Manager
+	mailbox        *mailbox.Store
+	router         *routing.Router
+	shaper         *routing.IdleUploadShaper
+	netProf        transport.ConnectivityProfile
+	casStore       *cas.Store
+	casSwarm       *cas.SwarmFetcher
+	gateway        *gateway.Gateway
+	ledger         *ledger.Service
+	fallback       *updater.FallbackClient
+	trust          *identity.TrustStore
+	community      *updater.IndexStore
+	official       *updater.OfficialIndexStore
+	revocations    *updater.RevocationStore
+	chunks         *updater.ChunkStore
+	slots          *updater.PluginSlotStore
+	started        time.Time
+	mu             sync.RWMutex
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -281,15 +277,6 @@ func New(cfg Config) (*Node, error) {
 	shaper := routing.NewIdleUploadShaper(netProf.MeasuredUpBps, cfg.MaxRelayRatio)
 	rtr.RegisterQuotaHook(shaper)
 	bundle := buildBuiltinBundle(ident, store, rtr)
-	ledgerSvc, shell := bundle.Ledger, bundle.Shell
-	staticMounts := map[string]bool{"ledger": true}
-	for _, mounted := range shell.ListMounted() {
-		staticMounts[mounted.PluginID] = true
-	}
-	if err := shell.Mount(webui.MountedPlugin{PluginID: "ledger", Name: "Salp Ledger", Version: "1.0.0", TrustTier: pb.TrustTier_TRUST_TIER_OFFICIAL, Handler: ledgerSvc}); err != nil && len(shell.ListMounted()) == 0 {
-		return nil, err
-	}
-
 	mirrors := cfg.FallbackMirrors
 	if len(mirrors) == 0 {
 		mirrors = append([]string(nil), DefaultFallbackMirrors...)
@@ -302,11 +289,11 @@ func New(cfg Config) (*Node, error) {
 	}
 
 	m := &Node{
+		desktopPlugins: bundle.API,
 		startupUpdater: configureStartupUpdater(cfg, mirrors, chunkStore),
 
 		agentCAS: agentCAS,
-		webApps:  webapp.NewStore(filepath.Join(cfg.DataDir, "web-apps")),
-		auth:     auth, csrf: csrf, staticMounts: staticMounts,
+		auth:     auth, csrf: csrf,
 		cfg:         cfg,
 		sealer:      seal,
 		ident:       ident,
@@ -317,8 +304,7 @@ func New(cfg Config) (*Node, error) {
 		netProf:     netProf,
 		casStore:    casStore,
 		casSwarm:    casSwarm,
-		shell:       shell,
-		ledger:      ledgerSvc,
+		ledger:      bundle.Ledger,
 		fallback:    fbClient,
 		trust:       trust,
 		community:   communityStore,
@@ -412,7 +398,6 @@ func New(cfg Config) (*Node, error) {
 			return nil, err
 		}
 	}
-	m.syncShellMounts()
 	m.gateway = gateway.NewGateway(gateway.Config{
 		ConsoleHandler: m.consoleMux(),
 		StreamMux:      active,
@@ -558,13 +543,13 @@ func (d *Node) routes() http.Handler {
 
 func (d *Node) consoleMux() http.Handler {
 	mux := http.NewServeMux()
-	if d.shell != nil {
-		mux.HandleFunc("/", d.shell.ServeConsole)
-		mux.HandleFunc("/api/mounted-plugins", d.shell.ServeMountedPlugins)
-		mux.Handle("/p", d.shell)
-		mux.Handle("/p/", d.shell)
+	if d.imWorkspace != nil {
+		mux.Handle("/api/desktop/im/", http.StripPrefix("/api/desktop/im", d.imWorkspace))
 	}
-	mux.HandleFunc("/apps/", d.handleWebApps)
+	for name, handler := range d.desktopPlugins {
+		prefix := "/api/desktop/" + name
+		mux.Handle(prefix+"/", http.StripPrefix(prefix, handler))
+	}
 	mux.HandleFunc("/api/status", d.handleStatus)
 	mux.HandleFunc("/api/settings", d.handleDesktopSettings)
 	mux.HandleFunc("/api/settings/autostart", d.handleDesktopSettings)
@@ -1007,10 +992,7 @@ func (d *Node) handleCommunityInstall(w http.ResponseWriter, r *http.Request) {
 		Version      string          `json:"version"`
 		Capabilities []pb.Capability `json:"capabilities"`
 	}
-	form := d.cfg.Mode == "desktop" && strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded")
-	if form {
-		req.PluginID, req.Version = r.PostForm.Get("plugin_id"), r.PostForm.Get("version")
-	} else if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -1081,11 +1063,6 @@ func (d *Node) handleCommunityInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := d.manager.StartPlugin(r.Context(), req.PluginID); err != nil {
 		http.Error(w, "installed but start failed: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	d.syncShellMounts()
-	if form {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 	writeJSON(w, rec)

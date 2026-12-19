@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net"
 	"net/http"
@@ -628,8 +627,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		path = "/"
 	}
 	switch {
-	case path == "/" && r.Method == http.MethodGet:
-		s.renderUI(w, r)
 	case path == "/api/state" && r.Method == http.MethodGet:
 		s.mu.RLock()
 		groups := make([]*GroupState, 0, len(s.groups))
@@ -679,27 +676,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
-}
-
-func (s *Service) renderUI(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
-	dmCount := len(s.dms)
-	grpCount := len(s.groups)
-	var b strings.Builder
-	b.WriteString("<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><title>Salp IM</title></head><body>")
-	b.WriteString(fmt.Sprintf("<h1>Salp 推荐 · 即时通讯与群聊</h1><p>私聊消息: %d · 群组: %d · 协议: %s / %s</p>", dmCount, grpCount, ProtocolIM, ProtocolGroup))
-	port := ""
-	if _, p, err := net.SplitHostPort(r.Host); err == nil {
-		port = ":" + p
-	}
-	b.WriteString(`<p><a target="_blank" rel="noopener noreferrer" href="http://im.salp.localhost` + html.EscapeString(port) + `/">打开独立聊天界面</a></p><h2>最近私聊</h2><ul>`)
-	for _, m := range s.dms {
-		b.WriteString("<li>" + html.EscapeString(m.From+": "+m.Text) + "</li>")
-	}
-	b.WriteString("</ul></body></html>")
-	s.mu.RUnlock()
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, b.String())
 }
 
 func writeIMJSON(w http.ResponseWriter, v any) {

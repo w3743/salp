@@ -21,7 +21,7 @@ import (
 	"github.com/w3743/salp/pkg/updater"
 )
 
-func TestRunListenerStagesUpdateWithoutBlockingConsole(t *testing.T) {
+func TestRunListenerStagesUpdateWithoutBlockingAPI(t *testing.T) {
 	target := runtime.GOOS + "/" + runtime.GOARCH
 	if !updater.FallbackTargetSupported(target) {
 		t.Skip("outside release matrix")
@@ -84,13 +84,13 @@ func TestRunListenerStagesUpdateWithoutBlockingConsole(t *testing.T) {
 		}
 	}()
 	client := http.Client{Timeout: time.Second}
-	res, err := client.Get("http://" + ln.Addr().String() + "/")
+	res, err := client.Get("http://" + ln.Addr().String() + "/api/status")
 	if err != nil {
-		t.Fatalf("console must serve while mirror is blocked: %v", err)
+		t.Fatalf("API must serve while mirror is blocked: %v", err)
 	}
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		t.Fatalf("console HTTP status = %d", res.StatusCode)
+		t.Fatalf("API HTTP status = %d", res.StatusCode)
 	}
 	unblock()
 	for stop := time.Now().Add(3 * time.Second); time.Now().Before(stop); time.Sleep(20 * time.Millisecond) {

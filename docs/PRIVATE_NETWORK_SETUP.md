@@ -2,16 +2,15 @@
 
 New private networks are created on the shared Salp fabric. Configure the
 fabric on both desktop profiles as described below before creating a private
-network. On the owner device, open the console, choose **创建或加入私有网络**
-and create a named network.
+network. On the owner device, run `salp tui`, open **网络**, and select **创建私群**.
 
-1. On the new device, copy **本机设备码** to the owner over a trusted channel.
+1. On the new device, copy **生成设备码** to the owner over a trusted channel.
    The device code contains public keys only.
 2. The owner pastes the device code and generates a device-bound invitation.
    Keep the owner reachable on the shared fabric. Do not expose either
    device's management HTTP port.
-3. Paste the **SALP-PRIVATE1** invitation and select **加入网络**. No JSON
-   editing or restart is needed. Use **测试和建网设备的连接** to separately
+3. Paste the **SALP-PRIVATE1** invitation and select **加入私群**. No JSON
+   editing or restart is needed. Use **探测连通** to separately
    confirm authenticated connectivity.
 
 The owner signing key and network settings are sealed together. Import is
@@ -28,7 +27,7 @@ This flow is for an invite-only private network, not the public enrollment
 service. Existing standalone private-network profiles must be recreated; do not overwrite their data directories.
 INV3/INV4 can still be parsed with the existing dry-run API, but parsing
 does not enroll the device. An agent's network scope can preview an
-invitation; actual import requires the local desktop console or an admin
+invitation; actual import requires the local desktop terminal or an admin
 credential.
 
 CI exercises distinct private memberships over the same EasyTier fabric and verifies a
@@ -38,9 +37,8 @@ routers.
 
 ## Across routers: use the shared Salp fabric
 
-Before creating or joining a network on **both** desktops, expand
-**跨网：配置公共或自建中继** on the private network page. Enter one URI per
-line, up to five (`tcp://`, `udp://`, `ws://` or `wss://` with a port).
+Before creating or joining a network on **both** desktops, open
+**运维 → 更改公共网络**. Enter comma-separated URIs, up to five (`tcp://`, `udp://`, `ws://` or `wss://` with a port).
 Use a common, reachable relay, preferably two or three independently
 operated relays for redundancy. Salp tries direct P2P when possible; EasyTier
 chooses routes, not the order of the text field. An unavailable relay does
@@ -55,10 +53,9 @@ access are separately enforced by the private admission root and mutual TLS.
 No third-party relay is selected by default. Relay operators and network
 observers can still see connection metadata.
 
-The desktop proposes a virtual IPv4 derived from the device identity.
-Operators can override it before enrollment if the proposed address conflicts.
+Choose a different virtual IPv4 for each participating device.
 This is a small-network convenience, not a globally coordinated allocation
-service. The console stores relay settings sealed to the local profile and
+service. The node stores relay settings sealed to the local profile and
 restores them before private admission. Existing standalone LAN profiles are not converted in place.
 
 ### Headless and explicit setup
@@ -110,5 +107,5 @@ reconnection through a separate seed, including a second seed and
 ciphertext mailbox Put/Pull/Ack after loss of the initial seed. It runs with
 direct paths disabled to isolate the relay path. This is separate from the
 manual acceptance test on two Windows hosts behind different routers:
-verify tray double click, context menu, startup registration, cross-NAT
+verify terminal startup, authenticated join, cross-NAT
 direct or relayed connectivity, and retries for offline exchange on relay loss.

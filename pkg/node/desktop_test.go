@@ -11,7 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +22,6 @@ import (
 	"github.com/w3743/salp/pkg/pluginhost/pb"
 	"github.com/w3743/salp/pkg/sealer"
 	"github.com/w3743/salp/pkg/updater"
-	"github.com/w3743/salp/plugins/webui"
 )
 
 func TestDesktopCommunityMarketInstall(t *testing.T) {
@@ -60,7 +59,7 @@ func TestDesktopCommunityMarketInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &Node{cfg: Config{Mode: "desktop", DataDir: dir}, shell: webui.NewShell(ident.PeerID), manager: manager, trust: trust, sealer: seal, ident: ident, community: community, official: officialStore, chunks: chunks, slots: slots, csrf: "test-csrf", started: time.Now()}
+	d := &Node{cfg: Config{Mode: "desktop", DataDir: dir}, manager: manager, trust: trust, sealer: seal, ident: ident, community: community, official: officialStore, chunks: chunks, slots: slots, csrf: "test-csrf", started: time.Now()}
 	srv := httptest.NewServer(d.Handler())
 	defer srv.Close()
 
@@ -121,8 +120,10 @@ func TestDesktopCommunityMarketInstall(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("merge failed %d %s", resp.StatusCode, body)
 	}
-	form := url.Values{"csrf": {d.csrf}, "plugin_id": {"echo"}, "version": {"0.1.0"}}
-	resp, err = http.PostForm(srv.URL+"/api/community/install", form)
+	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/api/community/install", strings.NewReader(`{"plugin_id":"echo","version":"0.1.0"}`))
+	req.Header.Set("X-Salp-CSRF", d.csrf)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +133,7 @@ func TestDesktopCommunityMarketInstall(t *testing.T) {
 		t.Fatalf("install failed %d %s", resp.StatusCode, body)
 	}
 	if _, ok := manager.Get("echo"); !ok {
-		t.Fatal("plugin not installed via market form")
+		t.Fatal("plugin not installed via market API")
 	}
 	official := &pb.OfficialIndexEntry{
 		CoreVersion: "2.0.0", CoreSequence: 1, Sequence: 1,
@@ -207,21 +208,4 @@ func TestDesktopCommunityMarketInstall(t *testing.T) {
 		t.Fatalf("official plugin not installed: %+v", rec)
 	}
 
-	// Builtin bundle and /p/ host-controlled shell must serve real routes.
-	bundle := buildBuiltinBundle(ident, nil, nil)
-	d.shell = bundle.Shell
-	for _, p := range bundle.Plugins {
-		if err := d.manager.RegisterBuiltin(p); err != nil {
-			t.Fatalf("register builtin %s: %v", p.Manifest().GetPluginId(), err)
-		}
-	}
-	resp, err = http.Get(srv.URL + "/p/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pBody, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || len(pBody) == 0 {
-		t.Fatalf("/p/ status=%d", resp.StatusCode)
-	}
 }
