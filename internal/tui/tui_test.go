@@ -51,15 +51,21 @@ func TestDisplayWidthAndWrap(t *testing.T) {
 }
 
 func TestDecodeKeys(t *testing.T) {
-	evs := decodeKeys([]byte("a你\x1b[A\x1bOQ\x1b2\x0b\x03"))
-	if len(evs) != 7 {
-		t.Fatalf("expected 7 key events, got %d: %+v", len(evs), evs)
+	evs := decodeKeys([]byte("a你\x1b[A\x1bOQ\x1bOR\x1b2\x0b\x1b[<0;15;4M\x1b[<64;20;5M\x03"))
+	if len(evs) != 10 {
+		t.Fatalf("expected 10 events, got %d: %+v", len(evs), evs)
 	}
 	if evs[0].Kind != KeyRune || evs[0].Rune != 'a' || evs[1].Rune != '你' {
 		t.Fatalf("unexpected rune events: %+v", evs[:2])
 	}
-	if evs[2].Kind != KeyUp || evs[3].Kind != KeyF2 || evs[4].Kind != KeyAltDigit || evs[5].Kind != KeyCtrlK || evs[6].Kind != KeyCtrlC {
-		t.Fatalf("unexpected special keys: %+v", evs[2:])
+	if evs[2].Kind != KeyUp || evs[3].Kind != KeyF2 || evs[4].Kind != KeyF3 || evs[5].Kind != KeyAltDigit || evs[6].Kind != KeyCtrlK {
+		t.Fatalf("unexpected special keys: %+v", evs[2:7])
+	}
+	if evs[7].Kind != KeyMouseLeft || evs[7].X != 15 || evs[7].Y != 4 {
+		t.Fatalf("unexpected mouse left event: %+v", evs[7])
+	}
+	if evs[8].Kind != KeyMouseWheelUp || evs[9].Kind != KeyCtrlC {
+		t.Fatalf("unexpected wheel/ctrl-c events: %+v", evs[8:])
 	}
 }
 
@@ -135,9 +141,9 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 	ctx := context.Background()
 	app.Refresh(ctx)
 
-	// 1. Verify all 8 built-in modules render cleanly in both languages
-	if app.Registry().Count() != 8 {
-		t.Fatalf("expected 8 built-in modules, got %d", app.Registry().Count())
+	// 1. Verify all 5 built-in modules render cleanly in both languages
+	if app.Registry().Count() != 5 {
+		t.Fatalf("expected 5 built-in modules, got %d", app.Registry().Count())
 	}
 	for _, lang := range []Lang{LangZH, LangEN} {
 		app.lang = lang
@@ -151,8 +157,54 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 		}
 	}
 
-	// 2. Verify visual path (no slash command!): Ctrl+K -> Enter (New Group) -> type name -> Enter
+	// 2. Verify Network is home (without Change Public Net), and arrow keys navigate items/tabs smoothly
 	app.active = 0
+	if app.activeModule().ID() != "network" {
+		t.Fatalf("expected default home tab to be network, got id=%q", app.activeModule().ID())
+	}
+	for _, act := range app.activeModule().Actions(app) {
+		if act.ID == "net.relay" {
+			t.Fatal("Change Public Net should be in Ops, not on the Network home screen")
+		}
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyDown})
+	if app.selectedIndex("network") != 1 {
+		t.Fatalf("expected Down on network home to select next item, got %d", app.selectedIndex("network"))
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
+	if app.form == nil {
+		t.Fatal("expected Enter on selected network action (Join Private Group) to open modal form")
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyEsc})
+	app.HandleKey(ctx, KeyEvent{Kind: KeyRight})
+	if app.active != 1 {
+		t.Fatalf("expected Right with empty input to switch to Groups tab, got active=%d", app.active)
+	}
+	// Verify mandatory Public Group is pinned at index 0 and Drive/Voice sub-tabs render cleanly
+	if len(app.convs) == 0 || app.convs[0].ID != "public" {
+		t.Fatalf("expected mandatory public group pinned at index 0, got %+v", app.convs)
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: ']'})
+	if app.groupTab != 1 {
+		t.Fatalf("expected ] to switch to group Drive sub-tab, got %d", app.groupTab)
+	}
+	app.Render()
+	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: ']'})
+	if app.groupTab != 2 {
+		t.Fatalf("expected ] to switch to group Voice sub-tab, got %d", app.groupTab)
+	}
+	app.Render()
+	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: ']'})
+	if app.groupTab != 0 {
+		t.Fatalf("expected ] to wrap back to Messages sub-tab, got %d", app.groupTab)
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyLeft})
+	if app.active != 0 {
+		t.Fatalf("expected Left with empty input to switch back to tab 0, got active=%d", app.active)
+	}
+
+	// 3. Verify visual path in Chat (no slash command!): Ctrl+K -> Enter (New Group) -> type name -> Enter
+	app.active = app.Registry().IndexByID("chat")
 	app.HandleKey(ctx, KeyEvent{Kind: KeyCtrlK})
 	if app.palette == nil {
 		t.Fatal("expected Ctrl+K to open visual action palette")
@@ -171,7 +223,13 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 		t.Fatalf("expected visual modal form to create group '研发组', got %q", createdGroup)
 	}
 
-	// 3. Verify direct chat send
+	// 3. Verify direct chat send (select DM conversation since group:public is pinned at index 0)
+	for i, c := range app.convs {
+		if c.Kind == "dm" {
+			app.selIdx["chat"] = i
+			break
+		}
+	}
 	app.sendChatText(ctx, "hi")
 	if sentText != "hi" {
 		t.Fatalf("expected sentText 'hi', got %q", sentText)
@@ -188,5 +246,17 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: 'x'})
 	if !ext.ran {
 		t.Fatal("expected visual hotkey 'x' on registered extension module to execute")
+	}
+
+	// 5. Verify F3 mouse/text-select toggle emits ANSI mouse off/on
+	out.Reset()
+	app.HandleKey(ctx, KeyEvent{Kind: KeyF3})
+	if app.mouseOn || !bytes.Contains(out.Bytes(), []byte(ansiMouseOff)) {
+		t.Fatalf("expected F3 to disable mouse capture for text selection, mouseOn=%v", app.mouseOn)
+	}
+	out.Reset()
+	app.HandleKey(ctx, KeyEvent{Kind: KeyF3})
+	if !app.mouseOn || !bytes.Contains(out.Bytes(), []byte(ansiMouseOn)) {
+		t.Fatalf("expected second F3 to re-enable mouse clicks, mouseOn=%v", app.mouseOn)
 	}
 }

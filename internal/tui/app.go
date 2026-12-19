@@ -8,11 +8,15 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/w3743/salp/pkg/desktop"
+	"github.com/w3743/salp/pkg/node"
 )
 
 // ANSI styling constants (256-color safe across Windows Terminal, macOS, Linux, SSH).
@@ -33,9 +37,18 @@ const (
 	ansiSyncEnd   = "\x1b[?2026l"
 	ansiAltEnter  = "\x1b[?1049h"
 	ansiAltExit   = "\x1b[?1049l"
+	ansiMouseOn   = "\x1b[?1000h\x1b[?1006h"
+	ansiMouseOff  = "\x1b[?1006l\x1b[?1000l"
 	ansiHome      = "\x1b[H"
 	ansiClearAll  = "\x1b[2J"
 )
+
+type hitZone struct {
+	row   int // 1-based terminal row
+	x1    int // 1-based inclusive column start
+	x2    int // 1-based inclusive column end
+	onHit func(ctx context.Context)
+}
 
 type Conversation struct {
 	Key      string
@@ -54,7 +67,7 @@ type SlashCmd struct {
 	Desc  func(Messages) string
 }
 
-// App holds the full interactive state of the extensible Salp TUI.
+// App holds the full interactive state of the extensible, mouse-enabled Salp TUI.
 type App struct {
 	client   *Client
 	out      io.Writer
@@ -86,6 +99,11 @@ type App struct {
 	palette  *paletteState
 	form     *modalForm
 	cmdSel   int
+	actSel   int
+	groupTab int // 0=Messages, 1=Drive, 2=Voice
+	hits     []hitZone
+	ts       *termState
+	mouseOn  bool
 	toast    string
 	toastErr bool
 	toastAt  time.Time
@@ -98,6 +116,7 @@ func Run(args []string) int {
 	apiURL := fs.String("api", "", "local node API URL (default auto-discover or http://127.0.0.1:8848)")
 	token := fs.String("token", "", "optional local API bearer token")
 	langFlag := fs.String("lang", "", "UI language: zh or en")
+	noAutoNode := fs.Bool("no-autostart", false, "do not auto-start an embedded local node when none is running")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -109,12 +128,82 @@ func Run(args []string) int {
 		fmt.Fprintln(os.Stderr, "salp tui:", err)
 		return 2
 	}
+	if *apiURL == "" && !*noAutoNode {
+		probeCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+		_, probeErr := client.Status(probeCtx)
+		cancel()
+		if probeErr != nil {
+			if embeddedURL, stopNode, startErr := startEmbeddedNode(); startErr == nil {
+				defer stopNode()
+				if c2, cErr := NewClient(embeddedURL, *token); cErr == nil {
+					client = c2
+				}
+			}
+		}
+	}
 	app := NewApp(client, os.Stdout, DetectLang(*langFlag))
 	if err := app.RunLoop(context.Background()); err != nil {
 		fmt.Fprintln(os.Stderr, "salp tui:", err)
 		return 1
 	}
 	return 0
+}
+
+func startEmbeddedNode() (string, func(), error) {
+	cfg, err := node.LoadConfig("")
+	if err != nil {
+		return "", nil, err
+	}
+	cfg.Mode = "desktop"
+	cfg.DataDir = filepath.Join(filepath.Dir(cfg.DataDir), "desktop")
+	cfg.Role = "leaf"
+	cfg.AutoPublicFabric = true
+	addr := cfg.Listen
+	if addr == "" {
+		addr = fmt.Sprintf("127.0.0.1:%d", cfg.APIPort)
+	}
+	ln, instance, err := desktop.Prepare(cfg.DataDir, addr, true)
+	if err != nil {
+		return "", nil, err
+	}
+	if ln == nil {
+		return instance.URL(), func() {}, nil
+	}
+	lock, err := desktop.LockProfile(cfg.DataDir)
+	if err != nil {
+		_ = ln.Close()
+		return "", nil, err
+	}
+	cfg.Listen = ln.Addr().String()
+	d, err := node.New(cfg)
+	if err != nil {
+		_ = lock.Close()
+		_ = ln.Close()
+		return "", nil, err
+	}
+	if err := instance.Save(cfg.DataDir); err != nil {
+		_ = d.Close(context.Background())
+		_ = lock.Close()
+		_ = ln.Close()
+		return "", nil, err
+	}
+	nodeCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = d.RunListener(nodeCtx, ln, nil)
+	}()
+	stop := func() {
+		cancel()
+		_ = d.Close(context.Background())
+		_ = ln.Close()
+		_ = lock.Close()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return instance.URL(), stop, nil
 }
 
 // NewApp constructs a testable, extensible TUI App with all built-in modules registered.
@@ -129,6 +218,7 @@ func NewApp(client *Client, out io.Writer, lang Lang) *App {
 		selIdx:    make(map[string]int),
 		width:     100,
 		height:    30,
+		mouseOn:   true,
 		sentLocal: make(map[string][]IMMessage),
 		balances:  make(map[string]int64),
 	}
@@ -137,15 +227,25 @@ func NewApp(client *Client, out io.Writer, lang Lang) *App {
 // Registry returns the module registry so callers or plugins can register additional Modules.
 func (a *App) Registry() *Registry { return a.registry }
 
-func (a *App) activeModule() Module {
-	return a.registry.At(a.active)
-}
-
+func (a *App) activeModule() Module { return a.registry.At(a.active) }
 func (a *App) selectedIndex(modID string) int {
 	return a.selIdx[modID]
 }
 
-// RunLoop enters raw alternate-screen terminal mode and runs the event loop until quit or SIGTERM.
+// addHit records a clickable rectangle in 1-based terminal coordinates.
+func (a *App) addHit(row, x1, x2 int, fn func(ctx context.Context)) {
+	if row < 1 || x2 < x1 || fn == nil {
+		return
+	}
+	a.hits = append(a.hits, hitZone{row: row, x1: x1, x2: x2, onHit: fn})
+}
+
+// addBodyHit records a clickable rectangle relative to the body region (body starts at terminal row 3).
+func (a *App) addBodyHit(bodyLineIdx, x1, x2 int, fn func(ctx context.Context)) {
+	a.addHit(3+bodyLineIdx, x1, x2, fn)
+}
+
+// RunLoop enters raw alternate-screen terminal mode with SGR mouse enabled.
 func (a *App) RunLoop(parentCtx context.Context) error {
 	ctx, stop := signal.NotifyContext(parentCtx, syscall.SIGTERM)
 	defer stop()
@@ -154,11 +254,14 @@ func (a *App) RunLoop(parentCtx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("terminal raw mode unavailable (run inside an interactive terminal): %w", err)
 	}
+	a.ts = ts
+	a.mouseOn = true
 	defer func() {
-		_, _ = io.WriteString(a.out, ansiReset+ansiAltExit)
+		_, _ = io.WriteString(a.out, ansiReset+ansiMouseOff+ansiAltExit)
 		ts.restore()
+		a.ts = nil
 	}()
-	_, _ = io.WriteString(a.out, ansiAltEnter+ansiClearAll)
+	_, _ = io.WriteString(a.out, ansiAltEnter+ansiMouseOn+ansiClearAll)
 
 	a.width, a.height = termSize()
 	a.Refresh(ctx)
@@ -228,6 +331,7 @@ func (a *App) Refresh(ctx context.Context) {
 	for _, mod := range a.registry.All() {
 		mod.Refresh(cctx, a)
 	}
+	a.rebuildConversations()
 }
 
 func (a *App) refreshIM(ctx context.Context) {
@@ -273,20 +377,53 @@ func (a *App) rebuildConversations() {
 		getDM(id).Messages = append(getDM(id).Messages, msgs...)
 	}
 
-	convs := make([]Conversation, 0, len(dmMap)+len(a.imState.Groups))
+	convs := make([]Conversation, 0, len(dmMap)+len(a.imState.Groups)+2)
+	hasPublic := false
+	hasNetGroup := false
+	for _, g := range a.imState.Groups {
+		if g.GroupID == "public" {
+			hasPublic = true
+		}
+		if a.status.Network != "" && (g.GroupID == a.status.Network || g.Name == a.status.Network) {
+			hasNetGroup = true
+		}
+		msgs := append([]IMMessage{}, g.Messages...)
+		sort.Slice(msgs, func(i, j int) bool { return msgs[i].SentAt < msgs[j].SentAt })
+		convs = append(convs, Conversation{
+			Key: "group:" + g.GroupID, ID: g.GroupID, Kind: "group",
+			Name: g.Name, Epoch: g.Epoch, Members: g.Members, Online: a.connected, Messages: msgs,
+		})
+	}
+	if !hasPublic {
+		convs = append(convs, Conversation{
+			Key: "group:public", ID: "public", Kind: "group",
+			Name: "Public", Epoch: 1, Online: a.connected,
+		})
+	}
+	if a.status.Joined && a.status.Network != "" && !hasNetGroup {
+		convs = append(convs, Conversation{
+			Key: "group:" + a.status.Network, ID: a.status.Network, Kind: "group",
+			Name: a.status.Network, Epoch: 1, Online: a.connected,
+		})
+	}
 	for _, c := range dmMap {
 		sort.Slice(c.Messages, func(i, j int) bool { return c.Messages[i].SentAt < c.Messages[j].SentAt })
 		convs = append(convs, *c)
 	}
-	for _, g := range a.imState.Groups {
-		msgs := append([]IMMessage{}, g.Messages...)
-		sort.Slice(msgs, func(i, j int) bool { return msgs[i].SentAt < msgs[i].SentAt })
-		convs = append(convs, Conversation{
-			Key: "group:" + g.GroupID, ID: g.GroupID, Kind: "group",
-			Name: g.Name, Epoch: g.Epoch, Members: g.Members, Online: true, Messages: msgs,
-		})
+	convRank := func(c Conversation) int {
+		if c.Kind == "group" && c.ID == "public" {
+			return 0
+		}
+		if c.Kind == "group" {
+			return 1
+		}
+		return 2
 	}
 	sort.Slice(convs, func(i, j int) bool {
+		ri, rj := convRank(convs[i]), convRank(convs[j])
+		if ri != rj {
+			return ri < rj
+		}
 		var ti, tj int64
 		if len(convs[i].Messages) > 0 {
 			ti = convs[i].Messages[len(convs[i].Messages)-1].SentAt
@@ -334,21 +471,13 @@ func (a *App) allSlashCommands() []SlashCmd {
 		if sn != "" && !seen[sn] {
 			seen[sn] = true
 			modCopy := mod
-			cmds = append(cmds, SlashCmd{
-				Name:  sn,
-				Usage: sn,
-				Desc:  func(m Messages) string { return modCopy.Title(m) },
-			})
+			cmds = append(cmds, SlashCmd{Name: sn, Usage: sn, Desc: func(m Messages) string { return modCopy.Title(m) }})
 		}
 		for _, act := range mod.Actions(a) {
 			if act.Slash != "" && !seen[act.Slash] {
 				seen[act.Slash] = true
 				actCopy := act
-				cmds = append(cmds, SlashCmd{
-					Name:  actCopy.Slash,
-					Usage: actCopy.Usage,
-					Desc:  actCopy.Desc,
-				})
+				cmds = append(cmds, SlashCmd{Name: actCopy.Slash, Usage: actCopy.Usage, Desc: actCopy.Desc})
 			}
 		}
 	}
@@ -387,6 +516,14 @@ func (a *App) openPalette() {
 			},
 		},
 		Action{
+			ID: "global.mouse", Label: func(m Messages) string { return m.ActToggleMouse },
+			Desc: func(m Messages) string { return m.ActToggleMouse },
+			Run: func(_ context.Context, app *App, _ map[string]string) error {
+				app.toggleMouse()
+				return nil
+			},
+		},
+		Action{
 			ID: "global.refresh", Label: func(m Messages) string { return m.ActRefresh },
 			Desc: func(m Messages) string { return m.CmdDescRefresh },
 			Run: func(ctx context.Context, app *App, _ map[string]string) error {
@@ -421,8 +558,101 @@ func (a *App) triggerAction(ctx context.Context, act Action) {
 	}
 }
 
-// HandleKey processes one normalized KeyEvent.
+func (a *App) submitForm(ctx context.Context) {
+	f := a.form
+	if f == nil {
+		return
+	}
+	m := a.lang.Catalog()
+	vals := f.valueMap()
+	for i, field := range f.fields {
+		if field.Required && vals[field.Key] == "" {
+			f.focused = i
+			f.errMsg = m.FieldRequired + field.Label(m)
+			return
+		}
+	}
+	act := f.action
+	a.form = nil
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if err := act.Run(cctx, a, vals); err != nil {
+		a.setToast(m.ErrPrefix+err.Error(), true)
+	}
+}
+
+func (a *App) handleMouse(ctx context.Context, ev KeyEvent) {
+	switch ev.Kind {
+	case KeyMouseLeft:
+		// Check hit zones in reverse order so topmost elements win.
+		for i := len(a.hits) - 1; i >= 0; i-- {
+			hz := a.hits[i]
+			if ev.Y == hz.row && ev.X >= hz.x1 && ev.X <= hz.x2 {
+				hz.onHit(ctx)
+				return
+			}
+		}
+		// Clicking outside overlays dismisses help or palette.
+		if a.showHelp {
+			a.showHelp = false
+		} else if a.palette != nil {
+			a.palette = nil
+		}
+	case KeyMouseWheelUp:
+		if a.palette != nil && len(a.palette.actions) > 0 {
+			a.palette.sel = (a.palette.sel + len(a.palette.actions) - 1) % len(a.palette.actions)
+			return
+		}
+		mod := a.activeModule()
+		if mod != nil && mod.ID() == "chat" {
+			sideW := 28
+			if a.width < 72 {
+				sideW = 20
+			}
+			if ev.X > sideW+2 {
+				a.msgScroll += 3
+				return
+			}
+		}
+		if mod != nil {
+			if cnt := mod.ItemCount(a); cnt > 0 {
+				a.selIdx[mod.ID()] = (a.selIdx[mod.ID()] + cnt - 1) % cnt
+			}
+		}
+	case KeyMouseWheelDown:
+		if a.palette != nil && len(a.palette.actions) > 0 {
+			a.palette.sel = (a.palette.sel + 1) % len(a.palette.actions)
+			return
+		}
+		mod := a.activeModule()
+		if mod != nil && mod.ID() == "chat" {
+			sideW := 28
+			if a.width < 72 {
+				sideW = 20
+			}
+			if ev.X > sideW+2 {
+				if a.msgScroll >= 3 {
+					a.msgScroll -= 3
+				} else {
+					a.msgScroll = 0
+				}
+				return
+			}
+		}
+		if mod != nil {
+			if cnt := mod.ItemCount(a); cnt > 0 {
+				a.selIdx[mod.ID()] = (a.selIdx[mod.ID()] + 1) % cnt
+			}
+		}
+	}
+}
+
+// HandleKey processes one normalized keyboard or mouse event.
 func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
+	if ev.Kind == KeyMouseLeft || ev.Kind == KeyMouseWheelUp || ev.Kind == KeyMouseWheelDown {
+		a.handleMouse(ctx, ev)
+		return
+	}
 	if ev.Kind == KeyCtrlC {
 		a.quit = true
 		return
@@ -431,25 +661,24 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 		a.switchLang(a.lang.Toggle())
 		return
 	}
-
-	// 1. Visual Modal Form takes priority when open
+	if ev.Kind == KeyF3 {
+		a.toggleMouse()
+		return
+	}
 	if a.form != nil {
 		a.handleFormKey(ctx, ev)
 		return
 	}
-	// 2. Visual Action Palette takes priority when open
 	if a.palette != nil {
 		a.handlePaletteKey(ctx, ev)
 		return
 	}
-	// 3. Help overlay
 	if a.showHelp {
 		if ev.Kind == KeyEsc || (ev.Kind == KeyRune && (ev.Rune == '?' || ev.Rune == 'q')) {
 			a.showHelp = false
 		}
 		return
 	}
-
 	if ev.Kind == KeyCtrlK {
 		a.openPalette()
 		return
@@ -463,6 +692,7 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 		idx := int(ev.Rune - '1')
 		if idx >= 0 && idx < a.registry.Count() {
 			a.active = idx
+			a.actSel = 0
 		}
 		return
 	}
@@ -494,10 +724,12 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 			a.cmdSel = 0
 		} else if a.registry.Count() > 0 {
 			a.active = (a.active + 1) % a.registry.Count()
+			a.actSel = 0
 		}
 	case KeyShiftTab:
 		if n := a.registry.Count(); n > 0 {
 			a.active = (a.active + n - 1) % n
+			a.actSel = 0
 		}
 	case KeyUp:
 		if len(matches) > 0 {
@@ -508,6 +740,8 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 				if isChat {
 					a.msgScroll = 0
 				}
+			} else if acts := a.visibleBarActions(mod); len(acts) > 0 {
+				a.actSel = (a.actSel + len(acts) - 1) % len(acts)
 			}
 		}
 	case KeyDown:
@@ -519,6 +753,8 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 				if isChat {
 					a.msgScroll = 0
 				}
+			} else if acts := a.visibleBarActions(mod); len(acts) > 0 {
+				a.actSel = (a.actSel + 1) % len(acts)
 			}
 		}
 	case KeyPgUp:
@@ -530,11 +766,21 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 			a.msgScroll = 0
 		}
 	case KeyLeft:
-		if a.cursor > 0 {
+		if len(a.input) == 0 {
+			if n := a.registry.Count(); n > 0 {
+				a.active = (a.active + n - 1) % n
+				a.actSel = 0
+			}
+		} else if a.cursor > 0 {
 			a.cursor--
 		}
 	case KeyRight:
-		if a.cursor < len(a.input) {
+		if len(a.input) == 0 {
+			if n := a.registry.Count(); n > 0 {
+				a.active = (a.active + 1) % n
+				a.actSel = 0
+			}
+		} else if a.cursor < len(a.input) {
 			a.cursor++
 		}
 	case KeyHome:
@@ -569,6 +815,29 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 		a.cursor = 0
 		a.cmdSel = 0
 		if line == "" {
+			if mod != nil && mod.ID() == "network" {
+				if nm, ok := mod.(*networkModule); ok {
+					acts := nm.menuActions(a)
+					if len(acts) > 0 {
+						idx := a.selectedIndex("network")
+						if idx < 0 || idx >= len(acts) {
+							idx = 0
+						}
+						a.triggerAction(ctx, acts[idx])
+						return
+					}
+				}
+			}
+			if mod != nil && mod.ItemCount(a) == 0 {
+				if acts := a.visibleBarActions(mod); len(acts) > 0 {
+					idx := a.actSel
+					if idx < 0 || idx >= len(acts) {
+						idx = 0
+					}
+					a.triggerAction(ctx, acts[idx])
+					return
+				}
+			}
 			if !isChat {
 				a.openPalette()
 			}
@@ -586,11 +855,20 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 			a.showHelp = true
 			return
 		}
-		if len(a.input) == 0 && !isChat {
+		if len(a.input) == 0 && isChat && (ev.Rune == '[' || ev.Rune == ']') {
+			if ev.Rune == '[' {
+				a.groupTab = (a.groupTab + 2) % 3
+			} else {
+				a.groupTab = (a.groupTab + 1) % 3
+			}
+			return
+		}
+		if len(a.input) == 0 && (!isChat || a.groupTab != 0) {
 			if ev.Rune >= '1' && ev.Rune <= '9' {
 				idx := int(ev.Rune - '1')
 				if idx < a.registry.Count() {
 					a.active = idx
+					a.actSel = 0
 					return
 				}
 			}
@@ -639,7 +917,6 @@ func (a *App) handlePaletteKey(ctx context.Context, ev KeyEvent) {
 
 func (a *App) handleFormKey(ctx context.Context, ev KeyEvent) {
 	f := a.form
-	m := a.lang.Catalog()
 	switch ev.Kind {
 	case KeyEsc:
 		a.form = nil
@@ -661,21 +938,7 @@ func (a *App) handleFormKey(ctx context.Context, ev KeyEvent) {
 			f.focused++
 			return
 		}
-		vals := f.valueMap()
-		for i, field := range f.fields {
-			if field.Required && vals[field.Key] == "" {
-				f.focused = i
-				f.errMsg = m.FieldRequired + field.Label(m)
-				return
-			}
-		}
-		act := f.action
-		a.form = nil
-		cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		if err := act.Run(cctx, a, vals); err != nil {
-			a.setToast(m.ErrPrefix+err.Error(), true)
-		}
+		a.submitForm(ctx)
 	case KeyRune:
 		f.values[f.focused] = append(f.values[f.focused], ev.Rune)
 		f.errMsg = ""
@@ -701,6 +964,32 @@ func (a *App) switchLang(l Lang) {
 	a.lang = l
 	saveLang(l)
 	a.setToast(a.lang.Catalog().LangSwitched, false)
+}
+
+func (a *App) toggleMouse() {
+	a.mouseOn = !a.mouseOn
+	if a.ts != nil {
+		_ = a.ts.setMouseEnabled(a.mouseOn)
+	}
+	if a.mouseOn {
+		_, _ = io.WriteString(a.out, ansiMouseOn)
+	} else {
+		_, _ = io.WriteString(a.out, ansiMouseOff)
+	}
+}
+
+func (a *App) copyText(text string) {
+	m := a.lang.Catalog()
+	text = strings.TrimSpace(text)
+	if text == "" {
+		a.setToast(m.NothingToCopy, true)
+		return
+	}
+	if err := copyToClipboard(a.out, text); err != nil {
+		a.setToast(m.ErrPrefix+err.Error(), true)
+		return
+	}
+	a.setToast(fmt.Sprintf(m.CopiedFmt, truncate(strings.ReplaceAll(text, "\n", " "), 36)), false)
 }
 
 func (a *App) sendChatText(ctx context.Context, text string) {
@@ -762,27 +1051,38 @@ func (a *App) execSlash(ctx context.Context, line string) {
 		a.Refresh(ctx)
 		a.setToast(m.Refreshed, false)
 		return
+	case "/mouse", "/select":
+		a.toggleMouse()
+		return
 	}
 
-	// Switch to any registered module by its slash name
+	switch cmd {
+	case "/overview":
+		cmd = "/net"
+	case "/groups", "/msg":
+		a.groupTab = 0
+		cmd = "/chat"
+	case "/drive":
+		a.groupTab = 1
+		cmd = "/chat"
+	case "/voice":
+		a.groupTab = 2
+		cmd = "/chat"
+	}
 	for i, mod := range a.registry.All() {
 		if strings.EqualFold(mod.SlashName(), cmd) {
 			a.active = i
+			a.actSel = 0
 			return
 		}
 	}
 
-	// Dispatch to any module action bound to this slash command (opening modal form if args omitted!)
 	for i, mod := range a.registry.All() {
 		for _, act := range mod.Actions(a) {
 			if strings.EqualFold(act.Slash, cmd) {
 				a.active = i
-				if len(act.Fields) == 0 {
+				if len(act.Fields) == 0 || len(args) == 0 {
 					a.triggerAction(ctx, act)
-					return
-				}
-				if len(args) == 0 {
-					a.triggerAction(ctx, act) // Opens visual form when invoked without args!
 					return
 				}
 				vals := map[string]string{}
@@ -807,7 +1107,7 @@ func (a *App) execSlash(ctx context.Context, line string) {
 	a.setToast(m.UnknownCmd, true)
 }
 
-// Render draws the entire TUI frame into a single buffer and flushes atomically.
+// Render draws the entire TUI frame and rebuilds exact mouse click hit-zones.
 func (a *App) Render() {
 	var buf bytes.Buffer
 	w, h := a.width, a.height
@@ -818,17 +1118,17 @@ func (a *App) Render() {
 		h = 12
 	}
 	m := a.lang.Catalog()
+	a.hits = a.hits[:0]
 
 	buf.WriteString(ansiSyncStart)
 	buf.WriteString(ansiHome)
 
-	// Row 1: Top bar
+	// Row 1: Top bar (clickable tabs + status refresh + language switch)
 	a.renderTopBar(&buf, w, m)
 
 	// Row 2: Divider
 	buf.WriteString(ansiMuted + strings.Repeat("─", w) + ansiReset + ansiClearLine + "\r\n")
 
-	// Reserve bottom 4 rows: visual action bar + divider + input prompt + footer status bar.
 	matches := a.matchingCommands()
 	popupH := len(matches)
 	if a.form != nil || a.palette != nil || a.showHelp {
@@ -862,7 +1162,8 @@ func (a *App) Render() {
 		buf.WriteString(ansiReset + ansiClearLine + "\r\n")
 	}
 
-	// Optional slash-command autocomplete popup
+	// Clickable slash-command autocomplete popup
+	popupStartRow := 3 + bodyH
 	if popupH > 0 {
 		start := 0
 		if a.cmdSel >= popupH {
@@ -871,6 +1172,13 @@ func (a *App) Render() {
 		for i := 0; i < popupH; i++ {
 			idx := start + i
 			c := matches[idx]
+			cmdName := c.Name
+			a.addHit(popupStartRow+i, 1, w, func(ctx context.Context) {
+				a.input = nil
+				a.cursor = 0
+				a.cmdSel = 0
+				a.execSlash(ctx, cmdName)
+			})
 			prefix, style := "  ", ansiMuted
 			if idx == a.cmdSel {
 				prefix, style = "▸ ", ansiSelBg
@@ -880,8 +1188,9 @@ func (a *App) Render() {
 		}
 	}
 
-	// Visual Action Bar (every action discoverable without memorizing slash commands)
-	a.renderActionBar(&buf, w, m)
+	// Clickable Visual Action Bar
+	actionRow := 3 + bodyH + popupH
+	a.renderActionBar(&buf, actionRow, w, m)
 
 	// Input divider
 	buf.WriteString(ansiMuted + strings.Repeat("─", w) + ansiReset + ansiClearLine + "\r\n")
@@ -932,51 +1241,131 @@ func (a *App) Render() {
 
 func (a *App) renderTopBar(buf *bytes.Buffer, w int, m Messages) {
 	var left strings.Builder
-	left.WriteString(ansiBold + ansiAccent + " " + m.AppTitle + " " + ansiReset)
+	brand := " " + m.AppTitle + " "
+	left.WriteString(ansiBold + ansiAccent + brand + ansiReset)
+	col := 1 + displayWidth(brand)
+
 	for i, mod := range a.registry.All() {
-		label := strconv.Itoa(i+1) + ":" + mod.Title(m)
+		idx := i
+		label := " " + strconv.Itoa(i+1) + ":" + mod.Title(m) + " "
+		lw := displayWidth(label)
+		a.addHit(1, col, col+lw-1, func(_ context.Context) {
+			a.active = idx
+			a.palette = nil
+			a.form = nil
+			a.showHelp = false
+		})
 		if i == a.active {
-			left.WriteString(ansiAccentBg + " " + label + " " + ansiReset + " ")
+			left.WriteString(ansiAccentBg + label + ansiReset + " ")
+			col += lw + 1
 		} else {
-			left.WriteString(ansiMuted + " " + label + " " + ansiReset)
+			left.WriteString(ansiMuted + label + ansiReset)
+			col += lw
 		}
 	}
+
 	dot := ansiRed + "○ " + m.Offline
-	stateWord := m.Offline
+	stateWord := "○ " + m.Offline
 	if a.connected {
 		dot = ansiGreen + "● " + m.Online
-		stateWord = m.Online
+		stateWord = "● " + m.Online
 	}
-	rightPlain := fmt.Sprintf(" %s │ F2:%s ", stateWord, m.LangBadge)
-	rightStyled := fmt.Sprintf(" %s%s │ %sF2:%s%s ", dot, ansiReset, ansiAccent, m.LangBadge, ansiReset)
-	gap := w - displayWidth(left.String()) - displayWidth(rightPlain)
+	mouseWord := m.MouseOnBadge
+	mouseColor := ansiMuted
+	if !a.mouseOn {
+		mouseWord = m.MouseOffBadge
+		mouseColor = ansiYellow
+	}
+	langWord := "F2:" + m.LangBadge
+	rightPlain := " " + stateWord + " │ " + mouseWord + " │ " + langWord + " "
+	rightStyled := fmt.Sprintf(" %s%s │ %s%s%s │ %s%s%s ", dot, ansiReset, mouseColor, mouseWord, ansiReset, ansiAccent, langWord, ansiReset)
+
+	lw := col - 1
+	rw := displayWidth(rightPlain)
+	gap := w - lw - rw
 	if gap < 1 {
 		gap = 1
 	}
+	rightStart := col + gap
+	stateStart := rightStart + 1
+	stateEnd := stateStart + displayWidth(stateWord) - 1
+	a.addHit(1, stateStart, stateEnd, func(ctx context.Context) {
+		a.Refresh(ctx)
+		a.setToast(a.lang.Catalog().Refreshed, false)
+	})
+	mouseStart := stateEnd + 4 // " │ " is 3 cells
+	mouseEnd := mouseStart + displayWidth(mouseWord) - 1
+	a.addHit(1, mouseStart, mouseEnd, func(_ context.Context) {
+		a.toggleMouse()
+	})
+	langStart := mouseEnd + 4 // " │ " is 3 cells
+	langEnd := langStart + displayWidth(langWord) - 1
+	a.addHit(1, langStart, langEnd, func(_ context.Context) {
+		a.switchLang(a.lang.Toggle())
+	})
+
 	buf.WriteString(left.String() + strings.Repeat(" ", gap) + rightStyled + ansiClearLine + "\r\n")
 }
 
-func (a *App) renderActionBar(buf *bytes.Buffer, w int, m Messages) {
+func (a *App) renderActionBar(buf *bytes.Buffer, row, w int, m Messages) {
 	var b strings.Builder
-	b.WriteString(" " + ansiKeyBadge + " Ctrl+K " + ansiReset + " " + m.ActMenu + "  ")
+	b.WriteString(" ")
+	col := 2
+
+	menuTxt := " Ctrl+K "
+	menuLabel := " " + m.ActMenu + "  "
+	menuW := displayWidth(menuTxt) + displayWidth(menuLabel)
+	a.addHit(row, col, col+menuW-3, func(_ context.Context) {
+		a.openPalette()
+	})
+	b.WriteString(ansiKeyBadge + menuTxt + ansiReset + menuLabel)
+	col += menuW
+
 	if mod := a.activeModule(); mod != nil {
 		isChat := mod.ID() == "chat"
-		for _, act := range mod.Actions(a) {
-			if act.Key == 0 {
-				continue
+		highlightBar := mod.ItemCount(a) == 0
+		acts := a.visibleBarActions(mod)
+		if a.actSel >= len(acts) {
+			a.actSel = 0
+		}
+		for i, act := range acts {
+			actCopy := act
+			actIdx := i
+			keyTxt := " " + string(act.Key) + " "
+			if isChat && act.Slash != "" {
+				keyTxt = " " + act.Slash + " "
 			}
-			keyTxt := string(act.Key)
-			if isChat {
-				keyTxt = act.Slash
-			}
-			piece := ansiKeyBadge + " " + keyTxt + " " + ansiReset + " " + act.Label(m) + "  "
-			if displayWidth(b.String())+displayWidth(piece) > w-1 {
+			lbl := " " + act.Label(m) + "  "
+			pw := displayWidth(keyTxt) + displayWidth(lbl)
+			if col+pw > w {
 				break
 			}
-			b.WriteString(piece)
+			a.addHit(row, col, col+pw-3, func(ctx context.Context) {
+				a.actSel = actIdx
+				a.triggerAction(ctx, actCopy)
+			})
+			if highlightBar && i == a.actSel {
+				b.WriteString(ansiAccentBg + keyTxt + ansiReset + ansiSelBg + " " + act.Label(m) + " " + ansiReset + " ")
+			} else {
+				b.WriteString(ansiKeyBadge + keyTxt + ansiReset + lbl)
+			}
+			col += pw
 		}
 	}
 	buf.WriteString(b.String() + ansiClearLine + "\r\n")
+}
+
+func (a *App) visibleBarActions(mod Module) []Action {
+	if mod == nil {
+		return nil
+	}
+	var out []Action
+	for _, act := range mod.Actions(a) {
+		if act.Key != 0 {
+			out = append(out, act)
+		}
+	}
+	return out
 }
 
 func (a *App) buildPaletteLines(w, h int, m Messages) []string {
@@ -985,7 +1374,8 @@ func (a *App) buildPaletteLines(w, h int, m Messages) []string {
 	if w-6 < boxW {
 		boxW = w - 6
 	}
-	padL := strings.Repeat(" ", maxInt(2, (w-boxW)/2))
+	leftPad := maxInt(2, (w-boxW)/2)
+	padL := strings.Repeat(" ", leftPad)
 	lines := []string{
 		"",
 		padL + ansiAccent + "┌─ " + truncate(p.title, boxW-6) + " " + strings.Repeat("─", maxInt(0, boxW-5-displayWidth(truncate(p.title, boxW-6)))) + "┐" + ansiReset,
@@ -994,6 +1384,11 @@ func (a *App) buildPaletteLines(w, h int, m Messages) []string {
 		if len(lines) >= h-3 {
 			break
 		}
+		actCopy := act
+		a.addBodyHit(len(lines), leftPad+1, leftPad+boxW, func(ctx context.Context) {
+			a.palette = nil
+			a.triggerAction(ctx, actCopy)
+		})
 		prefix, style := "  ", ""
 		if i == p.sel {
 			prefix, style = "▸ ", ansiSelBg
@@ -1019,18 +1414,26 @@ func (a *App) buildFormLines(w, _ int, m Messages) []string {
 	if w-6 < boxW {
 		boxW = w - 6
 	}
-	padL := strings.Repeat(" ", maxInt(2, (w-boxW)/2))
+	leftPad := maxInt(2, (w-boxW)/2)
+	padL := strings.Repeat(" ", leftPad)
 	title := truncate(f.title, boxW-6)
 	lines := []string{
 		"",
 		padL + ansiAccent + "┌─ " + title + " " + strings.Repeat("─", maxInt(0, boxW-5-displayWidth(title))) + "┐" + ansiReset,
 	}
 	for i, field := range f.fields {
+		idx := i
 		lbl := field.Label(m)
 		if field.Required {
 			lbl += " *"
 		}
 		lines = append(lines, padL+ansiAccent+"│"+ansiReset+ansiBold+padRight(" "+lbl, boxW-2)+ansiReset+ansiAccent+"│"+ansiReset)
+		a.addBodyHit(len(lines), leftPad+2, leftPad+boxW-1, func(_ context.Context) {
+			if a.form != nil {
+				a.form.focused = idx
+				a.form.errMsg = ""
+			}
+		})
 		val := string(f.values[i])
 		style := ansiMuted
 		display := ""
@@ -1049,7 +1452,25 @@ func (a *App) buildFormLines(w, _ int, m Messages) []string {
 	if f.errMsg != "" {
 		lines = append(lines, padL+ansiAccent+"│"+ansiReset+ansiRed+padRight(" "+f.errMsg, boxW-2)+ansiReset+ansiAccent+"│"+ansiReset)
 	}
+	// Clickable Submit & Cancel buttons inside the form
+	okBtn := " [ Enter 确认 ] "
+	cancelBtn := " [ Esc 取消 ] "
+	if a.lang == LangEN {
+		okBtn = " [ Enter Submit ] "
+		cancelBtn = " [ Esc Cancel ] "
+	}
+	btnRowIdx := len(lines)
+	okX1 := leftPad + 3
+	okX2 := okX1 + displayWidth(okBtn) - 1
+	cancelX1 := okX2 + 3
+	cancelX2 := cancelX1 + displayWidth(cancelBtn) - 1
+	a.addBodyHit(btnRowIdx, okX1, okX2, func(ctx context.Context) { a.submitForm(ctx) })
+	a.addBodyHit(btnRowIdx, cancelX1, cancelX2, func(_ context.Context) { a.form = nil })
+
+	btnContent := " " + ansiAccentBg + okBtn + ansiReset + "  " + ansiKeyBadge + cancelBtn + ansiReset
+	padAfter := maxInt(0, boxW-2-displayWidth(btnContent))
 	lines = append(lines,
+		padL+ansiAccent+"│"+ansiReset+btnContent+strings.Repeat(" ", padAfter)+ansiAccent+"│"+ansiReset,
 		padL+ansiAccent+"├"+strings.Repeat("─", boxW-2)+"┤"+ansiReset,
 		padL+ansiAccent+"│"+ansiReset+ansiMuted+padRight(" "+m.FormHint, boxW-2)+ansiReset+ansiAccent+"│"+ansiReset,
 		padL+ansiAccent+"└"+strings.Repeat("─", boxW-2)+"┘"+ansiReset,
@@ -1063,10 +1484,11 @@ func (a *App) buildHelpLines(_, _ int, m Messages) []string {
 		ansiBold + ansiAccent + "  " + m.HelpTitle + ansiReset + ansiMuted + "  (" + m.HelpClose + ")" + ansiReset,
 		"",
 		ansiBold + "  " + m.HelpKeysSection + ansiReset,
+		"    Mouse Click      Click tabs, chats, rows, action bar, or modal buttons",
 		"    Ctrl+K / Enter   " + m.PaletteTitle,
 		"    Alt+1..8 / Tab   " + m.TabChat + " / " + m.TabOverview + " / " + m.TabNetwork + " / " + m.TabDrive + " / " + m.TabVoice + " / " + m.TabLedger + " / " + m.TabPlugins + " / " + m.TabOps,
 		"    F2               " + m.ActSwitchLang,
-		"    ↑ / ↓ / PgUp/Dn  " + m.Conversations,
+		"    ↑ / ↓ / Wheel    " + m.Conversations,
 		"    Ctrl+R / Ctrl+C  " + m.ActRefresh + " / " + m.CmdDescQuit,
 		"",
 		ansiBold + "  " + m.HelpCmdsSection + ansiReset,

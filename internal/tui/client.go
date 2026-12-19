@@ -167,10 +167,12 @@ func (c *Client) FetchCSRF(ctx context.Context) error {
 
 type NodeStatus struct {
 	PeerID              string `json:"peer_id"`
+	PublicNetwork       bool   `json:"public_network"`
 	Joined              bool   `json:"joined"`
 	Network             string `json:"network"`
 	NetworkOwner        bool   `json:"network_owner"`
 	FabricReady         bool   `json:"fabric_ready"`
+	FabricIPv4          string `json:"fabric_ipv4"`
 	PrivateNetwork      bool   `json:"private_network"`
 	NetworkStartFailed  bool   `json:"network_start_failed"`
 	NetworkStartFailure string `json:"network_start_failure"`
@@ -285,6 +287,7 @@ func (c *Client) WatchIMEvents(ctx context.Context, ch chan<- struct{}) {
 
 type DriveFile struct {
 	FileID      string   `json:"file_id"`
+	GroupID     string   `json:"group_id,omitempty"`
 	Name        string   `json:"name"`
 	Size        int64    `json:"size"`
 	ChunkHashes []string `json:"chunk_hashes"`
@@ -298,7 +301,7 @@ func (c *Client) DriveFiles(ctx context.Context) ([]DriveFile, error) {
 	return out.Files, err
 }
 
-func (c *Client) DriveUpload(ctx context.Context, localPath string) (DriveFile, error) {
+func (c *Client) DriveUpload(ctx context.Context, groupID, localPath string) (DriveFile, error) {
 	raw, err := os.ReadFile(localPath)
 	if err != nil {
 		return DriveFile{}, err
@@ -307,6 +310,7 @@ func (c *Client) DriveUpload(ctx context.Context, localPath string) (DriveFile, 
 		File DriveFile `json:"file"`
 	}
 	err = c.doJSON(ctx, false, http.MethodPost, "/p/drive/api/upload", map[string]any{
+		"group_id":    groupID,
 		"name":        filepath.Base(localPath),
 		"data_base64": base64.StdEncoding.EncodeToString(raw),
 		"replicas":    2,

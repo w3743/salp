@@ -14,17 +14,14 @@ import (
 // RegisterBuiltinModules wires all official Salp components into reg.
 // External or future feature packages can call reg.Register(customMod) with the same API.
 func RegisterBuiltinModules(reg *Registry) {
-	reg.Register(&chatModule{})
-	reg.Register(&overviewModule{})
 	reg.Register(&networkModule{})
-	reg.Register(&driveModule{})
-	reg.Register(&voiceModule{})
+	reg.Register(&chatModule{})
 	reg.Register(&ledgerModule{})
 	reg.Register(&pluginsModule{})
 	reg.Register(&opsModule{})
 }
 
-// 1. Chat Module
+// 2. Unified Group Module (Messages + Group Drive + Group Voice)
 type chatModule struct{}
 
 func (*chatModule) ID() string              { return "chat" }
@@ -32,6 +29,12 @@ func (*chatModule) Title(m Messages) string { return m.TabChat }
 func (*chatModule) SlashName() string       { return "/chat" }
 func (*chatModule) Refresh(ctx context.Context, app *App) {
 	app.refreshIM(ctx)
+	if files, err := app.client.DriveFiles(ctx); err == nil {
+		app.driveFiles = files
+	}
+	if rooms, err := app.client.VoiceRooms(ctx); err == nil {
+		app.voiceRooms = rooms
+	}
 }
 func (*chatModule) ItemCount(app *App) int { return len(app.convs) }
 func (*chatModule) Actions(app *App) []Action {
@@ -61,6 +64,52 @@ func (*chatModule) Actions(app *App) []Action {
 			},
 		},
 		{
+			ID: "group.upload", Key: 'u',
+			Label: func(m Messages) string { return m.ActUpload },
+			Desc:  func(m Messages) string { return m.CmdDescUpload },
+			Slash: "/upload", Usage: "/upload <local_path>",
+			Fields: []FormField{
+				{Key: "path", Label: func(m Messages) string { return m.FieldFilePath }, Placeholder: func(m Messages) string { return `C:\path\to\file.txt` }, Required: true},
+			},
+			Run: func(ctx context.Context, app *App, v map[string]string) error {
+				p := strings.Trim(v["path"], `"'`)
+				gid := "public"
+				if c := app.activeConv(); c != nil && c.ID != "" {
+					gid = c.ID
+				}
+				rec, err := app.client.DriveUpload(ctx, gid, p)
+				if err != nil {
+					return err
+				}
+				app.groupTab = 1
+				app.Refresh(ctx)
+				app.setToast(fmt.Sprintf(app.lang.Catalog().UploadedFmt, rec.Name, formatBytes(rec.Size)), false)
+				return nil
+			},
+		},
+		{
+			ID: "group.voice", Key: 'v',
+			Label: func(m Messages) string { return m.ActVoiceJoin },
+			Desc:  func(m Messages) string { return m.CmdDescVJoin },
+			Slash: "/vjoin", Usage: "/vjoin [alias]",
+			Fields: []FormField{
+				{Key: "alias", Label: func(m Messages) string { return m.FieldAlias }, Placeholder: func(m Messages) string { return "me" }},
+			},
+			Run: func(ctx context.Context, app *App, v map[string]string) error {
+				gid := "public"
+				if c := app.activeConv(); c != nil && c.ID != "" {
+					gid = c.ID
+				}
+				if err := app.client.VoiceJoin(ctx, gid, app.status.PeerID, v["alias"]); err != nil {
+					return err
+				}
+				app.groupTab = 2
+				app.Refresh(ctx)
+				app.setToast(fmt.Sprintf(app.lang.Catalog().VoiceJoinedFmt, gid), false)
+				return nil
+			},
+		},
+		{
 			ID: "chat.sync", Key: 's',
 			Label: func(m Messages) string { return m.ActSync },
 			Desc:  func(m Messages) string { return m.CmdDescSync },
@@ -72,6 +121,39 @@ func (*chatModule) Actions(app *App) []Action {
 				}
 				app.refreshIM(ctx)
 				app.setToast(fmt.Sprintf(app.lang.Catalog().SyncedFmt, n), false)
+				return nil
+			},
+		},
+		{
+			ID: "chat.copy", Key: 'y',
+			Label: func(m Messages) string { return m.ActCopyLastMsg },
+			Desc:  func(m Messages) string { return m.ActCopyLastMsg },
+			Slash: "/copy", Usage: "/copy",
+			Run: func(_ context.Context, app *App, _ map[string]string) error {
+				c := app.activeConv()
+				if c != nil && len(c.Messages) > 0 {
+					app.copyText(c.Messages[len(c.Messages)-1].Text)
+					return nil
+				}
+				app.copyText("")
+				return nil
+			},
+		},
+		{
+			ID: "chat.copyid", Key: 'i',
+			Label: func(m Messages) string { return m.ActCopyID },
+			Desc:  func(m Messages) string { return m.ActCopyID },
+			Slash: "/copyid", Usage: "/copyid",
+			Run: func(_ context.Context, app *App, _ map[string]string) error {
+				if c := app.activeConv(); c != nil && c.ID != "" {
+					app.copyText(c.ID)
+					return nil
+				}
+				id := app.status.PeerID
+				if id == "" {
+					id = app.imState.Self
+				}
+				app.copyText(id)
 				return nil
 			},
 		},
@@ -99,15 +181,22 @@ func (*chatModule) Render(app *App, w, h int) []string {
 			if len(side) >= h {
 				break
 			}
+			idx := i
+			app.addBodyHit(len(side), 1, sideW, func(_ context.Context) {
+				app.selIdx["chat"] = idx
+				app.msgScroll = 0
+			})
 			dot, dotColor := "○", ansiMuted
 			if c.Online {
 				dot, dotColor = "●", ansiGreen
 			}
-			tag := ""
-			if c.Kind == "group" {
-				tag = "[" + m.GroupTag + "] "
+			prefix := ""
+			if c.Key == "group:public" {
+				prefix = "★ "
+			} else if c.Kind == "group" {
+				prefix = "[" + m.GroupTag + "] "
 			}
-			label := padRight(tag+c.Name, sideW-3)
+			label := padRight(prefix+c.Name, sideW-3)
 			if i == sel {
 				side = append(side, ansiSelBg+" "+dot+" "+label+ansiReset)
 			} else {
@@ -122,72 +211,142 @@ func (*chatModule) Render(app *App, w, h int) []string {
 	var right []string
 	c := app.activeConv()
 	if c == nil {
-		right = append(right, "", ansiBold+ansiAccent+"  "+m.WelcomeTitle+ansiReset)
-		right = append(right, ansiMuted+"  "+truncate(m.WelcomeDesc, mainW-2)+ansiReset, "")
-		if app.imState.Self != "" {
-			right = append(right, "  "+m.WelcomeMyID+": "+ansiAccent+truncate(app.imState.Self, mainW-18)+ansiReset)
-		}
-		right = append(right, "")
-		for _, ln := range wrapText(m.WelcomeTips, mainW-4) {
-			right = append(right, ansiMuted+"  "+ln+ansiReset)
-		}
+		right = append(right, "", ansiMuted+"  "+m.NoConversations+ansiReset)
 	} else {
-		sub := m.DMNotReady
-		if c.Kind == "group" {
-			sub = fmt.Sprintf("%s · %d · Epoch %d", m.GroupTag, len(c.Members), c.Epoch)
+		header := ansiBold + " " + truncate(c.Name, mainW/2) + ansiReset
+		if c.Key == "group:public" {
+			if len(c.Members) > 0 {
+				header += ansiMuted + fmt.Sprintf("  (%d · Epoch %d)", len(c.Members), c.Epoch) + ansiReset
+			}
+		} else if c.Kind == "group" {
+			header += ansiMuted + fmt.Sprintf("  (%s · %d · Epoch %d)", m.GroupTag, len(c.Members), c.Epoch) + ansiReset
 		} else if c.Online {
-			sub = m.Online
+			header += ansiMuted + "  (" + m.Online + ")" + ansiReset
+		} else {
+			header += ansiMuted + "  (" + m.DMNotReady + ")" + ansiReset
 		}
-		right = append(right, ansiBold+" "+truncate(c.Name, mainW/2)+ansiReset+ansiMuted+"  ("+sub+")"+ansiReset)
+		right = append(right, header)
+
+		// Sub-tabs: [消息] [网盘] [语音] (clickable or [ / ])
+		subLabels := []string{m.SubTabMsg, m.SubTabDrive, m.SubTabVoice}
+		var subBar strings.Builder
+		subBar.WriteString(" ")
+		col := sideW + 5
+		for ti, lbl := range subLabels {
+			tabIdx := ti
+			tw := displayWidth(lbl) + 2
+			app.addBodyHit(1, col, col+tw-1, func(_ context.Context) {
+				app.groupTab = tabIdx
+				app.msgScroll = 0
+			})
+			if ti == app.groupTab {
+				subBar.WriteString(ansiSelBg + " " + lbl + " " + ansiReset)
+			} else {
+				subBar.WriteString(ansiMuted + "[" + lbl + "]" + ansiReset)
+			}
+			subBar.WriteString("  ")
+			col += tw + 2
+		}
+		right = append(right, subBar.String())
 		right = append(right, ansiMuted+strings.Repeat("─", mainW)+ansiReset)
 
-		var msgLines []string
-		if len(c.Messages) == 0 {
-			msgLines = append(msgLines, "", ansiMuted+"  "+m.NoMessages+ansiReset)
-		} else {
-			prevDay := ""
-			for _, msg := range c.Messages {
-				d := formatDay(msg.SentAt, m)
-				if d != prevDay {
-					msgLines = append(msgLines, ansiMuted+"  ── "+d+" ──"+ansiReset)
-					prevDay = d
-				}
-				ts := time.Unix(msg.SentAt, 0).Format("15:04")
-				out := msg.Author() == app.imState.Self
-				who := msg.Author()
-				if out {
-					who = m.SelfLabel
-				} else if len(who) > 12 {
-					who = who[:12]
-				}
-				hdrColor := ansiGreen
-				if out {
-					hdrColor = ansiAccent
-				}
-				suffix := ""
-				if out && msg.Deposited {
-					suffix = " " + ansiMuted + m.Delivered + ansiReset
-				}
-				msgLines = append(msgLines, fmt.Sprintf("  %s%s%s %s%s%s%s", hdrColor+ansiBold, who, ansiReset, ansiMuted, ts, ansiReset, suffix))
-				for _, wl := range wrapText(msg.Text, mainW-4) {
-					msgLines = append(msgLines, "    "+wl)
-				}
-			}
-		}
-		avail := h - 2
+		avail := h - 3
 		if avail < 1 {
 			avail = 1
 		}
-		end := len(msgLines) - app.msgScroll
-		if end < avail {
-			end = len(msgLines)
-			app.msgScroll = 0
+
+		switch app.groupTab {
+		case 1: // Group Drive
+			var files []DriveFile
+			for _, f := range app.driveFiles {
+				if c.ID == "public" {
+					if f.GroupID == "" || f.GroupID == "public" {
+						files = append(files, f)
+					}
+				} else if f.GroupID == c.ID {
+					files = append(files, f)
+				}
+			}
+			if len(files) == 0 {
+				right = append(right, "", ansiMuted+"  "+m.DriveEmpty+ansiReset)
+			} else {
+				right = append(right, ansiBold+fmt.Sprintf("  %s  %s  %s  %s",
+					padRight(m.ColName, 22), padRight(m.ColSize, 10), padRight(m.ColChunks, 6), m.ColID)+ansiReset)
+				for _, f := range files {
+					right = append(right, fmt.Sprintf("  %s  %s  %s  %s",
+						padRight(f.Name, 22), padRight(formatBytes(f.Size), 10), padRight(strconv.Itoa(len(f.ChunkHashes)), 6), truncate(f.FileID, 16)))
+				}
+			}
+		case 2: // Group Voice
+			var rooms []VoiceRoom
+			for _, rm := range app.voiceRooms {
+				if rm.GroupID == c.ID {
+					rooms = append(rooms, rm)
+				}
+			}
+			if len(rooms) == 0 {
+				right = append(right, "", ansiMuted+"  "+m.VoiceEmpty+ansiReset)
+			} else {
+				for _, rm := range rooms {
+					right = append(right, "  "+ansiGreen+fmt.Sprintf("● %s  (%s: %d, seq=%d)", rm.GroupID, m.VoiceParticipants, len(rm.Participants), rm.LatestSeq)+ansiReset)
+					for _, p := range rm.Participants {
+						name := p.Alias
+						if name == "" {
+							name = p.SignPub
+						}
+						mute := ""
+						if p.Muted {
+							mute = " [muted]"
+						}
+						right = append(right, ansiMuted+fmt.Sprintf("      - %s (%s)%s", name, p.Role, mute)+ansiReset)
+					}
+				}
+			}
+		default: // Messages
+			var msgLines []string
+			if len(c.Messages) == 0 {
+				msgLines = append(msgLines, "", ansiMuted+"  "+m.NoMessages+ansiReset)
+			} else {
+				prevDay := ""
+				for _, msg := range c.Messages {
+					d := formatDay(msg.SentAt, m)
+					if d != prevDay {
+						msgLines = append(msgLines, ansiMuted+"  ── "+d+" ──"+ansiReset)
+						prevDay = d
+					}
+					ts := time.Unix(msg.SentAt, 0).Format("15:04")
+					out := msg.Author() == app.imState.Self
+					who := msg.Author()
+					if out {
+						who = m.SelfLabel
+					} else if len(who) > 12 {
+						who = who[:12]
+					}
+					hdrColor := ansiGreen
+					if out {
+						hdrColor = ansiAccent
+					}
+					suffix := ""
+					if out && msg.Deposited {
+						suffix = " " + ansiMuted + m.Delivered + ansiReset
+					}
+					msgLines = append(msgLines, fmt.Sprintf("  %s%s%s %s%s%s%s", hdrColor+ansiBold, who, ansiReset, ansiMuted, ts, ansiReset, suffix))
+					for _, wl := range wrapText(msg.Text, mainW-4) {
+						msgLines = append(msgLines, "    "+wl)
+					}
+				}
+			}
+			end := len(msgLines) - app.msgScroll
+			if end < avail {
+				end = len(msgLines)
+				app.msgScroll = 0
+			}
+			start := end - avail
+			if start < 0 {
+				start = 0
+			}
+			right = append(right, msgLines[start:end]...)
 		}
-		start := end - avail
-		if start < 0 {
-			start = 0
-		}
-		right = append(right, msgLines[start:end]...)
 	}
 
 	out := make([]string, h)
@@ -201,85 +360,7 @@ func (*chatModule) Render(app *App, w, h int) []string {
 	return out
 }
 
-// 2. Overview Module
-type overviewModule struct{}
-
-func (*overviewModule) ID() string              { return "overview" }
-func (*overviewModule) Title(m Messages) string { return m.TabOverview }
-func (*overviewModule) SlashName() string       { return "/overview" }
-func (*overviewModule) Refresh(ctx context.Context, app *App) {
-	if st, err := app.client.Status(ctx); err == nil {
-		app.status = st
-		app.connected = true
-	} else {
-		app.connected = false
-	}
-}
-func (*overviewModule) ItemCount(*App) int { return 0 }
-func (*overviewModule) Actions(*App) []Action {
-	return []Action{
-		{
-			ID: "overview.refresh", Key: 'r',
-			Label: func(m Messages) string { return m.ActRefresh },
-			Desc:  func(m Messages) string { return m.CmdDescRefresh },
-			Slash: "/refresh", Usage: "/refresh",
-			Run: func(ctx context.Context, app *App, _ map[string]string) error {
-				app.Refresh(ctx)
-				app.setToast(app.lang.Catalog().Refreshed, false)
-				return nil
-			},
-		},
-		{
-			ID: "overview.lang", Key: 'l',
-			Label: func(m Messages) string { return m.ActSwitchLang },
-			Desc:  func(m Messages) string { return m.CmdDescLang },
-			Slash: "/lang", Usage: "/lang [zh|en]",
-			Run: func(_ context.Context, app *App, _ map[string]string) error {
-				app.switchLang(app.lang.Toggle())
-				return nil
-			},
-		},
-	}
-}
-func (*overviewModule) Render(app *App, w, _ int) []string {
-	m := app.lang.Catalog()
-	peer := app.status.PeerID
-	if peer == "" {
-		peer = app.imState.Self
-	}
-	netState := m.NotJoined
-	if app.status.Joined {
-		role := m.RoleMember
-		if app.status.NetworkOwner {
-			role = m.RoleOwner
-		}
-		netState = fmt.Sprintf("%s (%s · %s)", m.Joined, app.status.Network, role)
-	}
-	fab := m.NotReady
-	if app.status.FabricReady {
-		fab = m.Ready
-	}
-	lines := []string{
-		"",
-		ansiBold + "  " + m.NodeStatus + ansiReset,
-		"  " + padRight(m.PeerIDLabel, 14) + ansiAccent + truncate(peer, w-18) + ansiReset,
-		"  " + padRight(m.NetworkLabel, 14) + netState,
-		"  " + padRight(m.FabricLabel, 14) + fab,
-		"  " + padRight("API", 14) + ansiMuted + app.client.BaseURL() + ansiReset,
-		"",
-		fmt.Sprintf("  %s: %d   │   %s: %d   │   %s: %d   │   %s: %d",
-			m.TabChat, len(app.convs),
-			m.TabDrive, len(app.driveFiles),
-			m.TabVoice, len(app.voiceRooms),
-			m.TabPlugins, len(app.plugins)),
-	}
-	if app.status.NetworkStartFailed && app.status.NetworkStartFailure != "" {
-		lines = append(lines, "", ansiRed+"  "+app.status.NetworkStartFailure+ansiReset)
-	}
-	return lines
-}
-
-// 3. Network Module
+// 1. Network Home Module (unified node/network details + direct onboarding & join entry)
 type networkModule struct{}
 
 func (*networkModule) ID() string              { return "network" }
@@ -289,10 +370,12 @@ func (*networkModule) Refresh(ctx context.Context, app *App) {
 	if st, err := app.client.Status(ctx); err == nil {
 		app.status = st
 		app.connected = true
+	} else {
+		app.connected = false
 	}
 }
-func (*networkModule) ItemCount(*App) int { return 0 }
-func (*networkModule) Actions(*App) []Action {
+
+func (nm *networkModule) menuActions(app *App) []Action {
 	netRun := func(endpoint string, build func(map[string]string) map[string]string, okLabel string) func(context.Context, *App, map[string]string) error {
 		return func(ctx context.Context, app *App, v map[string]string) error {
 			res, err := app.client.NetworkPost(ctx, endpoint, build(v))
@@ -311,196 +394,231 @@ func (*networkModule) Actions(*App) []Action {
 			return nil
 		}
 	}
-	return []Action{
-		{
-			ID: "net.relay", Key: 'r',
-			Label: func(m Messages) string { return m.ActNetRelay },
-			Desc:  func(m Messages) string { return m.ActNetRelay },
-			Fields: []FormField{
-				{Key: "relays", Label: func(m Messages) string { return m.FieldRelayURI }, Placeholder: func(m Messages) string { return "tcp://relay.example:11010" }, Required: true},
-				{Key: "ipv4", Label: func(m Messages) string { return m.FieldIPv4Opt }, Placeholder: func(m Messages) string { return "10.144.0.1" }},
-			},
-			Run: netRun("/api/network/fabric", func(v map[string]string) map[string]string {
-				return map[string]string{"relays": v["relays"], "ipv4": v["ipv4"]}
-			}, "Relay configured"),
+	actJoin := Action{
+		ID: "net.join", Key: 'j',
+		Label: func(m Messages) string { return m.ActNetJoin },
+		Desc:  func(m Messages) string { return m.ActNetJoin },
+		Slash: "/join", Usage: "/join <invite>",
+		Fields: []FormField{
+			{Key: "invite", Label: func(m Messages) string { return m.FieldInvite }, Placeholder: func(m Messages) string { return "SALP-PRIVATE1:..." }, Required: true},
 		},
-		{
-			ID: "net.create", Key: 'c',
-			Label: func(m Messages) string { return m.ActNetCreate },
-			Desc:  func(m Messages) string { return m.ActNetCreate },
-			Fields: []FormField{
-				{Key: "network_name", Label: func(m Messages) string { return m.FieldNetName }, Placeholder: func(m Messages) string { return "my-mesh" }, Required: true},
-			},
-			Run: netRun("/api/network/create", func(v map[string]string) map[string]string {
-				return map[string]string{"network_name": v["network_name"]}
-			}, "Private network created"),
-		},
-		{
-			ID: "net.device", Key: 'd',
-			Label: func(m Messages) string { return m.ActNetDevice },
-			Desc:  func(m Messages) string { return m.ActNetDevice },
-			Run:   netRun("/api/network/device", func(map[string]string) map[string]string { return map[string]string{} }, "Device code generated"),
-		},
-		{
-			ID: "net.join", Key: 'j',
-			Label: func(m Messages) string { return m.ActNetJoin },
-			Desc:  func(m Messages) string { return m.ActNetJoin },
-			Fields: []FormField{
-				{Key: "invite", Label: func(m Messages) string { return m.FieldInvite }, Placeholder: func(m Messages) string { return "SALP-PRIVATE1:..." }, Required: true},
-			},
-			Run: netRun("/api/join", func(v map[string]string) map[string]string {
-				return map[string]string{"invite": v["invite"]}
-			}, "Joined private network"),
-		},
-		{
-			ID: "net.invite", Key: 'i',
-			Label: func(m Messages) string { return m.ActNetInvite },
-			Desc:  func(m Messages) string { return m.ActNetInvite },
-			Fields: []FormField{
-				{Key: "device_code", Label: func(m Messages) string { return m.FieldDeviceCode }, Placeholder: func(m Messages) string { return "device_code" }, Required: true},
-			},
-			Run: netRun("/api/invite/create", func(v map[string]string) map[string]string {
-				return map[string]string{"device_code": v["device_code"]}
-			}, "Invite generated"),
-		},
-		{
-			ID: "net.probe", Key: 'p',
-			Label: func(m Messages) string { return m.ActNetProbe },
-			Desc:  func(m Messages) string { return m.ActNetProbe },
-			Run:   netRun("/api/network/probe", func(map[string]string) map[string]string { return map[string]string{} }, "Probe completed"),
-		},
+		Run: netRun("/api/join", func(v map[string]string) map[string]string {
+			return map[string]string{"invite": v["invite"]}
+		}, "Joined private network"),
 	}
+	actCreate := Action{
+		ID: "net.create", Key: 'c',
+		Label: func(m Messages) string { return m.ActNetCreate },
+		Desc:  func(m Messages) string { return m.ActNetCreate },
+		Fields: []FormField{
+			{Key: "network_name", Label: func(m Messages) string { return m.FieldNetName }, Placeholder: func(m Messages) string { return "my-mesh" }, Required: true},
+		},
+		Run: netRun("/api/network/create", func(v map[string]string) map[string]string {
+			return map[string]string{"network_name": v["network_name"]}
+		}, "Private network created"),
+	}
+	actDevice := Action{
+		ID: "net.device", Key: 'd',
+		Label: func(m Messages) string { return m.ActNetDevice },
+		Desc:  func(m Messages) string { return m.ActNetDevice },
+		Run:   netRun("/api/network/device", func(map[string]string) map[string]string { return map[string]string{} }, "Device code generated"),
+	}
+	actInvite := Action{
+		ID: "net.invite", Key: 'i',
+		Label: func(m Messages) string { return m.ActNetInvite },
+		Desc:  func(m Messages) string { return m.ActNetInvite },
+		Fields: []FormField{
+			{Key: "device_code", Label: func(m Messages) string { return m.FieldDeviceCode }, Placeholder: func(m Messages) string { return "device_code" }, Required: true},
+		},
+		Run: netRun("/api/invite/create", func(v map[string]string) map[string]string {
+			return map[string]string{"device_code": v["device_code"]}
+		}, "Invite generated"),
+	}
+	actProbe := Action{
+		ID: "net.probe", Key: 'p',
+		Label: func(m Messages) string { return m.ActNetProbe },
+		Desc:  func(m Messages) string { return m.ActNetProbe },
+		Run:   netRun("/api/network/probe", func(map[string]string) map[string]string { return map[string]string{} }, "Probe completed"),
+	}
+	if app != nil && app.status.Joined {
+		return []Action{actInvite, actJoin, actProbe, actDevice}
+	}
+	return []Action{actJoin, actCreate, actDevice, actProbe}
 }
-func (*networkModule) Render(app *App, w, h int) []string {
+
+func (nm *networkModule) ItemCount(app *App) int { return len(nm.menuActions(app)) }
+
+func (nm *networkModule) Actions(app *App) []Action {
+	acts := nm.menuActions(app)
+	acts = append(acts,
+		Action{
+			ID: "net.copy", Key: 'y',
+			Label: func(m Messages) string { return m.ActCopyOutput },
+			Desc:  func(m Messages) string { return m.ActCopyOutput },
+			Slash: "/copy", Usage: "/copy",
+			Run: func(_ context.Context, app *App, _ map[string]string) error {
+				if app.lastOutput != "" {
+					app.copyText(app.lastOutput)
+				} else if app.status.PeerID != "" {
+					app.copyText(app.status.PeerID)
+				} else {
+					app.copyText(app.imState.Self)
+				}
+				return nil
+			},
+		},
+		Action{
+			ID: "net.refresh", Key: 'r',
+			Label: func(m Messages) string { return m.ActRefresh },
+			Desc:  func(m Messages) string { return m.CmdDescRefresh },
+			Slash: "/refresh", Usage: "/refresh",
+			Run: func(ctx context.Context, app *App, _ map[string]string) error {
+				app.Refresh(ctx)
+				app.setToast(app.lang.Catalog().Refreshed, false)
+				return nil
+			},
+		},
+	)
+	return acts
+}
+
+func (nm *networkModule) Render(app *App, w, _ int) []string {
 	m := app.lang.Catalog()
-	ov := (&overviewModule{}).Render(app, w, h)
-	ov = append(ov, "", ansiBold+"  "+m.NetworkGuide+ansiReset)
-	ov = append(ov, ansiMuted+"  "+m.VisualActionTip+ansiReset)
+	peer := app.status.PeerID
+	if peer == "" {
+		peer = app.imState.Self
+	}
+	var privNames []string
+	for _, c := range app.convs {
+		if c.Kind == "group" && c.ID != "public" {
+			privNames = append(privNames, c.Name)
+		}
+	}
+	netState := ansiMuted + fmt.Sprintf(m.PrivateGroupsFmt, 0) + ansiReset
+	if len(privNames) > 0 {
+		netState = ansiGreen + fmt.Sprintf(m.PrivateGroupsFmt, len(privNames)) + " (" + truncate(strings.Join(privNames, ", "), w-32) + ")" + ansiReset
+	}
+	fab := m.NotReady
+	if app.status.FabricReady {
+		fab = ansiGreen + m.Ready + ansiReset
+	}
+	connBadge := ansiRed + "○ " + m.Offline + ansiReset
+	pubState := ansiRed + "○ " + m.Offline + ansiReset
+	if app.connected {
+		connBadge = ansiGreen + "● " + m.Online + ansiReset
+		if app.status.FabricReady || app.status.PublicNetwork {
+			pubState = ansiGreen + "● " + m.PublicNetAuto + ansiReset
+		} else {
+			pubState = ansiYellow + "○ " + m.NotReady + ansiReset
+		}
+	}
+	lines := []string{
+		"",
+		ansiBold + "  " + m.NodeStatus + ansiReset + "  " + connBadge,
+		"  " + padRight(m.PeerIDLabel, 14) + ansiAccent + truncate(peer, w-18) + ansiReset,
+		"  " + padRight(m.PublicNetLabel, 14) + pubState,
+		"  " + padRight(m.NetworkLabel, 14) + netState,
+		"  " + padRight(m.FabricLabel, 14) + fab,
+		"  " + padRight("API", 14) + ansiMuted + app.client.BaseURL() + ansiReset,
+	}
+	if summary := formatNetgradeSummary(app.netgrade, app.lang); summary != "" {
+		lines = append(lines, "  "+padRight(m.NetgradeLabel, 14)+ansiAccent+truncate(summary, w-18)+ansiReset)
+	}
+	if summary := formatTrafficSummary(app.traffic, app.lang); summary != "" {
+		lines = append(lines, "  "+padRight(m.TrafficLabel, 14)+ansiMuted+truncate(summary, w-18)+ansiReset)
+	}
+	lines = append(lines,
+		"",
+		ansiMuted+fmt.Sprintf("  %s %d  ·  %s %d  ·  %s %d  ·  %s %d  ·  %s %d",
+			m.TabChat, len(app.convs),
+			m.TabDrive, len(app.driveFiles),
+			m.TabVoice, len(app.voiceRooms),
+			m.TabPlugins, len(app.plugins),
+			m.TokensLabel, len(app.tokens))+ansiReset,
+	)
+	if app.status.NetworkStartFailed && app.status.NetworkStartFailure != "" {
+		lines = append(lines, "", ansiRed+"  "+app.status.NetworkStartFailure+ansiReset)
+	}
+
+	// Joined devices list (local node + discovered peers / group members)
+	type deviceEntry struct {
+		id     string
+		tag    string
+		online bool
+	}
+	var devices []deviceEntry
+	seenDev := map[string]bool{}
+	if app.connected && peer != "" {
+		tag := m.DeviceSelfTag
+		if app.status.FabricIPv4 != "" {
+			tag += " · " + app.status.FabricIPv4
+		}
+		devices = append(devices, deviceEntry{id: peer, tag: tag, online: true})
+		seenDev[peer] = true
+	}
+	peerSet := map[string]bool{}
+	for _, p := range app.imState.Peers {
+		peerSet[p] = true
+		if p != "" && !seenDev[p] {
+			seenDev[p] = true
+			devices = append(devices, deviceEntry{id: p, tag: m.DevicePeerTag, online: true})
+		}
+	}
+	for _, g := range app.imState.Groups {
+		for _, mem := range g.Members {
+			if mem != "" && !seenDev[mem] {
+				seenDev[mem] = true
+				devices = append(devices, deviceEntry{id: mem, tag: m.DevicePeerTag, online: peerSet[mem]})
+			}
+		}
+	}
+	lines = append(lines, "", ansiBold+"  "+fmt.Sprintf(m.DevicesTitleFmt, len(devices))+ansiReset)
+	if len(devices) == 0 {
+		lines = append(lines, ansiMuted+"  "+m.NoDevices+ansiReset)
+	} else {
+		for _, dev := range devices {
+			devID := dev.id
+			app.addBodyHit(len(lines), 1, w, func(_ context.Context) {
+				app.copyText(devID)
+			})
+			dot := ansiMuted + "○" + ansiReset
+			if dev.online {
+				dot = ansiGreen + "●" + ansiReset
+			}
+			lines = append(lines, fmt.Sprintf("  %s %s  %s[%s]%s", dot, ansiAccent+truncate(dev.id, w-26)+ansiReset, ansiMuted, dev.tag, ansiReset))
+		}
+	}
+
+	// Direct interactive onboarding / network actions list (↑/↓ + Enter or click)
+	sectionTitle := m.NetOnboardTitle
+	if app.status.Joined {
+		sectionTitle = m.NetworkGuide
+	}
+	lines = append(lines, "", ansiBold+"  "+sectionTitle+ansiReset)
+	acts := nm.menuActions(app)
+	sel := app.selectedIndex("network")
+	if sel >= len(acts) {
+		sel = 0
+	}
+	for i, act := range acts {
+		idx := i
+		actCopy := act
+		app.addBodyHit(len(lines), 1, w, func(ctx context.Context) {
+			app.selIdx["network"] = idx
+			app.triggerAction(ctx, actCopy)
+		})
+		row := fmt.Sprintf("[%c] %s", act.Key, act.Label(m))
+		if i == sel {
+			lines = append(lines, "  "+ansiSelBg+" ▸ "+padRight(row, 28)+ansiReset)
+		} else {
+			lines = append(lines, "     "+ansiAccent+fmt.Sprintf("[%c]", act.Key)+ansiReset+" "+act.Label(m))
+		}
+	}
+
 	if app.lastOutput != "" {
-		ov = append(ov, "", ansiBold+"  "+m.LastOutput+":"+ansiReset)
+		lines = append(lines, "", ansiBold+"  "+m.LastOutput+":"+ansiReset)
 		for _, wl := range wrapText(app.lastOutput, w-4) {
-			ov = append(ov, ansiGreen+"  "+wl+ansiReset)
-		}
-	}
-	return ov
-}
-
-// 4. Drive Module
-type driveModule struct{}
-
-func (*driveModule) ID() string              { return "drive" }
-func (*driveModule) Title(m Messages) string { return m.TabDrive }
-func (*driveModule) SlashName() string       { return "/drive" }
-func (*driveModule) Refresh(ctx context.Context, app *App) {
-	if files, err := app.client.DriveFiles(ctx); err == nil {
-		app.driveFiles = files
-	}
-}
-func (*driveModule) ItemCount(app *App) int { return len(app.driveFiles) }
-func (*driveModule) Actions(*App) []Action {
-	return []Action{
-		{
-			ID: "drive.upload", Key: 'u',
-			Label: func(m Messages) string { return m.ActUpload },
-			Desc:  func(m Messages) string { return m.CmdDescUpload },
-			Slash: "/upload", Usage: "/upload <local_path>",
-			Fields: []FormField{
-				{Key: "path", Label: func(m Messages) string { return m.FieldFilePath }, Placeholder: func(m Messages) string { return `C:\path\to\file.txt` }, Required: true},
-			},
-			Run: func(ctx context.Context, app *App, v map[string]string) error {
-				p := strings.Trim(v["path"], `"'`)
-				rec, err := app.client.DriveUpload(ctx, p)
-				if err != nil {
-					return err
-				}
-				app.Refresh(ctx)
-				app.setToast(fmt.Sprintf(app.lang.Catalog().UploadedFmt, rec.Name, formatBytes(rec.Size)), false)
-				return nil
-			},
-		},
-	}
-}
-func (*driveModule) Render(app *App, _, _ int) []string {
-	m := app.lang.Catalog()
-	lines := []string{"", ansiBold + "  " + m.DriveTitle + ansiReset, ""}
-	if len(app.driveFiles) == 0 {
-		lines = append(lines, ansiMuted+"  "+m.DriveEmpty+ansiReset)
-		return lines
-	}
-	sel := app.selectedIndex("drive")
-	lines = append(lines, ansiBold+fmt.Sprintf("    %s  %s  %s  %s",
-		padRight(m.ColName, 26), padRight(m.ColSize, 10), padRight(m.ColChunks, 8), m.ColID)+ansiReset)
-	for i, f := range app.driveFiles {
-		row := fmt.Sprintf("  %s  %s  %s  %s",
-			padRight(f.Name, 26), padRight(formatBytes(f.Size), 10), padRight(strconv.Itoa(len(f.ChunkHashes)), 8), truncate(f.FileID, 20))
-		if i == sel {
-			lines = append(lines, ansiSelBg+"▸ "+row+ansiReset)
-		} else {
-			lines = append(lines, "  "+row)
-		}
-	}
-	return lines
-}
-
-// 5. Voice Module
-type voiceModule struct{}
-
-func (*voiceModule) ID() string              { return "voice" }
-func (*voiceModule) Title(m Messages) string { return m.TabVoice }
-func (*voiceModule) SlashName() string       { return "/voice" }
-func (*voiceModule) Refresh(ctx context.Context, app *App) {
-	if rooms, err := app.client.VoiceRooms(ctx); err == nil {
-		app.voiceRooms = rooms
-	}
-}
-func (*voiceModule) ItemCount(app *App) int { return len(app.voiceRooms) }
-func (*voiceModule) Actions(*App) []Action {
-	return []Action{
-		{
-			ID: "voice.join", Key: 'j',
-			Label: func(m Messages) string { return m.ActVoiceJoin },
-			Desc:  func(m Messages) string { return m.CmdDescVJoin },
-			Slash: "/vjoin", Usage: "/vjoin <room_id> [alias]",
-			Fields: []FormField{
-				{Key: "room", Label: func(m Messages) string { return m.FieldRoomID }, Placeholder: func(m Messages) string { return "room-1" }, Required: true},
-				{Key: "alias", Label: func(m Messages) string { return m.FieldAlias }, Placeholder: func(m Messages) string { return "me" }},
-			},
-			Run: func(ctx context.Context, app *App, v map[string]string) error {
-				if err := app.client.VoiceJoin(ctx, v["room"], app.status.PeerID, v["alias"]); err != nil {
-					return err
-				}
-				app.Refresh(ctx)
-				app.setToast(fmt.Sprintf(app.lang.Catalog().VoiceJoinedFmt, v["room"]), false)
-				return nil
-			},
-		},
-	}
-}
-func (*voiceModule) Render(app *App, _, _ int) []string {
-	m := app.lang.Catalog()
-	lines := []string{"", ansiBold + "  " + m.VoiceTitle + ansiReset, ""}
-	if len(app.voiceRooms) == 0 {
-		lines = append(lines, ansiMuted+"  "+m.VoiceEmpty+ansiReset)
-		return lines
-	}
-	sel := app.selectedIndex("voice")
-	for i, rm := range app.voiceRooms {
-		hdr := fmt.Sprintf("● %s  (%s: %d, seq=%d)", rm.GroupID, m.VoiceParticipants, len(rm.Participants), rm.LatestSeq)
-		if i == sel {
-			lines = append(lines, ansiSelBg+"▸ "+hdr+ansiReset)
-		} else {
-			lines = append(lines, "  "+ansiGreen+hdr+ansiReset)
-		}
-		for _, p := range rm.Participants {
-			name := p.Alias
-			if name == "" {
-				name = p.SignPub
-			}
-			mute := ""
-			if p.Muted {
-				mute = " [muted]"
-			}
-			lines = append(lines, ansiMuted+fmt.Sprintf("      - %s (%s)%s", name, p.Role, mute)+ansiReset)
+			lines = append(lines, ansiGreen+"  "+wl+ansiReset)
 		}
 	}
 	return lines
@@ -575,6 +693,10 @@ func (*ledgerModule) Render(app *App, _, _ int) []string {
 	sort.Strings(keys)
 	sel := app.selectedIndex("ledger")
 	for i, k := range keys {
+		idx := i
+		app.addBodyHit(len(lines), 1, app.width, func(_ context.Context) {
+			app.selIdx["ledger"] = idx
+		})
 		row := fmt.Sprintf("  %s  %d", padRight(k, 36), app.balances[k])
 		if i == sel {
 			lines = append(lines, ansiSelBg+"▸ "+row+ansiReset)
@@ -674,6 +796,14 @@ func (*pluginsModule) Render(app *App, w, _ int) []string {
 	lines = append(lines, ansiBold+fmt.Sprintf("    %s  %s  %s  %s",
 		padRight(m.ColID, 14), padRight(m.ColName, 20), padRight(m.ColStatus, 12), m.ColTrust)+ansiReset)
 	for i, p := range app.plugins {
+		idx := i
+		app.addBodyHit(len(lines), 1, app.width, func(_ context.Context) {
+			if app.selIdx["plugins"] == idx {
+				app.openPalette()
+			} else {
+				app.selIdx["plugins"] = idx
+			}
+		})
 		row := fmt.Sprintf("  %s  %s  %s  %s",
 			padRight(p.ID, 14), padRight(p.Name, 20), padRight(p.State, 12), p.TrustTier)
 		if i == sel {
@@ -708,6 +838,25 @@ func (*opsModule) Refresh(ctx context.Context, app *App) {
 func (*opsModule) ItemCount(app *App) int { return len(app.tokens) }
 func (*opsModule) Actions(*App) []Action {
 	return []Action{
+		{
+			ID: "ops.public_net", Key: 'f',
+			Label: func(m Messages) string { return m.ActNetRelay },
+			Desc:  func(m Messages) string { return m.ActNetRelay },
+			Fields: []FormField{
+				{Key: "relays", Label: func(m Messages) string { return m.FieldRelayURI }, Placeholder: func(m Messages) string { return "tcp://relay.example:11010" }, Required: true},
+				{Key: "ipv4", Label: func(m Messages) string { return m.FieldIPv4Opt }, Placeholder: func(m Messages) string { return "10.144.0.1" }},
+			},
+			Run: func(ctx context.Context, app *App, v map[string]string) error {
+				res, err := app.client.NetworkPost(ctx, "/api/network/fabric", map[string]string{"relays": v["relays"], "ipv4": v["ipv4"]})
+				if err != nil {
+					return err
+				}
+				app.lastOutput = fmt.Sprintf("%v", res)
+				app.Refresh(ctx)
+				app.setToast(app.lang.Catalog().ActNetRelay, false)
+				return nil
+			},
+		},
 		{
 			ID: "ops.ratio", Key: 't',
 			Label: func(m Messages) string { return m.ActSetRatio },
@@ -774,18 +923,35 @@ func (*opsModule) Actions(*App) []Action {
 				return nil
 			},
 		},
+		{
+			ID: "ops.copy", Key: 'y',
+			Label: func(m Messages) string { return m.ActCopyOutput },
+			Desc:  func(m Messages) string { return m.ActCopyOutput },
+			Slash: "/copy", Usage: "/copy",
+			Run: func(_ context.Context, app *App, _ map[string]string) error {
+				if app.lastOutput != "" {
+					app.copyText(app.lastOutput)
+					return nil
+				}
+				sel := app.selectedIndex("ops")
+				if sel >= 0 && sel < len(app.tokens) {
+					app.copyText(app.tokens[sel].ID)
+					return nil
+				}
+				app.copyText("")
+				return nil
+			},
+		},
 	}
 }
 func (*opsModule) Render(app *App, w, _ int) []string {
 	m := app.lang.Catalog()
 	lines := []string{"", ansiBold + "  " + m.OpsTitle + ansiReset}
-	if len(app.netgrade) > 0 {
-		raw, _ := json.Marshal(app.netgrade)
-		lines = append(lines, "  "+padRight(m.NetgradeLabel, 14)+ansiAccent+truncate(string(raw), w-18)+ansiReset)
+	if summary := formatNetgradeSummary(app.netgrade, app.lang); summary != "" {
+		lines = append(lines, "  "+padRight(m.NetgradeLabel, 14)+ansiAccent+truncate(summary, w-18)+ansiReset)
 	}
-	if len(app.traffic) > 0 {
-		raw, _ := json.Marshal(app.traffic)
-		lines = append(lines, "  "+padRight(m.TrafficLabel, 14)+ansiMuted+truncate(string(raw), w-18)+ansiReset)
+	if summary := formatTrafficSummary(app.traffic, app.lang); summary != "" {
+		lines = append(lines, "  "+padRight(m.TrafficLabel, 14)+ansiMuted+truncate(summary, w-18)+ansiReset)
 	}
 	lines = append(lines, "", ansiBold+"  "+m.TokensLabel+ansiReset)
 	if len(app.tokens) == 0 {
@@ -793,6 +959,14 @@ func (*opsModule) Render(app *App, w, _ int) []string {
 	} else {
 		sel := app.selectedIndex("ops")
 		for i, tk := range app.tokens {
+			idx := i
+			app.addBodyHit(len(lines), 1, app.width, func(_ context.Context) {
+				if app.selIdx["ops"] == idx {
+					app.openPalette()
+				} else {
+					app.selIdx["ops"] = idx
+				}
+			})
 			row := fmt.Sprintf("  %s  %s  %s", padRight(tk.Name, 18), padRight(strings.Join(tk.Scopes, ","), 24), tk.ExpiresAt)
 			if i == sel {
 				lines = append(lines, ansiSelBg+"▸ "+row+ansiReset)
@@ -805,4 +979,92 @@ func (*opsModule) Render(app *App, w, _ int) []string {
 		lines = append(lines, "", ansiGreen+"  "+truncate(app.lastOutput, w-4)+ansiReset)
 	}
 	return lines
+}
+
+func formatNetgradeSummary(ng map[string]any, lang Lang) string {
+	if len(ng) == 0 {
+		return ""
+	}
+	var parts []string
+	if role, ok := ng["active_role"].(string); ok && role != "" {
+		if lang == LangZH {
+			switch role {
+			case "leaf":
+				role = "叶节点"
+			case "edge_relay":
+				role = "边缘中继"
+			case "core_seed":
+				role = "核心种子"
+			case "relay":
+				role = "中继节点"
+			}
+		}
+		parts = append(parts, role)
+	}
+	if conn, ok := ng["connectivity"].(map[string]any); ok {
+		if v, _ := conn["has_cone_ipv4"].(bool); v {
+			parts = append(parts, "IPv4 Cone NAT")
+		}
+		if v, _ := conn["has_global_ipv6"].(bool); v {
+			if lang == LangZH {
+				parts = append(parts, "公网 IPv6")
+			} else {
+				parts = append(parts, "Public IPv6")
+			}
+		} else {
+			if lang == LangZH {
+				parts = append(parts, "无公网 IPv6")
+			} else {
+				parts = append(parts, "No Public IPv6")
+			}
+		}
+		if v, _ := conn["is_dual_stack"].(bool); v {
+			if lang == LangZH {
+				parts = append(parts, "双栈")
+			} else {
+				parts = append(parts, "Dual-stack")
+			}
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatTrafficSummary(tr map[string]any, lang Lang) string {
+	if len(tr) == 0 {
+		return ""
+	}
+	var parts []string
+	if shaper, ok := tr["shaper"].(map[string]any); ok {
+		if ratio, ok := shaper["max_relay_ratio"].(float64); ok {
+			pct := int(ratio*100 + 0.5)
+			if lang == LangZH {
+				parts = append(parts, fmt.Sprintf("中继上限 %d%%", pct))
+			} else {
+				parts = append(parts, fmt.Sprintf("Relay cap %d%%", pct))
+			}
+		}
+		if relayed, ok := shaper["total_relayed_bytes"].(float64); ok {
+			if lang == LangZH {
+				parts = append(parts, "已中继 "+formatBytes(int64(relayed)))
+			} else {
+				parts = append(parts, "Relayed "+formatBytes(int64(relayed)))
+			}
+		}
+		if busy, ok := shaper["foreground_busy"].(bool); ok {
+			if lang == LangZH {
+				if busy {
+					parts = append(parts, "前台繁忙")
+				} else {
+					parts = append(parts, "空闲")
+				}
+			} else {
+				if busy {
+					parts = append(parts, "Busy")
+				} else {
+					parts = append(parts, "Idle")
+				}
+			}
+		}
+	}
+	return strings.Join(parts, " · ")
 }

@@ -27,6 +27,7 @@ const (
 	KeyPgUp
 	KeyPgDn
 	KeyF2
+	KeyF3
 	KeyCtrlC
 	KeyCtrlK
 	KeyCtrlL
@@ -122,6 +123,8 @@ func parseEscape(buf []byte) (KeyEvent, int) {
 		switch buf[2] {
 		case 'Q':
 			return KeyEvent{Kind: KeyF2}, 3
+		case 'R':
+			return KeyEvent{Kind: KeyF3}, 3
 		case 'A':
 			return KeyEvent{Kind: KeyUp}, 3
 		case 'B':
@@ -196,6 +199,8 @@ func parseEscape(buf []byte) (KeyEvent, int) {
 			return KeyEvent{Kind: KeyPgDn}, consumed
 		case bytes.Equal(seq, []byte("12~")):
 			return KeyEvent{Kind: KeyF2}, consumed
+		case bytes.Equal(seq, []byte("13~")):
+			return KeyEvent{Kind: KeyF3}, consumed
 		default:
 			return KeyEvent{}, consumed
 		}

@@ -32,6 +32,8 @@ func enterRawMode() (*termState, error) {
 	return &termState{fd: fd, termios: *orig}, nil
 }
 
+func (s *termState) setMouseEnabled(bool) error { return nil }
+
 func (s *termState) restore() {
 	if s == nil {
 		return

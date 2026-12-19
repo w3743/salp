@@ -63,6 +63,7 @@ func Run(mode string, args []string, embedded string) int {
 	if mode == "desktop" && *config == "" {
 		cfg.DataDir = filepath.Join(filepath.Dir(cfg.DataDir), "desktop")
 		cfg.Role = "leaf"
+		cfg.AutoPublicFabric = true
 	}
 	if *dir != "" {
 		cfg.DataDir = *dir

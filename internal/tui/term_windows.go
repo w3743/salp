@@ -25,18 +25,31 @@ func enterRawMode() (*termState, error) {
 	if err := windows.GetConsoleMode(outH, &outMode); err != nil {
 		return nil, err
 	}
-	// Disable QuickEdit so mouse clicks reach the TUI as VT/SGR mouse events.
-	rawIn := (inMode &^ (windows.ENABLE_ECHO_INPUT | windows.ENABLE_LINE_INPUT | windows.ENABLE_PROCESSED_INPUT | windows.ENABLE_QUICK_EDIT_MODE)) |
-		windows.ENABLE_VIRTUAL_TERMINAL_INPUT | windows.ENABLE_MOUSE_INPUT | windows.ENABLE_EXTENDED_FLAGS
+	ts := &termState{inHandle: inH, outHandle: outH, inMode: inMode, outMode: outMode}
 	rawOut := outMode | windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING
-	if err := windows.SetConsoleMode(inH, rawIn); err != nil {
-		return nil, err
-	}
 	if err := windows.SetConsoleMode(outH, rawOut); err != nil {
-		_ = windows.SetConsoleMode(inH, inMode)
 		return nil, err
 	}
-	return &termState{inHandle: inH, outHandle: outH, inMode: inMode, outMode: outMode}, nil
+	if err := ts.setMouseEnabled(true); err != nil {
+		_ = windows.SetConsoleMode(outH, outMode)
+		return nil, err
+	}
+	return ts, nil
+}
+
+// setMouseEnabled switches between TUI click mode and native console QuickEdit text-selection mode.
+func (s *termState) setMouseEnabled(on bool) error {
+	if s == nil {
+		return nil
+	}
+	base := (s.inMode &^ (windows.ENABLE_ECHO_INPUT | windows.ENABLE_LINE_INPUT | windows.ENABLE_PROCESSED_INPUT)) |
+		windows.ENABLE_VIRTUAL_TERMINAL_INPUT | windows.ENABLE_EXTENDED_FLAGS
+	if on {
+		base = (base &^ windows.ENABLE_QUICK_EDIT_MODE) | windows.ENABLE_MOUSE_INPUT
+	} else {
+		base = (base &^ windows.ENABLE_MOUSE_INPUT) | windows.ENABLE_QUICK_EDIT_MODE
+	}
+	return windows.SetConsoleMode(s.inHandle, base)
 }
 
 func (s *termState) restore() {

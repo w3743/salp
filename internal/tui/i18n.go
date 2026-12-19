@@ -32,15 +32,16 @@ type Messages struct {
 	Offline          string
 	DisconnectedHint string
 
-	// Chat view
+	// Groups view (Messages + Drive + Voice)
 	Conversations   string
 	NoConversations string
 	WelcomeTitle    string
-	WelcomeDesc     string
-	WelcomeMyID     string
-	WelcomeTips     string
 	NoMessages      string
 	GroupTag        string
+	PublicGroupName string
+	SubTabMsg       string
+	SubTabDrive     string
+	SubTabVoice     string
 	SelfLabel       string
 	Delivered       string
 	Today           string
@@ -54,19 +55,26 @@ type Messages struct {
 	GroupCreatedFmt string
 
 	// Overview & Network
-	NodeStatus      string
-	PeerIDLabel     string
-	NetworkLabel    string
-	FabricLabel     string
-	RoleOwner       string
-	RoleMember      string
-	Ready           string
-	NotReady        string
-	Joined          string
-	NotJoined       string
-	NetworkGuide    string
-	VisualActionTip string
-	LastOutput      string
+	NodeStatus       string
+	PeerIDLabel      string
+	PublicNetLabel   string
+	PublicNetAuto    string
+	PrivateGroupsFmt string
+	DevicesTitleFmt  string
+	DeviceSelfTag    string
+	DevicePeerTag    string
+	NoDevices        string
+	NetworkLabel     string
+	FabricLabel      string
+	RoleOwner        string
+	RoleMember       string
+	Ready            string
+	NotReady         string
+	Joined           string
+	NotJoined        string
+	NetworkGuide     string
+	NetOnboardTitle  string
+	LastOutput       string
 
 	// Drive, Voice, Ledger, Plugins, Ops
 	DriveTitle        string
@@ -126,6 +134,14 @@ type Messages struct {
 	ActSetRatio     string
 	ActCreateToken  string
 	ActRevokeToken  string
+	ActCopyID       string
+	ActCopyLastMsg  string
+	ActCopyOutput   string
+	ActToggleMouse  string
+	MouseOnBadge    string
+	MouseOffBadge   string
+	CopiedFmt       string
+	NothingToCopy   string
 	FieldGroupName  string
 	FieldRelayURI   string
 	FieldIPv4Opt    string
@@ -179,7 +195,7 @@ type Messages struct {
 var catalogs = map[Lang]Messages{
 	LangZH: {
 		AppTitle:         "樽海鞘 Salp",
-		TabChat:          "聊天",
+		TabChat:          "群",
 		TabOverview:      "概览",
 		TabNetwork:       "网络",
 		TabDrive:         "网盘",
@@ -190,85 +206,93 @@ var catalogs = map[Lang]Messages{
 		LangBadge:        "中文",
 		Online:           "已连接",
 		Offline:          "未连接",
-		DisconnectedHint: "未连接到本地 Salp 节点。请先运行 salp serve 或 salp desktop，再按 Ctrl+R 重连。",
+		DisconnectedHint: "未连接到本地节点（先启动 salp serve / salp desktop，再按 Ctrl+R）",
 
-		Conversations:   "会话列表",
-		NoConversations: "暂无会话（按 Ctrl+K 新建群组）",
-		WelcomeTitle:    "欢迎使用 Salp 终端工作台",
-		WelcomeDesc:     "端到端加密聊天、私有组网、插件与节点运维一站式可视操作。",
-		WelcomeMyID:     "本机节点 ID",
-		WelcomeTips:     "↑/↓ 选会话 · 直接打字发消息 · Ctrl+K 打开可视化操作菜单 · Alt+1..8 切页 · F2 切语言",
-		NoMessages:      "暂无消息，直接在下方输入文字按 Enter 发送",
-		GroupTag:        "群组",
+		Conversations:   "群列表",
+		NoConversations: "暂无群",
+		WelcomeTitle:    "未选择群",
+		NoMessages:      "暂无消息",
+		GroupTag:        "私群",
+		PublicGroupName: "公共群",
+		SubTabMsg:       "消息",
+		SubTabDrive:     "网盘",
+		SubTabVoice:     "语音",
 		SelfLabel:       "我",
 		Delivered:       "✓ 已投递",
 		Today:           "今天",
 		Yesterday:       "昨天",
-		ChatPlaceholder: "输入消息按 Enter 发送；按 Ctrl+K 打开操作菜单，或输入 / 命令…",
-		CmdPlaceholder:  "按上方字母键或 Ctrl+K 可视化操作；也可输入 / 命令…",
-		GroupReadOnly:   "本机群组暂未开放网络投递（按 Ctrl+K 或 / 仍可操作）",
+		ChatPlaceholder: "输入消息或 / 命令…",
+		CmdPlaceholder:  "输入 / 命令…",
+		GroupReadOnly:   "本机群暂未开放网络投递",
 		DMNotReady:      "该联系人未配置离线信箱，暂不可投递",
 		MsgSent:         "消息已投递到离线信箱",
 		SyncedFmt:       "离线信箱已同步 · 新消息 %d 条",
-		GroupCreatedFmt: "已创建群组：%s",
+		GroupCreatedFmt: "已创建私群：%s",
 
-		NodeStatus:      "节点状态",
-		PeerIDLabel:     "节点 ID",
-		NetworkLabel:    "私有网络",
-		FabricLabel:     "底网中继",
-		RoleOwner:       "建网人",
-		RoleMember:      "成员",
-		Ready:           "已就绪",
-		NotReady:        "未配置",
-		Joined:          "已入网",
-		NotJoined:       "未入网",
-		NetworkGuide:    "私有网络向导",
-		VisualActionTip: "无需记命令：按下方操作栏对应字母键，或按 Ctrl+K / Enter 打开可视化操作菜单与弹窗表单。",
-		LastOutput:      "最近输出（可复制）",
+		NodeStatus:       "网络详情",
+		PeerIDLabel:      "节点 ID",
+		PublicNetLabel:   "公共网络",
+		PublicNetAuto:    "已自动接入",
+		PrivateGroupsFmt: "%d 个私群",
+		DevicesTitleFmt:  "入网设备 (%d)",
+		DeviceSelfTag:    "本机",
+		DevicePeerTag:    "成员设备",
+		NoDevices:        "暂无已入网设备",
+		NetworkLabel:     "私群网络",
+		FabricLabel:      "底网中继",
+		RoleOwner:        "建网人",
+		RoleMember:       "成员",
+		Ready:            "已就绪",
+		NotReady:         "未配置",
+		Joined:           "已入网",
+		NotJoined:        "未入网",
+		NetworkGuide:     "网络操作",
+		NetOnboardTitle:  "入网入口",
+		LastOutput:       "最近输出",
 
-		DriveTitle:        "加密云盘（/p/drive）",
-		DriveEmpty:        "暂无托管文件。按 [u] 或 Ctrl+K 打开上传表单。",
+		DriveTitle:        "加密云盘",
+		DriveEmpty:        "暂无文件",
 		ColName:           "名称",
 		ColSize:           "大小",
 		ColChunks:         "分块",
 		ColID:             "标识",
 		UploadedFmt:       "已上传：%s（%s）",
-		VoiceTitle:        "低延迟群语音（/p/voice）",
-		VoiceEmpty:        "当前没有活跃语音房间。按 [j] 或 Ctrl+K 打开加入表单。",
+		VoiceTitle:        "群语音",
+		VoiceEmpty:        "暂无活跃房间",
 		VoiceParticipants: "成员",
 		VoiceJoinedFmt:    "已加入语音房间：%s",
-		LedgerTitle:       "贡献值账本（/p/ledger）",
-		LedgerEmpty:       "按 [b] 查询余额，按 [c] 增加贡献值，或按 Ctrl+K 打开菜单。",
+		LedgerTitle:       "贡献值账本",
+		LedgerEmpty:       "暂无记录",
 		ColPeer:           "节点 PeerID",
 		ColBalance:        "余额",
 		BalanceFmt:        "余额：%s = %d",
 		CreditedFmt:       "已为 %s 增加 %d，当前余额 %d",
-		PluginsTitle:      "插件与扩展（↑/↓ 选中后直接按操作键）",
-		PluginsEmpty:      "暂无已安装插件。按 [i] 安装本地插件。",
+		PluginsTitle:      "插件与扩展",
+		PluginsEmpty:      "暂无已安装插件",
 		ColStatus:         "状态",
 		ColTrust:          "信任级别",
 		PluginActionFmt:   "插件 %s 已执行 %s",
-		OpsTitle:          "网络运维与系统设置",
+		OpsTitle:          "运维与令牌",
 		NetgradeLabel:     "网级检测",
 		TrafficLabel:      "流量配比",
-		TokensLabel:       "API Token 列表（↑/↓ 选中后可按 [d] 撤销）",
-		TokensEmpty:       "暂无 Token，按 [c] 创建新 Token。",
+		TokensLabel:       "API 令牌",
+		TokensEmpty:       "暂无令牌",
 
 		PaletteTitle:    "可视化操作菜单",
 		PaletteHint:     "↑/↓ 选择操作 · Enter 执行/打开表单 · Esc 关闭",
 		FormHint:        "Tab/↓ 下一项 · ↑ 上一项 · Enter 确认提交 · Esc 取消",
 		FieldRequired:   "请填写必填项：",
 		ActMenu:         "操作菜单",
-		ActNewGroup:     "新建群组",
-		ActSync:         "同步离线信箱",
+		ActNewGroup:     "新建私群",
+		ActSync:         "同步信箱",
 		ActRefresh:      "刷新状态",
 		ActSwitchLang:   "切换中/英文",
-		ActNetRelay:     "配置底网中继",
-		ActNetCreate:    "创建私有网络",
-		ActNetDevice:    "生成本机设备码",
-		ActNetJoin:      "加入私有网络",
-		ActNetInvite:    "邀请新设备",
-		ActNetProbe:     "测试建网连接",
+		ActNetRelay:     "更改公共网络",
+		ActNetCreate:    "创建私群",
+		ActNetDevice:    "生成设备码",
+		ActNetJoin:      "加入私群",
+		ActNetInvite:    "生成邀请码",
+		ActNetProbe:     "探测连通",
 		ActUpload:       "上传本地文件",
 		ActVoiceJoin:    "加入语音房间",
 		ActBalance:      "查询节点余额",
@@ -282,6 +306,14 @@ var catalogs = map[Lang]Messages{
 		ActSetRatio:     "设置中继配比",
 		ActCreateToken:  "创建 API Token",
 		ActRevokeToken:  "撤销选中 Token",
+		ActCopyID:       "复制节点 ID",
+		ActCopyLastMsg:  "复制最新消息",
+		ActCopyOutput:   "复制输出内容",
+		ActToggleMouse:  "切换鼠标/自由选字",
+		MouseOnBadge:    "F3:选字",
+		MouseOffBadge:   "F3:鼠标",
+		CopiedFmt:       "已复制到剪贴板：%s",
+		NothingToCopy:   "当前没有可复制的内容",
 		FieldGroupName:  "群组名称",
 		FieldRelayURI:   "中继 URI",
 		FieldIPv4Opt:    "虚拟 IPv4（可选）",
@@ -299,8 +331,8 @@ var catalogs = map[Lang]Messages{
 		FieldScopes:     "权限范围（逗号分隔）",
 		FieldTTL:        "有效期（如 24h）",
 
-		FooterDefault:   "Ctrl+K 操作菜单 · Tab/1-8 切页 · ↑/↓ 选择 · F2 中/EN · ? 帮助 · Ctrl+C 退出",
-		FooterChat:      "↑/↓ 选会话 · Enter 发送 · Ctrl+K 操作菜单 · / 命令 · F2 中/EN · Ctrl+C 退出",
+		FooterDefault:   "←/→ 切页 · ↑/↓ 选操作/列表 · Enter 执行 · Ctrl+K 菜单 · F2 中/EN · F3 选字 · Ctrl+C 退出",
+		FooterChat:      "←/→ 切页 · ↑/↓ 选会话 · Enter 发送 · Ctrl+K 菜单 · / 命令 · F2 中/EN · Ctrl+C 退出",
 		HelpTitle:       "快捷键与操作指南",
 		HelpClose:       "按 Esc 或 ? 关闭",
 		HelpKeysSection: "全局可视化快捷键",
@@ -331,7 +363,7 @@ var catalogs = map[Lang]Messages{
 	},
 	LangEN: {
 		AppTitle:         "Salp",
-		TabChat:          "Chat",
+		TabChat:          "Groups",
 		TabOverview:      "Overview",
 		TabNetwork:       "Network",
 		TabDrive:         "Drive",
@@ -342,83 +374,91 @@ var catalogs = map[Lang]Messages{
 		LangBadge:        "EN",
 		Online:           "Online",
 		Offline:          "Offline",
-		DisconnectedHint: "Cannot reach local Salp node. Start salp serve or salp desktop, then press Ctrl+R.",
+		DisconnectedHint: "Local node unreachable (start salp serve / salp desktop, then Ctrl+R)",
 
-		Conversations:   "Conversations",
-		NoConversations: "No chats yet (Ctrl+K to create group)",
-		WelcomeTitle:    "Welcome to Salp Terminal",
-		WelcomeDesc:     "Encrypted P2P chat, private mesh setup, plugins, and node ops with visual menus.",
-		WelcomeMyID:     "Local Peer ID",
-		WelcomeTips:     "↑/↓ Select chat · Type to send · Ctrl+K Action Menu · Alt+1..8 Views · F2 ZH/EN",
-		NoMessages:      "No messages yet. Type below and press Enter to send.",
-		GroupTag:        "Group",
+		Conversations:   "Groups",
+		NoConversations: "No groups",
+		WelcomeTitle:    "No Group Selected",
+		NoMessages:      "No messages",
+		GroupTag:        "Private",
+		PublicGroupName: "Public",
+		SubTabMsg:       "Messages",
+		SubTabDrive:     "Drive",
+		SubTabVoice:     "Voice",
 		SelfLabel:       "Me",
 		Delivered:       "✓ Sent",
 		Today:           "Today",
 		Yesterday:       "Yesterday",
-		ChatPlaceholder: "Type a message (Enter to send); Ctrl+K for Action Menu or / for commands…",
-		CmdPlaceholder:  "Press action hotkeys above or Ctrl+K for visual menu; / also works…",
-		GroupReadOnly:   "Local group network send is not enabled yet (Ctrl+K and / still work)",
+		ChatPlaceholder: "Type a message or / command…",
+		CmdPlaceholder:  "Type / command…",
+		GroupReadOnly:   "Local group network send is not enabled yet",
 		DMNotReady:      "Offline mailbox is not configured for this peer",
 		MsgSent:         "Message deposited to offline mailbox",
 		SyncedFmt:       "Mailbox synced · %d new message(s)",
-		GroupCreatedFmt: "Created group: %s",
+		GroupCreatedFmt: "Created private group: %s",
 
-		NodeStatus:      "Node Status",
-		PeerIDLabel:     "Peer ID",
-		NetworkLabel:    "Private Net",
-		FabricLabel:     "Relay Fabric",
-		RoleOwner:       "Owner",
-		RoleMember:      "Member",
-		Ready:           "Ready",
-		NotReady:        "Not set",
-		Joined:          "Joined",
-		NotJoined:       "Not joined",
-		NetworkGuide:    "Private Network Wizard",
-		VisualActionTip: "No commands to memorize: press any hotkey on the action bar below or Ctrl+K / Enter to open modal forms.",
-		LastOutput:      "Last Output",
+		NodeStatus:       "Network Details",
+		PeerIDLabel:      "Peer ID",
+		PublicNetLabel:   "Public Net",
+		PublicNetAuto:    "Auto-joined",
+		PrivateGroupsFmt: "%d private groups",
+		DevicesTitleFmt:  "Joined Devices (%d)",
+		DeviceSelfTag:    "This device",
+		DevicePeerTag:    "Peer",
+		NoDevices:        "No joined devices",
+		NetworkLabel:     "Private Net",
+		FabricLabel:      "Relay Fabric",
+		RoleOwner:        "Owner",
+		RoleMember:       "Member",
+		Ready:            "Ready",
+		NotReady:         "Not set",
+		Joined:           "Joined",
+		NotJoined:        "Not joined",
+		NetworkGuide:     "Network Actions",
+		NetOnboardTitle:  "Join / Setup Network",
+		LastOutput:       "Last Output",
 
-		DriveTitle:        "Encrypted Drive (/p/drive)",
-		DriveEmpty:        "No files yet. Press [u] or Ctrl+K to upload a local file.",
+		DriveTitle:        "Encrypted Drive",
+		DriveEmpty:        "No files",
 		ColName:           "Name",
 		ColSize:           "Size",
 		ColChunks:         "Chunks",
 		ColID:             "ID",
 		UploadedFmt:       "Uploaded: %s (%s)",
-		VoiceTitle:        "Low-Latency Voice (/p/voice)",
-		VoiceEmpty:        "No active voice rooms. Press [j] or Ctrl+K to join.",
+		VoiceTitle:        "Voice Rooms",
+		VoiceEmpty:        "No active rooms",
 		VoiceParticipants: "Participants",
 		VoiceJoinedFmt:    "Joined voice room: %s",
-		LedgerTitle:       "Contribution Ledger (/p/ledger)",
-		LedgerEmpty:       "Press [b] to query balance, [c] to credit, or Ctrl+K for menu.",
+		LedgerTitle:       "Contribution Ledger",
+		LedgerEmpty:       "No records",
 		ColPeer:           "Peer ID",
 		ColBalance:        "Balance",
 		BalanceFmt:        "Balance: %s = %d",
 		CreditedFmt:       "Credited %s +%d (balance: %d)",
-		PluginsTitle:      "Plugins & Extensions (↑/↓ select, then press action key)",
-		PluginsEmpty:      "No plugins installed. Press [i] to install a local plugin.",
+		PluginsTitle:      "Plugins & Extensions",
+		PluginsEmpty:      "No plugins installed",
 		ColStatus:         "Status",
 		ColTrust:          "Trust",
 		PluginActionFmt:   "Plugin %s: %s completed",
-		OpsTitle:          "Network Ops & Settings",
+		OpsTitle:          "Ops & Tokens",
 		NetgradeLabel:     "Netgrade",
 		TrafficLabel:      "Traffic",
-		TokensLabel:       "API Tokens (↑/↓ select, [d] revoke)",
-		TokensEmpty:       "No tokens found. Press [c] to create one.",
+		TokensLabel:       "API Tokens",
+		TokensEmpty:       "No tokens",
 
 		PaletteTitle:    "Action Menu",
 		PaletteHint:     "↑/↓ Select · Enter Run/Form · Esc Close",
 		FormHint:        "Tab/↓ Next · ↑ Prev · Enter Submit · Esc Cancel",
 		FieldRequired:   "Required field: ",
 		ActMenu:         "Actions",
-		ActNewGroup:     "New Group",
+		ActNewGroup:     "New Private Group",
 		ActSync:         "Sync Mailbox",
 		ActRefresh:      "Refresh",
 		ActSwitchLang:   "Switch ZH/EN",
-		ActNetRelay:     "Configure Relay",
-		ActNetCreate:    "Create Network",
+		ActNetRelay:     "Change Public Net",
+		ActNetCreate:    "Create Private Group",
 		ActNetDevice:    "Device Code",
-		ActNetJoin:      "Join Network",
+		ActNetJoin:      "Join Private Group",
 		ActNetInvite:    "Invite Device",
 		ActNetProbe:     "Probe Link",
 		ActUpload:       "Upload File",
@@ -434,6 +474,14 @@ var catalogs = map[Lang]Messages{
 		ActSetRatio:     "Set Relay Ratio",
 		ActCreateToken:  "Create Token",
 		ActRevokeToken:  "Revoke Selected",
+		ActCopyID:       "Copy Peer ID",
+		ActCopyLastMsg:  "Copy Last Msg",
+		ActCopyOutput:   "Copy Output",
+		ActToggleMouse:  "Toggle Mouse/Select",
+		MouseOnBadge:    "F3:Select",
+		MouseOffBadge:   "F3:Mouse",
+		CopiedFmt:       "Copied to clipboard: %s",
+		NothingToCopy:   "Nothing to copy yet",
 		FieldGroupName:  "Group Name",
 		FieldRelayURI:   "Relay URI",
 		FieldIPv4Opt:    "Virtual IPv4 (optional)",
@@ -451,8 +499,8 @@ var catalogs = map[Lang]Messages{
 		FieldScopes:     "Scopes (comma-separated)",
 		FieldTTL:        "TTL (e.g. 24h)",
 
-		FooterDefault:   "Ctrl+K Actions · Tab/1-8 Views · ↑/↓ Select · F2 ZH/EN · ? Help · Ctrl+C Quit",
-		FooterChat:      "↑/↓ Chats · Enter Send · Ctrl+K Actions · / Cmds · F2 ZH/EN · Ctrl+C Quit",
+		FooterDefault:   "←/→ Tabs · ↑/↓ Select · Enter Run · Ctrl+K Menu · F2 ZH/EN · F3 Select · Ctrl+C Quit",
+		FooterChat:      "←/→ Tabs · ↑/↓ Chats · Enter Send · Ctrl+K Menu · / Cmds · F2 ZH/EN · Ctrl+C Quit",
 		HelpTitle:       "Shortcuts & Guide",
 		HelpClose:       "Press Esc or ? to close",
 		HelpKeysSection: "Global Visual Shortcuts",

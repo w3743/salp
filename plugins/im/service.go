@@ -27,6 +27,12 @@ import (
 	"github.com/w3743/salp/pkg/pluginhost/pb"
 )
 
+const (
+	// PublicGroupID is the built-in public group every node joins on startup.
+	PublicGroupID   = "public"
+	PublicGroupName = "Public"
+)
+
 // StreamFrame is the wire packet exchanged on /salp/official/im/1.0 and
 // /salp/official/group/1.0 streams.
 type StreamFrame struct {
@@ -132,9 +138,10 @@ type Service struct {
 	viewers  chan struct{}
 }
 
-// NewService creates an official IM & Group plugin service.
+// NewService creates an official IM & Group plugin service and ensures
+// the mandatory public group is joined on startup.
 func NewService(ident *identity.NodeIdentity) *Service {
-	return &Service{
+	s := &Service{
 		ident:    ident,
 		sessions: make(map[string]*RatchetSession),
 		noise:    make(map[string]*NoiseSession),
@@ -143,6 +150,8 @@ func NewService(ident *identity.NodeIdentity) *Service {
 		changed:  make(chan struct{}),
 		viewers:  make(chan struct{}, 8),
 	}
+	_, _ = s.CreateGroup(PublicGroupID, PublicGroupName)
+	return s
 }
 
 func (s *Service) Manifest() *pb.PluginManifest { return Manifest() }

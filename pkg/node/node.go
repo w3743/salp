@@ -57,6 +57,7 @@ var DefaultFallbackMirrors = []string{
 type Config struct {
 	SharedFabricIPv4      string   `json:"shared_fabric_ipv4,omitempty"`
 	SharedFabricListen    bool     `json:"shared_fabric_listen,omitempty"`
+	AutoPublicFabric      bool     `json:"auto_public_fabric,omitempty"`
 	SealerRequireHardware bool     `json:"sealer_require_hardware,omitempty"`
 	SealerPassphraseFile  string   `json:"sealer_passphrase_file,omitempty"`
 	DesktopStartupArgs    []string `json:"-"`
@@ -90,6 +91,7 @@ type Node struct {
 	stopFabric          func()
 	privateStartFailure string
 	fabricIPv4          string
+	fabricAuto          bool
 	privateMu           sync.Mutex
 	privateNet          *privateNetwork
 	privateMux          *transport.Mux
@@ -206,6 +208,12 @@ func New(cfg Config) (*Node, error) {
 	cfg, err = loadFabricSettings(context.Background(), cfg, seal)
 	if err != nil {
 		return nil, fmt.Errorf("load shared fabric settings: %w", err)
+	}
+	fabricAuto := false
+	if cfg.AutoPublicFabric && cfg.SharedFabricIPv4 == "" && !cfg.SharedFabricListen && cfg.NetworkName == "" {
+		cfg.SharedFabricIPv4 = defaultFabricIPv4(ident.PeerID)
+		cfg.Peers = publicRelays()
+		fabricAuto = true
 	}
 	var fabricCfg transport.GlobalMeshConfig
 	if cfg.SharedFabricIPv4 != "" || cfg.SharedFabricListen {
@@ -379,9 +387,14 @@ func New(cfg Config) (*Node, error) {
 	}
 	if fabricCfg.NetworkName != "" {
 		m.fabricIPv4 = cfg.SharedFabricIPv4
+		m.fabricAuto = fabricAuto
 		if err := m.bootSharedFabric(fabricCfg); err != nil {
-			_ = m.Close(context.Background())
-			return nil, fmt.Errorf("start shared fabric: %w", err)
+			if !fabricAuto {
+				_ = m.Close(context.Background())
+				return nil, fmt.Errorf("start shared fabric: %w", err)
+			}
+			m.fabricIPv4 = ""
+			m.fabricAuto = false
 		}
 	}
 	if err := m.restorePrivateNetwork(); err != nil {
@@ -614,6 +627,7 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	startFailure := d.privateStartFailure
 	fabricReady := d.fabric != nil
+	fabricIPv4 := d.fabricIPv4
 	d.privateMu.Unlock()
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -623,6 +637,8 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{
 		"role":                  d.cfg.Role,
 		"peer_id":               d.ident.PeerID,
+		"public_network":        fabricReady,
+		"public_group":          "public",
 		"network":               name,
 		"joined":                joined,
 		"network_owner":         owner,
@@ -631,6 +647,7 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"network_start_failed":  startFailure != "",
 		"network_start_failure": startFailure,
 		"fabric_ready":          fabricReady,
+		"fabric_ipv4":           fabricIPv4,
 		"listen_addr":           listenAddr,
 		"api_port":              d.cfg.APIPort,
 		"has_global_ipv6":       d.netProf.HasGlobalIPv6,
