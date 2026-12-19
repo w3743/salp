@@ -103,6 +103,11 @@ func TestDesktopLANSelection(t *testing.T) {
 }
 
 func TestDesktopLANSetupRestart(t *testing.T) {
+	t.Run("unjoined", func(t *testing.T) { checkDesktopLANRestart(t, false) })
+	t.Run("owner", func(t *testing.T) { checkDesktopLANRestart(t, true) })
+}
+
+func checkDesktopLANRestart(t *testing.T, joined bool) {
 	oldRead, oldBackend := readDesktopLANLinks, sharedFabricBackend
 	t.Cleanup(func() { readDesktopLANLinks, sharedFabricBackend = oldRead, oldBackend })
 	reads := 0
@@ -123,9 +128,9 @@ func TestDesktopLANSetupRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := func(body string, status int) {
+	request := func(path, body string, status int) {
 		t.Helper()
-		r := httptest.NewRequest("POST", "http://127.0.0.1/api/network/fabric", strings.NewReader(body))
+		r := httptest.NewRequest("POST", "http://127.0.0.1"+path, strings.NewReader(body))
 		r.RemoteAddr = "127.0.0.1:10101"
 		r.Header.Set("X-Salp-CSRF", n.csrf)
 		w := httptest.NewRecorder()
@@ -134,10 +139,19 @@ func TestDesktopLANSetupRestart(t *testing.T) {
 			t.Fatalf("status %d: %s", w.Code, w.Body.String())
 		}
 	}
-	request("{\"lan\":true,\"relays\":\"tcp://10.0.0.1:11010\"}", 400)
-	request("{\"lan\":true}", 200)
+	request("/api/network/fabric", "{\"lan\":true,\"relays\":\"tcp://10.0.0.1:11010\"}", 400)
+	request("/api/network/fabric", "{\"lan\":true}", 200)
 	if n.lanEndpoint != "192.168.1.2:11010" || reads != 1 {
 		t.Fatal("incorrect initial selection")
+	}
+	peer := n.ident.PeerID
+	var id, root string
+	if joined {
+		request("/api/network/create", `{"network_name":"LAN restart"}`, 200)
+		if n.privateNet == nil || n.privateMux == nil {
+			t.Fatal("owner not active")
+		}
+		id, root = n.privateNet.ID, n.privateNet.Root
 	}
 	ip := n.fabricIPv4
 	if err := n.Close(t.Context()); err != nil {
@@ -147,10 +161,13 @@ func TestDesktopLANSetupRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if joined && (n.privateNet == nil || n.privateNet.ID != id || n.privateMux != nil || n.privateStartFailure != "lan_unavailable") {
+		t.Fatal("offline profile lost membership or opened a private listener")
+	}
 	if !n.lanWaiting || n.fabric != nil || n.lanEndpoint != "" {
 		t.Fatal("offline restore must not start a listener")
 	}
-	request("{\"relays\":\"tcp://10.0.0.1:11010\"}", 409)
+	request("/api/network/fabric", "{\"relays\":\"tcp://10.0.0.1:11010\"}", 409)
 	if err := n.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +176,12 @@ func TestDesktopLANSetupRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer restored.Close(t.Context())
+	if restored.ident.PeerID != peer || restored.lanWaiting {
+		t.Fatal("device identity or LAN state did not recover")
+	}
+	if joined && (restored.privateNet == nil || restored.privateNet.ID != id || restored.privateNet.Root != root || len(restored.privateNet.Issuer) == 0 || restored.privateMux == nil || restored.privateStartFailure != "") {
+		t.Fatal("owner did not recover on a changed physical address")
+	}
 	if restored.fabricIPv4 != ip || restored.lanEndpoint != "192.168.1.3:11010" || reads != 3 {
 		t.Fatal("failed to restore identity and refresh physical address")
 	}

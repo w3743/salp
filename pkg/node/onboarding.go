@@ -341,6 +341,11 @@ func (d *Node) restorePrivateNetwork() error {
 		return err
 	}
 	d.privateNet = &n
+	// A missing LAN interface says nothing about the validity of saved membership.
+	if d.lanWaiting {
+		d.privateStartFailure = "lan_unavailable"
+		return nil
+	}
 	mux, crl, err := d.startPrivateNetwork(n)
 	if err != nil {
 		// Do not discard saved membership or make the desktop inaccessible if
