@@ -1,5 +1,7 @@
 # Salp 2.0 Architecture Implementation Status
 
+> Historical implementation snapshot. For the current terminal-only desktop entry point, see the [README](../README.md).
+
 This document tracks the implementation state of the plan in
 `salp_infrastructure_execution_plan.md`. It is updated as work progresses.
 

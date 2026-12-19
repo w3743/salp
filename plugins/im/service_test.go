@@ -96,10 +96,9 @@ func TestServiceRatchetDMStreamAndGroupInvite(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create group HTTP %d: %s", rec.Code, rec.Body.String())
 	}
-	uiReq := httptest.NewRequest(http.MethodGet, "/p/im/", nil)
-	uiRec := httptest.NewRecorder()
-	bob.ServeHTTP(uiRec, uiReq)
-	if uiRec.Code != http.StatusOK || !strings.Contains(uiRec.Body.String(), "hello ratchet over builtin stream") || strings.Contains(uiRec.Body.String(), "must not enter inbox") {
-		t.Fatalf("ui status=%d body=%s", uiRec.Code, uiRec.Body.String())
+	state := httptest.NewRecorder()
+	bob.ServeTerminal(state, httptest.NewRequest(http.MethodGet, "/bootstrap", nil))
+	if state.Code != 200 || !strings.Contains(state.Body.String(), "hello ratchet over builtin stream") || strings.Contains(state.Body.String(), "must not enter inbox") {
+		t.Fatalf("terminal state status=%d body=%s", state.Code, state.Body.String())
 	}
 }

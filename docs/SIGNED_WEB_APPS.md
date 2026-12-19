@@ -1,5 +1,7 @@
 # Signed static Web apps (phase one)
 
+> Historical desktop feature. The terminal-only Salp client does not install or serve these browser apps. Package tooling remains available; existing profile files are not deleted.
+
 An independently packaged page can be installed from **插件与应用 → 管理签名 Web 应用** in a local Salp desktop profile. Download the package outside Salp and obtain the publisher's Ed25519 public key from a trusted separate channel. Select the package, paste the public key and install. The page appears in the app list after verification; uninstall removes it and its local URL no longer opens. The same desktop profile retains its installed apps across restarts.
 
 A package contains one UTF-8 HTML file (at most 256 KiB). Scripts, forms, browser-origin storage, and Salp APIs are not available to that page. It is rendered in a sandboxed frame with no same-origin permission, without the console token. This phase supports no service processes, updates in place, runtime capabilities, app marketplace, or node-to-node publication.

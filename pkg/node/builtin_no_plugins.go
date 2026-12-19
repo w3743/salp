@@ -8,26 +8,22 @@ import (
 	"github.com/w3743/salp/pkg/pluginhost"
 	"github.com/w3743/salp/pkg/routing"
 	"github.com/w3743/salp/plugins/ledger"
-	"github.com/w3743/salp/plugins/webui"
+	"net/http"
 )
 
 type builtinBundle struct {
 	Plugins []pluginhost.BuiltinPlugin
-	Shell   *webui.Shell
+	API     map[string]http.Handler
 	Ledger  *ledger.Service
 }
 
 func buildBuiltinBundle(ident *identity.NodeIdentity, _ *mailbox.Store, rtr *routing.Router) *builtinBundle {
-	peerID := ""
-	if ident != nil {
-		peerID = ident.PeerID
-	}
 	ledgerSvc := ledger.NewService(ledger.NewLedger())
 	if rtr != nil {
 		rtr.RegisterQuotaHook(ledgerSvc.Ledger)
 	}
 	return &builtinBundle{
-		Shell:  webui.NewShell(peerID),
+		API:    map[string]http.Handler{"ledger": ledgerSvc},
 		Ledger: ledgerSvc,
 	}
 }

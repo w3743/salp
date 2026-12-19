@@ -175,7 +175,7 @@ func localHost(s string) bool {
 }
 func methodScope(method, p string) string {
 	switch {
-	case method == "GET" && (p == "/api/status" || p == "/api/netgrade" || p == "/api/traffic" || p == "/api/plugins" || p == "/api/mounted-plugins" || p == "/api/community-index" || p == "/api/official-index" || p == "/api/plugin-revocations" || p == "/api/capabilities" || p == "/api/fallback/check"):
+	case method == "GET" && (p == "/api/status" || p == "/api/netgrade" || p == "/api/traffic" || p == "/api/plugins" || p == "/api/community-index" || p == "/api/official-index" || p == "/api/plugin-revocations" || p == "/api/capabilities" || p == "/api/fallback/check"):
 		return "readonly"
 	case method == "POST" && (p == "/api/traffic" || p == "/api/join"):
 		return "network"
@@ -201,45 +201,10 @@ func (d *Node) secure(next http.Handler) http.Handler {
 			http.Error(w, "invalid path", 400)
 			return
 		}
-		host := r.Host
-		if name, _, err := net.SplitHostPort(host); err == nil {
-			host = name
-		}
-		if strings.EqualFold(host, "im.salp.localhost") {
-			client, _, _ := net.SplitHostPort(r.RemoteAddr)
-			if !net.ParseIP(client).IsLoopback() || h != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
-				(origin != "" && origin != "http://"+r.Host) ||
-				(r.Method != http.MethodGet && r.Method != http.MethodHead && origin == "") {
-				http.Error(w, "IM requires its local origin", http.StatusForbidden)
-				return
-			}
-			if d.imWorkspace == nil {
-				http.NotFound(w, r)
-				return
-			}
-			d.imWorkspace.ServeHTTP(w, r)
-			return
-		}
-
-		if p == "/p/im" || strings.HasPrefix(p, "/p/im/") || strings.HasPrefix(p, "/api/im/offline/") {
-			client, _, _ := net.SplitHostPort(r.RemoteAddr)
-			if !localHost(r.Host) || !net.ParseIP(client).IsLoopback() || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-				http.Error(w, "IM requires a local console", http.StatusForbidden)
-				return
-			}
-			w.Header().Set("Cache-Control", "no-store")
-		}
 		if !strings.HasPrefix(p, "/api/") {
 			if h != "" {
 				http.Error(w, "agent token is limited to the local API", 403)
 				return
-			}
-			if localHost(r.Host) {
-				w.Header().Set("X-Content-Type-Options", "nosniff")
-				if p == "/" {
-					w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-					w.Header().Set("Cache-Control", "no-store")
-				}
 			}
 			next.ServeHTTP(w, r)
 			return
@@ -247,6 +212,13 @@ func (d *Node) secure(next http.Handler) http.Handler {
 		if !localHost(r.Host) {
 			http.Error(w, "local API requires loopback Host", 403)
 			return
+		}
+		if strings.HasPrefix(p, "/api/desktop/") || strings.HasPrefix(p, "/api/im/offline/") {
+			client, _, _ := net.SplitHostPort(r.RemoteAddr)
+			if !net.ParseIP(client).IsLoopback() || origin != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+				http.Error(w, "terminal API requires a local client", http.StatusForbidden)
+				return
+			}
 		}
 		if origin != "" {
 			u, err := url.Parse(origin)
@@ -261,11 +233,11 @@ func (d *Node) secure(next http.Handler) http.Handler {
 				http.NotFound(w, r)
 				return
 			}
-			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
-				http.Error(w, "settings require the local desktop console", http.StatusForbidden)
+			if site := r.Header.Get("Sec-Fetch-Site"); site != "" || origin != "" {
+				http.Error(w, "settings require the local terminal", http.StatusForbidden)
 				return
 			}
-			if p == "/api/settings" && r.Method == http.MethodGet && r.Header.Get("X-Salp-Console") == "1" && h == "" {
+			if p == "/api/settings" && r.Method == http.MethodGet && r.Header.Get("X-Salp-Terminal") == "1" && h == "" {
 				w.Header().Set("Cache-Control", "no-store")
 				next.ServeHTTP(w, r)
 				return
@@ -281,16 +253,10 @@ func (d *Node) secure(next http.Handler) http.Handler {
 		if ok {
 			g = d.auth.authenticate(token)
 		}
-		if h == "" && d.cfg.Mode == "desktop" && method != "GET" {
+		if h == "" && d.cfg.Mode == "desktop" && origin == "" && r.Header.Get("Sec-Fetch-Site") == "" {
 			csrf := r.Header.Get("X-Salp-CSRF")
-			if p == "/api/community/install" && strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
-				r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-				if err := r.ParseForm(); err == nil {
-					csrf = r.PostForm.Get("csrf")
-				}
-			}
 			if source, _, _ := net.SplitHostPort(r.RemoteAddr); net.ParseIP(source).IsLoopback() && sameSecret(csrf, d.csrf) {
-				g = grant{ID: "desktop", Name: "local-webui", Scopes: []string{"admin"}}
+				g = grant{ID: "desktop", Name: "local-terminal", Scopes: []string{"admin"}}
 			}
 		}
 		w.Header().Set("Cache-Control", "no-store")

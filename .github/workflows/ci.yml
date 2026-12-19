@@ -35,6 +35,8 @@ jobs:
 
       - name: go test
         run: go test -count=1 -timeout 300s ./...
+      - name: Test production desktop wiring
+        run: go test -count=1 -timeout 300s -tags builtin_official_plugins ./pkg/node ./internal/tui
 
       - name: Verify private onboarding and shared-fabric isolation
         env:
@@ -75,3 +77,5 @@ jobs:
 
       - name: go test
         run: go test -count=1 -timeout 300s ./...
+      - name: Test production desktop wiring
+        run: go test -count=1 -timeout 300s -tags builtin_official_plugins ./pkg/node ./internal/tui
