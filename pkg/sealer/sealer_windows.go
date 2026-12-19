@@ -85,7 +85,7 @@ func dpapiProtect(label string, plain []byte) ([]byte, error) {
 		cryptProtectUIForbidden, uintptr(unsafe.Pointer(&out)),
 	)
 	if r == 0 {
-		return nil, err
+		return nil, fmt.Errorf("Windows DPAPI CryptProtectData failed for the current user session: %w", err)
 	}
 	defer procLocalFree.Call(uintptr(unsafe.Pointer(out.pbData)))
 	// Prepend the label-bound magic so Unseal can refuse cross-label replay

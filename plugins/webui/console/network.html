@@ -4,13 +4,27 @@
 <body><main class="main"><p><a href="/">返回控制台</a></p>
 <div class="panel" id="network-setup">
         <h2>私有网络</h2>
+        <form id="network-announce" data-endpoint="/api/network/nearby" class="hidden">
+          <input type="hidden" name="action" value="announce">
+          <button class="btn">允许附近设备发现 60 秒</button>
+          <output aria-live="polite"></output>
+        </form>
         <div id="network-new" class="hidden">
+          <form id="scan" data-endpoint="/api/network/nearby" class="hidden">
+            <input type="hidden" name="action" value="scan">
+            <button class="btn">发现附近设备</button>
+            <output aria-live="polite"></output>
+          </form>
+          <form id="network-lan" data-endpoint="/api/network/fabric" class="hidden">
+            <p class="small">仅在可信的 Windows 专用网络启用。重启后自动监听，加入仍需邀请。</p>
+            <button class="btn">开启局域网监听</button>
+          </form>
           <form id="network-fabric" data-endpoint="/api/network/fabric" class="hidden">
-            <details><summary>跨网：配置公共或自建中继</summary>
-              <p class="small">创建私网前先连接共享底网。每行一条 URI，最多 5 条；双方至少共用一个可达中继。公共和自建中继均接入同一张底网，私网独立验证成员。中继可见连接元数据。</p>
+            <details><summary>手动配置连接地址</summary>
+              <p class="small">每行一条 URI，最多 5 条。双方需共用可达中继。中继可见连接元数据。</p>
               <textarea class="input" name="relays" aria-label="中继 URI 列表" placeholder="tcp://relay.example:11010" required></textarea>
               <input class="input" name="ipv4" placeholder="虚拟 IPv4（可选）">
-              <button class="btn">启用中继</button>
+              <button class="btn">保存并连接</button>
             </details>
           </form>
           <form id="network-create" data-endpoint="/api/network/create" class="row"><input class="input grow" name="network_name" placeholder="网络名称" required><button class="btn btn-primary">创建网络</button></form>

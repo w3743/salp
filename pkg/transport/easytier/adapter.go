@@ -11,10 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+
 	"strings"
 	"sync"
 
 	corehost "github.com/easytier/easytier/easytier-go"
+	"github.com/easytier/easytier/easytier-go/platform"
+	"github.com/easytier/easytier/easytier-go/platform/netstd"
 
 	"github.com/w3743/salp/pkg/transport"
 )
@@ -49,7 +52,8 @@ func (a *Adapter) Start(ctx context.Context, cfg transport.GlobalMeshConfig) err
 	if err != nil {
 		return err
 	}
-	host, err := corehost.New(ctx, corehost.Options{})
+	sockets := &startupSockets{failures: make(map[string]error)}
+	host, err := corehost.New(ctx, corehost.Options{Platform: platform.Services{Sockets: sockets}})
 	if err != nil {
 		return fmt.Errorf("easytier: create host: %w", err)
 	}
@@ -59,8 +63,9 @@ func (a *Adapter) Start(ctx context.Context, cfg transport.GlobalMeshConfig) err
 	}
 	if err != nil {
 		_ = host.Close(context.Background())
-		return fmt.Errorf("easytier: start instance: %w", err)
+		return fmt.Errorf("easytier: start instance: %w", errors.Join(err, sockets.finish(cfg.Listeners)))
 	}
+	sockets.finish(nil)
 	a.host = host
 	a.instance = instance
 	a.peers = append([]string(nil), cfg.Peers...)
@@ -201,4 +206,41 @@ func tomlStringArray(values []string) string {
 		parts = append(parts, tomlQuote(value))
 	}
 	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+// ErrListenerInUse marks a confirmed collision on the sole configured listener.
+// A caller choosing an automatic port can retry without parsing WASM error text.
+var ErrListenerInUse = errors.New("easytier: listener address in use")
+
+// startupSockets preserves the OS bind error lost across the WASM boundary.
+// Only attach errors for explicitly requested listeners during startup.
+type startupSockets struct {
+	netstd.SocketFactory
+	mu       sync.Mutex
+	failures map[string]error
+}
+
+func (s *startupSockets) ListenTCP(ctx context.Context, opts platform.TCPListenOptions) (net.Listener, error) {
+	l, err := s.SocketFactory.ListenTCP(ctx, opts)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failures != nil && opts.Bind.LocalAddr != nil && opts.Purpose != platform.TCPListenHolePunch {
+		s.failures["tcp://"+opts.Bind.LocalAddr.String()] = err
+	}
+	return l, err
+}
+
+func (s *startupSockets) finish(listeners []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer func() { s.failures = nil }()
+	for _, addr := range listeners {
+		if err := s.failures[addr]; err != nil {
+			if len(listeners) == 1 && listenerOccupied(addr, err) {
+				return errors.Join(ErrListenerInUse, err)
+			}
+			return err
+		}
+	}
+	return nil
 }

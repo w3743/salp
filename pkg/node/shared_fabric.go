@@ -92,6 +92,7 @@ func fabricPeers(raw []string) ([]string, error) {
 }
 
 type fabricSettings struct {
+	LAN    bool   `json:"lan,omitempty"`
 	IPv4   string `json:"ipv4"`
 	Relays string `json:"relays"`
 }
@@ -100,6 +101,7 @@ func fabricSettingsPath(dir string) string { return filepath.Join(dir, "shared-f
 
 func (f fabricSettings) apply(cfg Config) Config {
 	cfg.SharedFabricIPv4 = f.IPv4
+	cfg.desktopLAN = f.LAN
 	cfg.Peers = strings.FieldsFunc(f.Relays, func(r rune) bool { return r == '\n' || r == '\r' })
 	for i, s := range cfg.Peers {
 		cfg.Peers[i] = strings.Trim(s, " ")
@@ -145,7 +147,7 @@ func loadFabricSettings(ctx context.Context, cfg Config, seal sealer.Sealer) (Co
 // Must hold privateMu. Deliberately separate from invitation parsing: no invitation
 // may make a desktop contact arbitrary relay addresses.
 func (d *Node) configureDesktopFabric(w http.ResponseWriter, r *http.Request) {
-	if d.cfg.Mode != "desktop" || d.fabric != nil || d.privateNet != nil || d.mux != nil {
+	if d.cancelDiscovery != nil || d.lanWaiting || d.cfg.Mode != "desktop" || d.fabric != nil || d.privateNet != nil || d.mux != nil {
 		http.Error(w, "relay setup is only available before joining on an unconfigured desktop", 409)
 		return
 	}
@@ -163,7 +165,7 @@ func (d *Node) configureDesktopFabric(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	if err := d.bootSharedFabric(fabric); err != nil {
+	if err := d.startConfiguredFabric(r.Context(), fabric, f.LAN); err != nil {
 		reportPrivateFailure(w, "fabric", "transport_failed", err)
 		return
 	}
@@ -174,13 +176,18 @@ func (d *Node) configureDesktopFabric(w http.ResponseWriter, r *http.Request) {
 	clear(raw)
 	if err != nil {
 		d.stopFabric()
+		d.lanEndpoint = ""
 		d.fabric, d.stopFabric = nil, nil
 		reportPrivateFailure(w, "fabric", "storage_failed", err)
 		return
 	}
 	// Keep physical bootstrap URLs separate from the generic operator config.
 	d.fabricIPv4 = f.IPv4
-	writeJSON(w, map[string]any{"configured": true})
+	result := map[string]any{"configured": true}
+	if f.LAN {
+		result["lan_endpoint"] = d.lanEndpoint
+	}
+	writeJSON(w, result)
 }
 
 var sharedFabricRange = netip.MustParsePrefix("100.64.0.0/10")
@@ -202,7 +209,10 @@ func (cfg Config) sharedFabricConfig() (transport.GlobalMeshConfig, error) {
 	if err != nil {
 		return transport.GlobalMeshConfig{}, err
 	}
-	if !cfg.SharedFabricListen && len(cfg.Peers) == 0 {
+	if cfg.desktopLAN && (cfg.Mode != "desktop" || cfg.SharedFabricListen || len(cfg.Peers) > 0) {
+		return transport.GlobalMeshConfig{}, errors.New("automatic LAN mode requires a standalone desktop profile")
+	}
+	if !cfg.desktopLAN && !cfg.SharedFabricListen && len(cfg.Peers) == 0 {
 		return transport.GlobalMeshConfig{}, errors.New("shared fabric requires at least one locally configured bootstrap peer")
 	}
 	peers, err := fabricPeers(cfg.Peers)

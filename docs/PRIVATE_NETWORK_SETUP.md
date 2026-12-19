@@ -36,6 +36,41 @@ channel-bound, mutually authenticated probe before and after restarting the
 guest. It does not replace a test on two Windows devices behind different
 routers.
 
+## Windows LAN preview
+
+Use two fresh desktop profiles on a trusted private IPv4 subnet. Keep existing
+profiles in their own data directories. No separate EasyTier installation is
+required. This preview needs one eligible physical interface with a single
+private IPv4 address per machine.
+
+1. On the owner, select **开启局域网监听**. Salp attempts TCP 11010 on the
+   selected interface, then 11011 and 11012 only on confirmed conflicts.
+   Record the displayed endpoint. A listener alone does not verify a route.
+2. Select **允许附近设备发现 60 秒**. During this window the owner answers UDP
+   queries on port 17913. Keep the page open. On the joining computer select
+   **发现附近设备**. A scan lasts up to three seconds.
+3. Compare the displayed address and port with the owner through a trusted
+   channel. Selecting a candidate fills **手动配置连接地址**. Review it before
+   pressing **保存并连接**. If broadcast is unavailable, enter the owner's
+   displayed TCP URI manually. This still requires TCP reachability.
+4. Complete the device-code and invitation exchange above. Discovery results
+   are unauthenticated. Never rely on a listed address to identify the owner.
+
+The desktop saves the owner's listener preference and reselects the address
+on restart. If selection is ambiguous or the network is public, restore one
+eligible private connection and restart. A confirmed guest address is saved
+as a bootstrap URI. Automatic guest recovery after a change of owner address
+or port has not been verified. The preview does not change firewall rules.
+
+### Test boundaries
+
+Windows AMD64 and ARM64 each passed interface selection and a local TCP dial
+on the fallback port with TCP 11010 already in use. Cross-host TCP timed out
+in both directions. Two-host UDP discovery, private admission and authenticated
+traffic remain unverified. In the ARM64 SSH test session Windows denied DPAPI
+protection. Use an interactive session with a working user profile for the
+full node test. Do not disable identity protection.
+
 ## Across routers: use the shared Salp fabric
 
 Before creating or joining a network on **both** desktops, expand

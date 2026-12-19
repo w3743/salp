@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -54,7 +55,8 @@ var DefaultFallbackMirrors = []string{
 
 // Config is the salpd JSON configuration file format.
 type Config struct {
-	SharedFabricIPv4      string   `json:"shared_fabric_ipv4,omitempty"`
+	SharedFabricIPv4      string `json:"shared_fabric_ipv4,omitempty"`
+	desktopLAN            bool
 	SharedFabricListen    bool     `json:"shared_fabric_listen,omitempty"`
 	SealerRequireHardware bool     `json:"sealer_require_hardware,omitempty"`
 	SealerPassphraseFile  string   `json:"sealer_passphrase_file,omitempty"`
@@ -94,11 +96,14 @@ type Node struct {
 	stopFabric          func()
 	privateStartFailure string
 	fabricIPv4          string
+	lanEndpoint         string
+	lanWaiting          bool
 	privateMu           sync.Mutex
 	privateNet          *privateNetwork
 	privateMux          *transport.Mux
 	privateCRL          *privateCRL
 	closing             bool
+	cancelDiscovery     context.CancelFunc
 
 	webApps      *webapp.Store
 	imWorkspace  http.Handler
@@ -385,9 +390,13 @@ func New(cfg Config) (*Node, error) {
 	}
 	if fabricCfg.NetworkName != "" {
 		m.fabricIPv4 = cfg.SharedFabricIPv4
-		if err := m.bootSharedFabric(fabricCfg); err != nil {
-			_ = m.Close(context.Background())
-			return nil, fmt.Errorf("start shared fabric: %w", err)
+		if err := m.startConfiguredFabric(context.Background(), fabricCfg, cfg.desktopLAN); err != nil {
+			if cfg.desktopLAN && errors.Is(err, errLANUnavailable) {
+				m.lanWaiting = true
+			} else {
+				_ = m.Close(context.Background())
+				return nil, fmt.Errorf("start shared fabric: %w", err)
+			}
 		}
 	}
 	if err := m.restorePrivateNetwork(); err != nil {
@@ -485,6 +494,9 @@ func (d *Node) RunListener(ctx context.Context, ln net.Listener, wrap func(http.
 func (d *Node) Close(ctx context.Context) error {
 	d.privateMu.Lock()
 	d.closing = true
+	if d.cancelDiscovery != nil {
+		d.cancelDiscovery()
+	}
 	privateMux := d.privateMux
 	crl := d.privateCRL
 	d.privateCRL = nil
@@ -585,6 +597,7 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/plugins/grant", d.handlePluginGrant)
 	mux.HandleFunc("/api/plugins/action", d.handlePluginAction)
 	mux.HandleFunc("/api/join", d.handleJoin)
+	mux.HandleFunc("/api/network/nearby", d.handleNearby)
 	mux.HandleFunc("/api/network/device", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/fabric", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/create", d.handlePrivateNetwork)
@@ -621,6 +634,7 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	startFailure := d.privateStartFailure
 	fabricReady := d.fabric != nil
+	lanListening := fabricReady && d.lanEndpoint != ""
 	d.privateMu.Unlock()
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -638,6 +652,9 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"network_start_failed":  startFailure != "",
 		"network_start_failure": startFailure,
 		"fabric_ready":          fabricReady,
+		"lan_listening":         lanListening,
+		"lan_waiting":           d.lanWaiting,
+		"lan_supported":         runtime.GOOS == "windows" && d.cfg.Mode == "desktop",
 		"listen_addr":           listenAddr,
 		"api_port":              d.cfg.APIPort,
 		"has_global_ipv6":       d.netProf.HasGlobalIPv6,
