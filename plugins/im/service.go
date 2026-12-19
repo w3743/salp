@@ -262,6 +262,9 @@ func (s *Service) DecryptDM(peerID string, env *RatchetEnvelope) ([]byte, error)
 		defer clear(mk)
 		return openDMWithKey(mk, env)
 	}
+	if sess.DHr != nil && base64.RawURLEncoding.EncodeToString(sess.DHr.Bytes()) == env.Hdr.DHSender && env.Hdr.N < sess.Nr {
+		return nil, errors.New("im: duplicate DM")
+	}
 	dhBytes, err := base64.RawURLEncoding.DecodeString(env.Hdr.DHSender)
 	if err != nil {
 		return nil, err

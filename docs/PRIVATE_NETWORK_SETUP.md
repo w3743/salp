@@ -75,13 +75,18 @@ The test firewall rules were removed afterward.
 These are two-host test results with disposable in-memory identities.
 The guest ran under SSH, where Windows denied DPAPI protection. Do not disable identity protection.
 
-A separate AMD64 run of TestWindowsLANOwnerRestartLive verified owner
-recovery using the real desktop API, DPAPI and embedded transport. It closed
-and reopened the node in the same process, checked the original identity,
-network root and virtual address, then issued a fresh invitation that the
-guest verified. Set SALP_TEST_WINDOWS_OWNER_RESTART=1 to repeat with a
-temporary profile on a trusted private LAN. ARM64 interactive persistence,
-two-host restart and IM delivery remain unverified.
+A separate AMD64 run of TestWindowsLANOwnerRestartLive verified owner DPAPI recovery in two
+subprocesses: closing and reopening the node, then checking the
+original identity, network root and virtual address. A revoked guest
+was denied; a fresh device was accepted. Set
+SALP_TEST_WINDOWS_OWNER_RESTART=1 to repeat with a temporary profile
+on a trusted private LAN. A separate two-host Windows AMD64 and ARM64
+test with disposable identities verified two encrypted DMs from the
+same authenticated sender across two mTLS streams, with a duplicate
+rejected between them. It used test-only key setup and the same
+in-memory IM session. ARM64 interactive persistence, two-host process
+restart, automatic recovery after network loss and the chat UI remain
+unverified.
 
 To reproduce with Windows node test binaries, run only TestLANTransportPair
 with verbose output and a bounded timeout. Set SALP_LAN_PROBE to listen on

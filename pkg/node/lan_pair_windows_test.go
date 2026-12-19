@@ -2,10 +2,15 @@ package node
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"testing"
@@ -13,6 +18,7 @@ import (
 
 	"github.com/w3743/salp/pkg/transport"
 	"github.com/w3743/salp/pkg/transport/discovery"
+	"github.com/w3743/salp/plugins/im"
 )
 
 // Opt-in two-host transport check, independent of persisted device identity.
@@ -144,6 +150,7 @@ func TestLANTransportPair(t *testing.T) {
 
 // In this opt-in mode the harness must relay device and invitation lines over
 // trusted stdio (e.g. pinned SSH). Never log the lines or store private keys.
+// The test-only key setup travels inside authenticated mTLS; not production negotiation.
 func testPrivatePair(t *testing.T, ctx context.Context, d *Node, owner bool, c net.Conn) {
 	d.ident = testDevice(t)
 	d.cfg.DataDir = t.TempDir()
@@ -175,7 +182,76 @@ func testPrivatePair(t *testing.T, ctx context.Context, d *Node, owner bool, c n
 		t.Fatal(err)
 	}
 	defer mux.Close()
+
+	const testIMProtocol = "/salp/test/im/1"
+	const testResumeProtocol = "/salp/test/im/resume/1"
+
+	// Synchronize via a separate buffered channel receiving the first peerID before first svc.Serve (do not consume original sender channel)
+	firstPeerIDCh := make(chan string, 1)
+
 	if owner {
+		svc := im.NewService(d.ident)
+		sender := make(chan string, 1)
+		if err := mux.RegisterProtocol(testIMProtocol, func(sCtx context.Context, s transport.Stream) error {
+			if err := s.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+				return err
+			}
+			senderID := s.PeerID()
+			ownerSecret := make([]byte, 32)
+			if _, err := rand.Read(ownerSecret); err != nil {
+				return err
+			}
+			ownerPriv, gErr := ecdh.X25519().GenerateKey(rand.Reader)
+			if gErr != nil {
+				return gErr
+			}
+			if rErr := svc.InitRatchetResponder(senderID, ownerSecret, ownerPriv); rErr != nil {
+				return rErr
+			}
+			if _, wErr := s.Write(ownerSecret); wErr != nil {
+				return wErr
+			}
+			if _, wErr := s.Write(ownerPriv.PublicKey().Bytes()); wErr != nil {
+				return wErr
+			}
+			select {
+			case sender <- senderID:
+				firstPeerIDCh <- senderID
+			default:
+				firstPeerIDCh <- senderID
+			}
+			return svc.Serve(sCtx, s)
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Second protocol id with same owner svc.Serve(sCtx,s) without reinitializing any keys
+		if err := mux.RegisterProtocol(testResumeProtocol, func(sCtx context.Context, s transport.Stream) error {
+			if err := s.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+				return err
+			}
+			senderID := s.PeerID()
+
+			// Require s.PeerID matches initial stream authenticated peer
+			var initialPeerID string
+			select {
+			case initialPeerID = <-firstPeerIDCh:
+			case <-ctx.Done():
+				return fmt.Errorf("waiting for initial peerID: %v", ctx.Err())
+			case <-time.After(5 * time.Second):
+				return fmt.Errorf("waiting for initial peerID timed out")
+			}
+
+			if senderID != initialPeerID {
+				return fmt.Errorf("resume peerID %s does not match initial peerID %s", senderID, initialPeerID)
+			}
+
+			// Use the SAME owner svc.Serve(sCtx,s) without reinitializing any keys
+			return svc.Serve(sCtx, s)
+		}); err != nil {
+			t.Fatal(err)
+		}
+
 		var device string
 		if _, err = fmt.Fscanln(os.Stdin, &device); err != nil {
 			t.Fatal(err)
@@ -185,29 +261,189 @@ func testPrivatePair(t *testing.T, ctx context.Context, d *Node, owner bool, c n
 			t.Fatal(e)
 		}
 		fmt.Println("INVITE", invite)
-		if err = c.SetReadDeadline(time.Now().Add(12 * time.Second)); err != nil {
+
+		if err := c.SetReadDeadline(time.Now().Add(12 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		var ack [1]byte
-		if _, err = io.ReadFull(c, ack[:]); err != nil || ack[0] != 1 {
-			t.Fatalf("probe acknowledgment: %v", err)
+		if _, err := io.ReadFull(c, ack[:]); err != nil {
+			t.Fatalf("IM ack: %v", err)
 		}
+		if ack[0] != 1 {
+			t.Fatalf("unexpected ack: %d", ack[0])
+		}
+
+		var receivedSender string
+		select {
+		case receivedSender = <-sender:
+		case <-ctx.Done():
+			t.Fatalf("waiting for IM handler: %v", ctx.Err())
+		case <-time.After(5 * time.Second):
+			t.Fatal("waiting for IM handler timed out")
+		}
+
+		c.SetDeadline(time.Time{})
+		rec := httptest.NewRecorder()
+		svc.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/state", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("state status %d", rec.Code)
+		}
+		var state struct {
+			Dms []im.DMRecord `json:"dms"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil {
+			t.Fatal(err)
+		}
+
+		// Owner verify exactly two DM records in order, expected text and same authenticated sender
+		if len(state.Dms) != 2 {
+			t.Fatalf("expected exactly two DM records, got %d", len(state.Dms))
+		}
+
+		// First DM record: original message
+		if state.Dms[0].From != receivedSender {
+			t.Fatalf("DM[0] from %s, expected sender %s", state.Dms[0].From, receivedSender)
+		}
+		if state.Dms[0].Text != "你好 Salp" {
+			t.Fatalf("DM[0] text %q, expected %q", state.Dms[0].Text, "你好 Salp")
+		}
+
+		// Second DM record: reconnected message
+		if state.Dms[1].From != receivedSender {
+			t.Fatalf("DM[1] from %s, expected sender %s", state.Dms[1].From, receivedSender)
+		}
+		if state.Dms[1].Text != "重新连接" {
+			t.Fatalf("DM[1] text %q, expected %q", state.Dms[1].Text, "重新连接")
+		}
+
+		t.Log("IM exchange with resume verified")
 		return
 	}
+
 	priv, err := d.ident.PrivateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer clear(priv)
+
 	stream, err := mux.OpenStream(ctx, crl.ownerAt, transport.ProbeProtocolID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stream.Close()
+
 	if _, err = transport.PingDropPeer(ctx, stream, priv, ed25519.PublicKey(crl.owner[:])); err != nil {
 		t.Fatal(err)
 	}
 	t.Log("authenticated private probe succeeded")
+
+	imStream, err := mux.OpenStream(ctx, crl.ownerAt, testIMProtocol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer imStream.Close()
+
+	if err = imStream.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	remoteSecret := make([]byte, 32)
+	if _, err = io.ReadFull(imStream, remoteSecret); err != nil {
+		t.Fatal(err)
+	}
+	remoteDHBytes := make([]byte, 32)
+	if _, err = io.ReadFull(imStream, remoteDHBytes); err != nil {
+		t.Fatal(err)
+	}
+
+	remoteDH, err := ecdh.X25519().NewPublicKey(remoteDHBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := im.NewService(d.ident)
+	if _, err = svc.InitRatchetInitiator(imStream.PeerID(), remoteSecret, remoteDH); err != nil {
+		t.Fatal(err)
+	}
+
+	env, err := svc.EncryptDM(imStream.PeerID(), []byte("你好 Salp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	frame := im.StreamFrame{
+		Type:    "dm",
+		From:    d.ident.PeerID,
+		Payload: json.RawMessage(raw),
+	}
+
+	resp1, err := im.WriteStreamFrame(imStream, frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := resp1["ok"].(bool); !ok {
+		t.Fatalf("first frame rejected: %v", resp1)
+	}
+	if decrypted, _ := resp1["decrypted"].(bool); !decrypted {
+		t.Fatalf("first frame not decrypted: %v", resp1)
+	}
+
+	resp2, err := im.WriteStreamFrame(imStream, frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp2["ok"] != false {
+		t.Fatalf("duplicate frame should have ok=false: %v", resp2)
+	}
+
+	// Guest after duplicate rejection MUST close first imStream
+	imStream.Close()
+
+	// Open a new private stream on resume protocol
+	resumeStream, err := mux.OpenStream(ctx, crl.ownerAt, testResumeProtocol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumeStream.Close()
+
+	if err = resumeStream.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Send a SECOND distinct encrypted message "重新连接" using same ratchet session and new stream PeerID
+	env2, err := svc.EncryptDM(resumeStream.PeerID(), []byte("重新连接"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw2, err := json.Marshal(env2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	frame2 := im.StreamFrame{
+		Type:    "dm",
+		From:    d.ident.PeerID,
+		Payload: json.RawMessage(raw2),
+	}
+
+	resp3, err := im.WriteStreamFrame(resumeStream, frame2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Require ok/decrypted true
+	if ok, _ := resp3["ok"].(bool); !ok {
+		t.Fatalf("resume frame rejected: %v", resp3)
+	}
+	if decrypted, _ := resp3["decrypted"].(bool); !decrypted {
+		t.Fatalf("resume frame not decrypted: %v", resp3)
+	}
+
+	// Existing ack
 	if _, err = c.Write([]byte{1}); err != nil {
 		t.Fatal(err)
 	}
