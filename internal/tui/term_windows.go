@@ -25,7 +25,9 @@ func enterRawMode() (*termState, error) {
 	if err := windows.GetConsoleMode(outH, &outMode); err != nil {
 		return nil, err
 	}
-	rawIn := (inMode &^ (windows.ENABLE_ECHO_INPUT | windows.ENABLE_LINE_INPUT | windows.ENABLE_PROCESSED_INPUT)) | windows.ENABLE_VIRTUAL_TERMINAL_INPUT
+	// Disable QuickEdit so mouse clicks reach the TUI as VT/SGR mouse events.
+	rawIn := (inMode &^ (windows.ENABLE_ECHO_INPUT | windows.ENABLE_LINE_INPUT | windows.ENABLE_PROCESSED_INPUT | windows.ENABLE_QUICK_EDIT_MODE)) |
+		windows.ENABLE_VIRTUAL_TERMINAL_INPUT | windows.ENABLE_MOUSE_INPUT | windows.ENABLE_EXTENDED_FLAGS
 	rawOut := outMode | windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING
 	if err := windows.SetConsoleMode(inH, rawIn); err != nil {
 		return nil, err

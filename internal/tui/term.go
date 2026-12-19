@@ -2,10 +2,12 @@ package tui
 
 import (
 	"bytes"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
-// KeyKind identifies a normalized terminal key event.
+// KeyKind identifies a normalized terminal key or mouse event.
 type KeyKind int
 
 const (
@@ -32,12 +34,18 @@ const (
 	KeyCtrlU
 	KeyCtrlW
 	KeyAltDigit
+	KeyMouseLeft
+	KeyMouseWheelUp
+	KeyMouseWheelDown
 )
 
-// KeyEvent represents one decoded keyboard event.
+// KeyEvent represents one decoded keyboard or SGR mouse event.
+// X and Y are 1-based terminal cell coordinates for mouse events.
 type KeyEvent struct {
 	Kind KeyKind
 	Rune rune
+	X    int
+	Y    int
 }
 
 // decodeKeys parses raw bytes read from a VT-enabled stdin into KeyEvents.
@@ -89,7 +97,6 @@ func decodeKeys(buf []byte) []KeyEvent {
 				buf = buf[1:]
 			}
 		case b < 0x20:
-			// Ignore other control bytes.
 			buf = buf[1:]
 		default:
 			r, n := utf8.DecodeRune(buf)
@@ -110,7 +117,7 @@ func parseEscape(buf []byte) (KeyEvent, int) {
 	if len(buf) >= 2 && buf[1] >= '1' && buf[1] <= '9' {
 		return KeyEvent{Kind: KeyAltDigit, Rune: rune(buf[1])}, 2
 	}
-	// SS3 sequences: ESC O Q (F2) or arrows in application mode
+	// SS3 sequences: ESC O ...
 	if buf[1] == 'O' && len(buf) >= 3 {
 		switch buf[2] {
 		case 'Q':
@@ -141,6 +148,31 @@ func parseEscape(buf []byte) (KeyEvent, int) {
 		}
 		seq := buf[2 : end+1]
 		consumed := end + 1
+
+		// SGR Mouse: ESC [ < Cb ; Cx ; Cy M/m
+		if len(seq) > 1 && seq[0] == '<' {
+			final := seq[len(seq)-1]
+			parts := strings.Split(string(seq[1:len(seq)-1]), ";")
+			if len(parts) == 3 {
+				cb, e1 := strconv.Atoi(parts[0])
+				cx, e2 := strconv.Atoi(parts[1])
+				cy, e3 := strconv.Atoi(parts[2])
+				if e1 == nil && e2 == nil && e3 == nil {
+					if final == 'M' {
+						switch {
+						case cb == 0:
+							return KeyEvent{Kind: KeyMouseLeft, X: cx, Y: cy}, consumed
+						case cb == 64:
+							return KeyEvent{Kind: KeyMouseWheelUp, X: cx, Y: cy}, consumed
+						case cb == 65:
+							return KeyEvent{Kind: KeyMouseWheelDown, X: cx, Y: cy}, consumed
+						}
+					}
+				}
+			}
+			return KeyEvent{}, consumed
+		}
+
 		switch {
 		case bytes.Equal(seq, []byte("A")):
 			return KeyEvent{Kind: KeyUp}, consumed
