@@ -141,9 +141,9 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 	ctx := context.Background()
 	app.Refresh(ctx)
 
-	// 1. Verify all 5 built-in modules render cleanly in both languages
-	if app.Registry().Count() != 5 {
-		t.Fatalf("expected 5 built-in modules, got %d", app.Registry().Count())
+	// 1. Verify all 6 built-in modules render cleanly in both languages
+	if app.Registry().Count() != 6 {
+		t.Fatalf("expected 6 built-in modules, got %d", app.Registry().Count())
 	}
 	for _, lang := range []Lang{LangZH, LangEN} {
 		app.lang = lang

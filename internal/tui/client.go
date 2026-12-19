@@ -166,16 +166,20 @@ func (c *Client) FetchCSRF(ctx context.Context) error {
 }
 
 type NodeStatus struct {
-	PeerID              string `json:"peer_id"`
-	PublicNetwork       bool   `json:"public_network"`
-	Joined              bool   `json:"joined"`
-	Network             string `json:"network"`
-	NetworkOwner        bool   `json:"network_owner"`
-	FabricReady         bool   `json:"fabric_ready"`
-	FabricIPv4          string `json:"fabric_ipv4"`
-	PrivateNetwork      bool   `json:"private_network"`
-	NetworkStartFailed  bool   `json:"network_start_failed"`
-	NetworkStartFailure string `json:"network_start_failure"`
+	PeerID              string   `json:"peer_id"`
+	AccountID           string   `json:"account_id"`
+	DeviceName          string   `json:"device_name"`
+	PublicNetwork       bool     `json:"public_network"`
+	PublicGroup         string   `json:"public_group"`
+	PublicGroupMembers  []string `json:"public_group_members"`
+	Joined              bool     `json:"joined"`
+	Network             string   `json:"network"`
+	NetworkOwner        bool     `json:"network_owner"`
+	FabricReady         bool     `json:"fabric_ready"`
+	FabricIPv4          string   `json:"fabric_ipv4"`
+	PrivateNetwork      bool     `json:"private_network"`
+	NetworkStartFailed  bool     `json:"network_start_failed"`
+	NetworkStartFailure string   `json:"network_start_failure"`
 }
 
 func (c *Client) Status(ctx context.Context) (NodeStatus, error) {
@@ -488,4 +492,79 @@ func (c *Client) RevokeToken(ctx context.Context, id string) error {
 	return c.doJSON(ctx, false, http.MethodDelete, "/api/tokens", map[string]string{
 		"id": id,
 	}, nil)
+}
+
+type AccountRevocationInfo struct {
+	PeerID    string `json:"peer_id"`
+	Seq       uint64 `json:"seq"`
+	Reason    string `json:"reason"`
+	RevokedAt int64  `json:"revoked_at"`
+}
+
+type AccountStatus struct {
+	HasAccount    bool                    `json:"has_account"`
+	Bound         bool                    `json:"bound"`
+	NextSeq       uint64                  `json:"next_seq"`
+	AccountID     string                  `json:"account_id"`
+	AccountPubKey string                  `json:"account_pubkey"`
+	DisplayName   string                  `json:"display_name"`
+	DevicePeerID  string                  `json:"device_peer_id"`
+	DevicePubKey  string                  `json:"device_pubkey"`
+	DeviceName    string                  `json:"device_name"`
+	CertExpiresAt int64                   `json:"cert_expires_at"`
+	Revocations   []AccountRevocationInfo `json:"revocations"`
+}
+
+func (c *Client) Account(ctx context.Context) (AccountStatus, error) {
+	var st AccountStatus
+	err := c.doJSON(ctx, false, http.MethodGet, "/api/account", nil, &st)
+	return st, err
+}
+
+func (c *Client) AccountCreate(ctx context.Context, displayName, deviceName string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, false, http.MethodPost, "/api/account/create", map[string]string{
+		"display_name": displayName,
+		"device_name":  deviceName,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) AccountRecover(ctx context.Context, recoveryCode, displayName, deviceName string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, false, http.MethodPost, "/api/account/recover", map[string]string{
+		"recovery_code": recoveryCode,
+		"display_name":  displayName,
+		"device_name":   deviceName,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) AccountIssueDevice(ctx context.Context, devicePubKey, deviceName string, validDays int) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, false, http.MethodPost, "/api/account/device/issue", map[string]any{
+		"device_pubkey": devicePubKey,
+		"device_name":   deviceName,
+		"valid_days":    validDays,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) AccountBindDevice(ctx context.Context, rawCertJSON string) (map[string]any, error) {
+	var cert json.RawMessage
+	if err := json.Unmarshal([]byte(rawCertJSON), &cert); err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	err := c.doJSON(ctx, false, http.MethodPost, "/api/account/device/bind", cert, &out)
+	return out, err
+}
+
+func (c *Client) AccountRevokeDevice(ctx context.Context, peerID, reason string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, false, http.MethodPost, "/api/account/device/revoke", map[string]string{
+		"peer_id": peerID,
+		"reason":  reason,
+	}, &out)
+	return out, err
 }

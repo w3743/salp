@@ -19,6 +19,7 @@ func RegisterBuiltinModules(reg *Registry) {
 	reg.Register(&ledgerModule{})
 	reg.Register(&pluginsModule{})
 	reg.Register(&opsModule{})
+	reg.Register(&accountModule{})
 }
 
 // 2. Unified Group Module (Messages + Group Drive + Group Voice)

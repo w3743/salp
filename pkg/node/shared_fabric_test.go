@@ -287,6 +287,19 @@ func TestDesktopRelaySetupAndRestart(t *testing.T) {
 		t.Fatal("removed mode started a transport")
 	}
 	request(n, n.csrf, "/api/network/fabric", `{"relays":"tcp://10.0.0.5:11010"}`, 200)
+	if n.ensurePublicGroup != nil {
+		members := n.publicGroupMembers()
+		found := false
+		for _, id := range members {
+			if id == n.ident.PeerID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected node %s in public group members, got %v", n.ident.PeerID, members)
+		}
+	}
 	request(n, n.csrf, "/api/network/create", `{"network_name":"Test"}`, 200)
 	request(n, n.csrf, "/api/network/fabric", `{"relays":"tcp://10.0.0.6:11010"}`, 409)
 	ip := n.fabricIPv4

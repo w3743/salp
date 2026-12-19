@@ -78,20 +78,23 @@ type App struct {
 	width    int
 	height   int
 
-	connected  bool
-	status     NodeStatus
-	imState    IMBootstrap
-	convs      []Conversation
-	sentLocal  map[string][]IMMessage
-	msgScroll  int
-	driveFiles []DriveFile
-	voiceRooms []VoiceRoom
-	plugins    []PluginInfo
-	balances   map[string]int64
-	traffic    map[string]any
-	netgrade   map[string]any
-	tokens     []TokenInfo
-	lastOutput string
+	connected        bool
+	status           NodeStatus
+	imState          IMBootstrap
+	convs            []Conversation
+	sentLocal        map[string][]IMMessage
+	msgScroll        int
+	driveFiles       []DriveFile
+	voiceRooms       []VoiceRoom
+	plugins          []PluginInfo
+	balances         map[string]int64
+	traffic          map[string]any
+	netgrade         map[string]any
+	tokens           []TokenInfo
+	account          AccountStatus
+	lastRecoveryCode string
+	lastAccountOut   string
+	lastOutput       string
 
 	input    []rune
 	cursor   int
@@ -381,8 +384,27 @@ func (a *App) rebuildConversations() {
 	hasPublic := false
 	hasNetGroup := false
 	for _, g := range a.imState.Groups {
+		members := g.Members
 		if g.GroupID == "public" {
 			hasPublic = true
+			if len(a.status.PublicGroupMembers) > 0 {
+				seen := make(map[string]bool, len(members)+len(a.status.PublicGroupMembers))
+				merged := make([]string, 0, len(members)+len(a.status.PublicGroupMembers))
+				for _, id := range members {
+					if id != "" && !seen[id] {
+						seen[id] = true
+						merged = append(merged, id)
+					}
+				}
+				for _, id := range a.status.PublicGroupMembers {
+					if id != "" && !seen[id] {
+						seen[id] = true
+						merged = append(merged, id)
+					}
+				}
+				sort.Strings(merged)
+				members = merged
+			}
 		}
 		if a.status.Network != "" && (g.GroupID == a.status.Network || g.Name == a.status.Network) {
 			hasNetGroup = true
@@ -391,13 +413,13 @@ func (a *App) rebuildConversations() {
 		sort.Slice(msgs, func(i, j int) bool { return msgs[i].SentAt < msgs[j].SentAt })
 		convs = append(convs, Conversation{
 			Key: "group:" + g.GroupID, ID: g.GroupID, Kind: "group",
-			Name: g.Name, Epoch: g.Epoch, Members: g.Members, Online: a.connected, Messages: msgs,
+			Name: g.Name, Epoch: g.Epoch, Members: members, Online: a.connected, Messages: msgs,
 		})
 	}
 	if !hasPublic {
 		convs = append(convs, Conversation{
 			Key: "group:public", ID: "public", Kind: "group",
-			Name: "Public", Epoch: 1, Online: a.connected,
+			Name: "Public", Epoch: 1, Members: append([]string(nil), a.status.PublicGroupMembers...), Online: a.connected,
 		})
 	}
 	if a.status.Joined && a.status.Network != "" && !hasNetGroup {

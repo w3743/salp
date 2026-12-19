@@ -98,37 +98,42 @@ type Node struct {
 	privateCRL          *privateCRL
 	closing             bool
 
-	webApps      *webapp.Store
-	imWorkspace  http.Handler
-	offlineAPI   http.HandlerFunc
-	pollOffline  func(context.Context) (int, error)
-	agentCAS     *cas.Store
-	auth         *agentAuth
-	csrf         string
-	staticMounts map[string]bool
-	cfg          Config
-	sealer       sealer.Sealer
-	ident        *identity.NodeIdentity
-	mux          *transport.Mux
-	manager      *pluginhost.Manager
-	mailbox      *mailbox.Store
-	router       *routing.Router
-	shaper       *routing.IdleUploadShaper
-	netProf      transport.ConnectivityProfile
-	casStore     *cas.Store
-	casSwarm     *cas.SwarmFetcher
-	gateway      *gateway.Gateway
-	shell        *webui.Shell
-	ledger       *ledger.Service
-	fallback     *updater.FallbackClient
-	trust        *identity.TrustStore
-	community    *updater.IndexStore
-	official     *updater.OfficialIndexStore
-	revocations  *updater.RevocationStore
-	chunks       *updater.ChunkStore
-	slots        *updater.PluginSlotStore
-	started      time.Time
-	mu           sync.RWMutex
+	webApps            *webapp.Store
+	imWorkspace        http.Handler
+	ensurePublicGroup  func(members ...string)
+	publicGroupMembers func() []string
+	publicRoster       *publicRoster
+	publicGossipLn     net.Listener
+	account            *accountStore
+	offlineAPI         http.HandlerFunc
+	pollOffline        func(context.Context) (int, error)
+	agentCAS           *cas.Store
+	auth               *agentAuth
+	csrf               string
+	staticMounts       map[string]bool
+	cfg                Config
+	sealer             sealer.Sealer
+	ident              *identity.NodeIdentity
+	mux                *transport.Mux
+	manager            *pluginhost.Manager
+	mailbox            *mailbox.Store
+	router             *routing.Router
+	shaper             *routing.IdleUploadShaper
+	netProf            transport.ConnectivityProfile
+	casStore           *cas.Store
+	casSwarm           *cas.SwarmFetcher
+	gateway            *gateway.Gateway
+	shell              *webui.Shell
+	ledger             *ledger.Service
+	fallback           *updater.FallbackClient
+	trust              *identity.TrustStore
+	community          *updater.IndexStore
+	official           *updater.OfficialIndexStore
+	revocations        *updater.RevocationStore
+	chunks             *updater.ChunkStore
+	slots              *updater.PluginSlotStore
+	started            time.Time
+	mu                 sync.RWMutex
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -306,6 +311,7 @@ func New(cfg Config) (*Node, error) {
 	}
 
 	m := &Node{
+		account:  openAccountStore(context.Background(), cfg.DataDir, seal, ident),
 		agentCAS: agentCAS,
 		webApps:  webapp.NewStore(filepath.Join(cfg.DataDir, "web-apps")),
 		auth:     auth, csrf: csrf, staticMounts: staticMounts,
@@ -479,6 +485,7 @@ func (d *Node) RunListener(ctx context.Context, ln net.Listener, wrap func(http.
 	}()
 	log.Printf("salp listening api=%s role=%s ipv6_gua=%v", ln.Addr().String(), d.cfg.Role, d.netProf.HasGlobalIPv6)
 	d.startSyncLoop(ctx)
+	d.startPublicGroupGossipLoop(ctx)
 	d.startOfflineLoop(ctx)
 	err := srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
@@ -497,7 +504,12 @@ func (d *Node) Close(ctx context.Context) error {
 	d.privateMux = nil
 	stopFabric := d.stopFabric
 	d.stopFabric = nil
+	publicGossipLn := d.publicGossipLn
+	d.publicGossipLn = nil
 	d.privateMu.Unlock()
+	if publicGossipLn != nil {
+		_ = publicGossipLn.Close()
+	}
 	crl.stopSync()
 	if privateMux != nil {
 		_ = privateMux.Close()
@@ -572,6 +584,12 @@ func (d *Node) consoleMux() http.Handler {
 	}
 	mux.HandleFunc("/apps/", d.handleWebApps)
 	mux.HandleFunc("/api/status", d.handleStatus)
+	mux.HandleFunc("/api/account", d.handleAccountStatus)
+	mux.HandleFunc("/api/account/create", d.handleAccountCreate)
+	mux.HandleFunc("/api/account/recover", d.handleAccountRecover)
+	mux.HandleFunc("/api/account/device/issue", d.handleAccountDeviceIssue)
+	mux.HandleFunc("/api/account/device/bind", d.handleAccountDeviceBind)
+	mux.HandleFunc("/api/account/device/revoke", d.handleAccountDeviceRevoke)
 	mux.HandleFunc("/api/settings", d.handleDesktopSettings)
 	mux.HandleFunc("/api/settings/autostart", d.handleDesktopSettings)
 	mux.HandleFunc("/api/capabilities", d.handleCapabilities)
@@ -628,6 +646,11 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	startFailure := d.privateStartFailure
 	fabricReady := d.fabric != nil
 	fabricIPv4 := d.fabricIPv4
+	var pubMembers []string
+	if fabricReady && d.publicGroupMembers != nil {
+		pubMembers = d.publicGroupMembers()
+	}
+	accountID, deviceName, _ := d.account.identityHint()
 	d.privateMu.Unlock()
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -637,8 +660,11 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{
 		"role":                  d.cfg.Role,
 		"peer_id":               d.ident.PeerID,
+		"account_id":            accountID,
+		"device_name":           deviceName,
 		"public_network":        fabricReady,
 		"public_group":          "public",
+		"public_group_members":  pubMembers,
 		"network":               name,
 		"joined":                joined,
 		"network_owner":         owner,

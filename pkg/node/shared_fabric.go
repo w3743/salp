@@ -262,6 +262,9 @@ func (d *Node) bootSharedFabric(cfg transport.GlobalMeshConfig) error {
 		cancel()
 		_ = backend.Close()
 	}
+	if d.ensurePublicGroup != nil {
+		d.ensurePublicGroup()
+	}
 	return nil
 }
 
