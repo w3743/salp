@@ -1,16 +1,20 @@
 package node
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +22,7 @@ import (
 	"github.com/w3743/salp/pkg/sealer"
 	"github.com/w3743/salp/pkg/transport"
 	"github.com/w3743/salp/pkg/transport/easytier"
+	"github.com/w3743/salp/plugins/tunnel"
 )
 
 func TestSharedFabricInvitationDoesNotCarryBootstrapOrPrivateMeshSecret(t *testing.T) {
@@ -231,6 +236,7 @@ func TestSharedFabricPrivateMembership(t *testing.T) {
 	if err := client.Ack(mailboxCtx, envelope.SlotID, envelope.EnvelopeID, token); err != nil {
 		t.Fatalf("after primary loss ack: %v", err)
 	}
+	checkSharedFabricTCPTunnel(t, owner, guest, stranger, target)
 
 }
 
@@ -331,5 +337,77 @@ func TestRemovedIsolatedFabricDoesNotSilentlyJoinPublicFabric(t *testing.T) {
 	}
 	if _, err := loadFabricSettings(t.Context(), cfg, n.sealer); err == nil || !strings.Contains(err.Error(), "isolation_key") {
 		t.Fatalf("old sealed desktop settings were not rejected: %v", err)
+	}
+}
+
+func checkSharedFabricTCPTunnel(t *testing.T, owner, guest, stranger *Node, target string) {
+	t.Helper()
+	var hits atomic.Int32
+	payload := bytes.Repeat([]byte{0x00, 0x5a, 0xff}, 4096)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		hits.Add(1)
+		if req.Method != http.MethodPost || req.URL.Path != "/echo" {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(req.Body, int64(len(payload))+1))
+		if err != nil || !bytes.Equal(body, payload) {
+			http.Error(w, "unexpected payload", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer backend.Close()
+
+	svc, err := tunnel.NewService(tunnel.Config{
+		Targets:   map[string]string{"echo": strings.TrimPrefix(backend.URL, "http://")},
+		Authorize: func(peer string) bool { return peer == guest.ident.PeerID },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.activeMux().RegisterProtocol(tunnel.ProtocolTunnel, svc.HandleStream); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	stream, err := tunnel.Client(ctx, guest.activeMux(), target, "echo")
+	if err != nil {
+		t.Fatalf("admitted member could not open TCP tunnel: %v", err)
+	}
+	defer stream.Close()
+	deadline, _ := ctx.Deadline()
+	if err := stream.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, backend.URL+"/echo", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := req.Write(stream); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(stream), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	got, err := io.ReadAll(io.LimitReader(res.Body, int64(len(payload))+1))
+	if err != nil || res.StatusCode != http.StatusOK || !bytes.Equal(got, payload) {
+		t.Fatalf("TCP tunnel changed application data: status=%d bytes=%d err=%v", res.StatusCode, len(got), err)
+	}
+	if s, err := tunnel.Client(ctx, guest.activeMux(), target, "unpublished"); err == nil {
+		_ = s.Close()
+		t.Fatal("TCP tunnel accepted an unpublished target")
+	}
+	if s, err := tunnel.Client(ctx, stranger.activeMux(), target, "echo"); err == nil {
+		_ = s.Close()
+		t.Fatal("TCP tunnel accepted a device in a different private network")
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("TCP tunnel rejections did not complete within deadline: %v", ctx.Err())
+	}
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("loopback service received %d requests; want exactly one", n)
 	}
 }

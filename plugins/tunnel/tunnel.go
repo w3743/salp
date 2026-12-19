@@ -80,8 +80,8 @@ func (s *Service) HandleStream(ctx context.Context, stream transport.Stream) err
 		_ = writeResponse(stream, response{OK: false, Error: "admission denied"})
 		return errors.New("tunnel: peer not admitted")
 	}
-	r := bufio.NewReaderSize(io.LimitReader(stream, 4096), 4096)
-	line, err := r.ReadBytes('\n')
+	r := bufio.NewReaderSize(stream, 4096)
+	line, err := r.ReadSlice('\n')
 	if err != nil {
 		return err
 	}
@@ -154,8 +154,8 @@ func Client(ctx context.Context, mux transport.StreamMux, peerID, target string)
 		_ = stream.Close()
 		return nil, err
 	}
-	r := bufio.NewReaderSize(io.LimitReader(stream, 4096), 4096)
-	line, err := r.ReadBytes('\n')
+	r := bufio.NewReaderSize(stream, 4096)
+	line, err := r.ReadSlice('\n')
 	if err != nil {
 		_ = stream.Close()
 		return nil, err
@@ -169,6 +169,7 @@ func Client(ctx context.Context, mux transport.StreamMux, peerID, target string)
 		_ = stream.Close()
 		return nil, fmt.Errorf("tunnel: remote error: %s", resp.Error)
 	}
+	// ReadSlice bounds the handshake without limiting the tunneled payload.
 	return &bufferedStream{Stream: stream, r: r}, nil
 }
 
