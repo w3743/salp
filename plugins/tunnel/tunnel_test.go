@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -75,15 +76,16 @@ func TestTunnelForwardAndAdmission(t *testing.T) {
 	}
 	defer stream.Close()
 	_ = stream.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := stream.Write([]byte("tunnel-data")); err != nil {
+	payload := bytes.Repeat([]byte("tunnel-data"), 1024)
+	if _, err := stream.Write(payload); err != nil {
 		t.Fatal(err)
 	}
-	buf := make([]byte, len("tunnel-data"))
+	buf := make([]byte, len(payload))
 	if _, err := io.ReadFull(stream, buf); err != nil {
 		t.Fatal(err)
 	}
-	if string(buf) != "tunnel-data" {
-		t.Fatalf("echo = %q", buf)
+	if !bytes.Equal(buf, payload) {
+		t.Fatal("tunnel changed the echoed payload")
 	}
 
 	// Unknown target is rejected.
