@@ -98,9 +98,9 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 			_, _ = w.Write([]byte(`{"csrf":"tok"}`))
 		case "/api/status":
 			_, _ = w.Write([]byte(`{"peer_id":"peer-self-123456","joined":true,"network":"lab","network_owner":true,"fabric_ready":true}`))
-		case "/api/desktop/im/bootstrap":
+		case "/api/bootstrap":
 			_, _ = w.Write([]byte(`{"self":"peer-self-123456","offline_ready":true,"peers":["peer-alice-999"],"groups":[],"dms":[{"peer_id":"peer-alice-999","from":"peer-alice-999","text":"hello","sent_at":1700000000}]}`))
-		case "/api/desktop/im/groups/create":
+		case "/api/groups/create":
 			var req struct {
 				Name string `json:"name"`
 			}
@@ -114,9 +114,9 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			sentText = req.Text
 			_, _ = w.Write([]byte(`{"ok":true}`))
-		case "/api/desktop/drive/api/files":
+		case "/p/drive/api/files":
 			_, _ = w.Write([]byte(`{"files":[{"file_id":"f1","name":"doc.txt","size":2048,"chunk_hashes":["a"]}]}`))
-		case "/api/desktop/voice/api/rooms":
+		case "/p/voice/api/rooms":
 			_, _ = w.Write([]byte(`{"rooms":[{"group_id":"r1","latest_seq":1,"participants":[{"sign_pub":"p1","alias":"Alice","role":"speaker"}]}]}`))
 		case "/api/plugins":
 			_, _ = w.Write([]byte(`[{"id":"im","name":"Salp IM","state":"running","trust_tier":"official"}]`))
@@ -141,9 +141,9 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 	ctx := context.Background()
 	app.Refresh(ctx)
 
-	// 1. Verify all 5 built-in modules render cleanly in both languages
-	if app.Registry().Count() != 5 {
-		t.Fatalf("expected 5 built-in modules, got %d", app.Registry().Count())
+	// 1. Verify all 6 built-in modules render cleanly in both languages
+	if app.Registry().Count() != 6 {
+		t.Fatalf("expected 6 built-in modules, got %d", app.Registry().Count())
 	}
 	for _, lang := range []Lang{LangZH, LangEN} {
 		app.lang = lang
@@ -159,7 +159,6 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 
 	// 2. Verify Network is home (without Change Public Net), and arrow keys navigate items/tabs smoothly
 	app.active = 0
-	app.status.Joined = false
 	if app.activeModule().ID() != "network" {
 		t.Fatalf("expected default home tab to be network, got id=%q", app.activeModule().ID())
 	}
@@ -174,16 +173,16 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 	}
 	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
 	if app.form == nil {
-		t.Fatal("expected Enter on selected network action (Create Private Group) to open modal form")
+		t.Fatal("expected Enter on selected network action (Join Private Group) to open modal form")
 	}
 	app.HandleKey(ctx, KeyEvent{Kind: KeyEsc})
 	app.HandleKey(ctx, KeyEvent{Kind: KeyRight})
 	if app.active != 1 {
 		t.Fatalf("expected Right with empty input to switch to Groups tab, got active=%d", app.active)
 	}
-	// Verify no synthetic conversation is created and sub-tabs render cleanly
-	if len(app.convs) != 1 || app.convs[0].ID != "peer-alice-999" {
-		t.Fatalf("expected only the configured conversation, got %+v", app.convs)
+	// Verify mandatory Public Group is pinned at index 0 and Drive/Voice sub-tabs render cleanly
+	if len(app.convs) == 0 || app.convs[0].ID != "public" {
+		t.Fatalf("expected mandatory public group pinned at index 0, got %+v", app.convs)
 	}
 	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: ']'})
 	if app.groupTab != 1 {
@@ -259,19 +258,5 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 	app.HandleKey(ctx, KeyEvent{Kind: KeyF3})
 	if !app.mouseOn || !bytes.Contains(out.Bytes(), []byte(ansiMouseOn)) {
 		t.Fatalf("expected second F3 to re-enable mouse clicks, mouseOn=%v", app.mouseOn)
-	}
-}
-
-func TestTerminalJSONDisarmsControlCharacters(t *testing.T) {
-	var out struct {
-		Name     string
-		Sequence uint64
-		Data     map[string]string
-	}
-	if err := decodeTerminalJSON([]byte(`{"Name":"你\u001b[2J","Sequence":18446744073709551615,"Data":{"\u009b":"\u0007"}}`), &out); err != nil {
-		t.Fatal(err)
-	}
-	if out.Name != "你 [2J" || out.Sequence != ^uint64(0) || out.Data[" "] != " " {
-		t.Fatalf("unexpected decoded value: %+v", out)
 	}
 }

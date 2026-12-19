@@ -26,6 +26,28 @@ import (
 const sharedFabricName = "salp-public-v1"
 const fabricSettingsLabel = "network/shared-fabric-v1"
 
+// DefaultPublicRelays lists the built-in EasyTier official public relay nodes
+// shipped in every release binary so desktop/TUI nodes auto-join the public fabric.
+var DefaultPublicRelays = []string{
+	"tcp://public.easytier.top:11010",
+	"tcp://public.easytier.cn:11010",
+}
+
+func publicRelays() []string {
+	if env := strings.TrimSpace(os.Getenv("SALP_PUBLIC_RELAYS")); env != "" {
+		var out []string
+		for _, part := range strings.Split(env, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				out = append(out, s)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return append([]string(nil), DefaultPublicRelays...)
+}
+
 var relayDNS = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 func validateRelayURI(raw string) (string, error) {
@@ -145,7 +167,7 @@ func loadFabricSettings(ctx context.Context, cfg Config, seal sealer.Sealer) (Co
 // Must hold privateMu. Deliberately separate from invitation parsing: no invitation
 // may make a desktop contact arbitrary relay addresses.
 func (d *Node) configureDesktopFabric(w http.ResponseWriter, r *http.Request) {
-	if d.cfg.Mode != "desktop" || d.fabric != nil || d.privateNet != nil || d.mux != nil {
+	if d.cfg.Mode != "desktop" || (d.fabric != nil && !d.fabricAuto) || d.privateNet != nil || d.mux != nil {
 		http.Error(w, "relay setup is only available before joining on an unconfigured desktop", 409)
 		return
 	}
@@ -162,6 +184,10 @@ func (d *Node) configureDesktopFabric(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
+	}
+	if d.fabric != nil && d.fabricAuto && d.stopFabric != nil {
+		d.stopFabric()
+		d.fabric, d.stopFabric = nil, nil
 	}
 	if err := d.bootSharedFabric(fabric); err != nil {
 		reportPrivateFailure(w, "fabric", "transport_failed", err)
@@ -180,6 +206,7 @@ func (d *Node) configureDesktopFabric(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keep physical bootstrap URLs separate from the generic operator config.
 	d.fabricIPv4 = f.IPv4
+	d.fabricAuto = false
 	writeJSON(w, map[string]any{"configured": true})
 }
 
@@ -234,6 +261,9 @@ func (d *Node) bootSharedFabric(cfg transport.GlobalMeshConfig) error {
 	d.stopFabric = func() {
 		cancel()
 		_ = backend.Close()
+	}
+	if d.ensurePublicGroup != nil {
+		d.ensurePublicGroup()
 	}
 	return nil
 }

@@ -27,6 +27,14 @@ func (d *Node) configureOfflineIM(bundle *builtinBundle) error {
 	}
 	if svc != nil {
 		d.imWorkspace = http.HandlerFunc(svc.ServeTerminal)
+		d.ensurePublicGroup = func(members ...string) { svc.EnsurePublicGroup(members...) }
+		d.publicGroupMembers = svc.PublicGroupMembers
+		d.privateMu.Lock()
+		fabricReady := d.fabric != nil
+		d.privateMu.Unlock()
+		if fabricReady {
+			d.ensurePublicGroup()
+		}
 	}
 	if d.cfg.OfflineContactsFile == "" && len(d.cfg.OfflineMailboxPeers) == 0 {
 		if svc != nil {

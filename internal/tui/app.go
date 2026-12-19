@@ -3,15 +3,20 @@ package tui
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/w3743/salp/pkg/desktop"
+	"github.com/w3743/salp/pkg/node"
 )
 
 // ANSI styling constants (256-color safe across Windows Terminal, macOS, Linux, SSH).
@@ -73,20 +78,23 @@ type App struct {
 	width    int
 	height   int
 
-	connected  bool
-	status     NodeStatus
-	imState    IMBootstrap
-	convs      []Conversation
-	sentLocal  map[string][]IMMessage
-	msgScroll  int
-	driveFiles []DriveFile
-	voiceRooms []VoiceRoom
-	plugins    []PluginInfo
-	balances   map[string]int64
-	traffic    map[string]any
-	netgrade   map[string]any
-	tokens     []TokenInfo
-	lastOutput string
+	connected        bool
+	status           NodeStatus
+	imState          IMBootstrap
+	convs            []Conversation
+	sentLocal        map[string][]IMMessage
+	msgScroll        int
+	driveFiles       []DriveFile
+	voiceRooms       []VoiceRoom
+	plugins          []PluginInfo
+	balances         map[string]int64
+	traffic          map[string]any
+	netgrade         map[string]any
+	tokens           []TokenInfo
+	account          AccountStatus
+	lastRecoveryCode string
+	lastAccountOut   string
+	lastOutput       string
 
 	input    []rune
 	cursor   int
@@ -103,6 +111,102 @@ type App struct {
 	toastErr bool
 	toastAt  time.Time
 	quit     bool
+}
+
+// Run is the CLI entry point for `salp tui`.
+func Run(args []string) int {
+	fs := flag.NewFlagSet("salp tui", flag.ContinueOnError)
+	apiURL := fs.String("api", "", "local node API URL (default auto-discover or http://127.0.0.1:8848)")
+	token := fs.String("token", "", "optional local API bearer token")
+	langFlag := fs.String("lang", "", "UI language: zh or en")
+	noAutoNode := fs.Bool("no-autostart", false, "do not auto-start an embedded local node when none is running")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	client, err := NewClient(*apiURL, *token)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "salp tui:", err)
+		return 2
+	}
+	if *apiURL == "" && !*noAutoNode {
+		probeCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+		_, probeErr := client.Status(probeCtx)
+		cancel()
+		if probeErr != nil {
+			if embeddedURL, stopNode, startErr := startEmbeddedNode(); startErr == nil {
+				defer stopNode()
+				if c2, cErr := NewClient(embeddedURL, *token); cErr == nil {
+					client = c2
+				}
+			}
+		}
+	}
+	app := NewApp(client, os.Stdout, DetectLang(*langFlag))
+	if err := app.RunLoop(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, "salp tui:", err)
+		return 1
+	}
+	return 0
+}
+
+func startEmbeddedNode() (string, func(), error) {
+	cfg, err := node.LoadConfig("")
+	if err != nil {
+		return "", nil, err
+	}
+	cfg.Mode = "desktop"
+	cfg.DataDir = filepath.Join(filepath.Dir(cfg.DataDir), "desktop")
+	cfg.Role = "leaf"
+	cfg.AutoPublicFabric = true
+	addr := cfg.Listen
+	if addr == "" {
+		addr = fmt.Sprintf("127.0.0.1:%d", cfg.APIPort)
+	}
+	ln, instance, err := desktop.Prepare(cfg.DataDir, addr, true)
+	if err != nil {
+		return "", nil, err
+	}
+	if ln == nil {
+		return instance.URL(), func() {}, nil
+	}
+	lock, err := desktop.LockProfile(cfg.DataDir)
+	if err != nil {
+		_ = ln.Close()
+		return "", nil, err
+	}
+	cfg.Listen = ln.Addr().String()
+	d, err := node.New(cfg)
+	if err != nil {
+		_ = lock.Close()
+		_ = ln.Close()
+		return "", nil, err
+	}
+	if err := instance.Save(cfg.DataDir); err != nil {
+		_ = d.Close(context.Background())
+		_ = lock.Close()
+		_ = ln.Close()
+		return "", nil, err
+	}
+	nodeCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = d.RunListener(nodeCtx, ln, nil)
+	}()
+	stop := func() {
+		cancel()
+		_ = d.Close(context.Background())
+		_ = ln.Close()
+		_ = lock.Close()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return instance.URL(), stop, nil
 }
 
 // NewApp constructs a testable, extensible TUI App with all built-in modules registered.
@@ -176,14 +280,13 @@ func (a *App) RunLoop(parentCtx context.Context) error {
 				return
 			}
 			for _, ev := range decodeKeys(buf[:n]) {
-				select {
-				case keyCh <- ev:
-				case <-ctx.Done():
-					return
-				}
+				keyCh <- ev
 			}
 		}
 	}()
+
+	imNotify := make(chan struct{}, 4)
+	go a.client.WatchIMEvents(ctx, imNotify)
 
 	ticker := time.NewTicker(4 * time.Second)
 	defer ticker.Stop()
@@ -199,6 +302,9 @@ func (a *App) RunLoop(parentCtx context.Context) error {
 				return nil
 			}
 			a.HandleKey(ctx, ev)
+			a.Render()
+		case <-imNotify:
+			a.refreshIM(ctx)
 			a.Render()
 		case <-ticker.C:
 			a.Refresh(ctx)
@@ -275,12 +381,51 @@ func (a *App) rebuildConversations() {
 	}
 
 	convs := make([]Conversation, 0, len(dmMap)+len(a.imState.Groups)+2)
+	hasPublic := false
+	hasNetGroup := false
 	for _, g := range a.imState.Groups {
+		members := g.Members
+		if g.GroupID == "public" {
+			hasPublic = true
+			if len(a.status.PublicGroupMembers) > 0 {
+				seen := make(map[string]bool, len(members)+len(a.status.PublicGroupMembers))
+				merged := make([]string, 0, len(members)+len(a.status.PublicGroupMembers))
+				for _, id := range members {
+					if id != "" && !seen[id] {
+						seen[id] = true
+						merged = append(merged, id)
+					}
+				}
+				for _, id := range a.status.PublicGroupMembers {
+					if id != "" && !seen[id] {
+						seen[id] = true
+						merged = append(merged, id)
+					}
+				}
+				sort.Strings(merged)
+				members = merged
+			}
+		}
+		if a.status.Network != "" && (g.GroupID == a.status.Network || g.Name == a.status.Network) {
+			hasNetGroup = true
+		}
 		msgs := append([]IMMessage{}, g.Messages...)
 		sort.Slice(msgs, func(i, j int) bool { return msgs[i].SentAt < msgs[j].SentAt })
 		convs = append(convs, Conversation{
 			Key: "group:" + g.GroupID, ID: g.GroupID, Kind: "group",
-			Name: g.Name, Epoch: g.Epoch, Members: g.Members, Online: a.connected, Messages: msgs,
+			Name: g.Name, Epoch: g.Epoch, Members: members, Online: a.connected, Messages: msgs,
+		})
+	}
+	if !hasPublic {
+		convs = append(convs, Conversation{
+			Key: "group:public", ID: "public", Kind: "group",
+			Name: "Public", Epoch: 1, Members: append([]string(nil), a.status.PublicGroupMembers...), Online: a.connected,
+		})
+	}
+	if a.status.Joined && a.status.Network != "" && !hasNetGroup {
+		convs = append(convs, Conversation{
+			Key: "group:" + a.status.Network, ID: a.status.Network, Kind: "group",
+			Name: a.status.Network, Epoch: 1, Online: a.connected,
 		})
 	}
 	for _, c := range dmMap {
@@ -288,10 +433,13 @@ func (a *App) rebuildConversations() {
 		convs = append(convs, *c)
 	}
 	convRank := func(c Conversation) int {
-		if c.Kind == "group" {
+		if c.Kind == "group" && c.ID == "public" {
 			return 0
 		}
-		return 1
+		if c.Kind == "group" {
+			return 1
+		}
+		return 2
 	}
 	sort.Slice(convs, func(i, j int) bool {
 		ri, rj := convRank(convs[i]), convRank(convs[j])

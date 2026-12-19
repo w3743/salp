@@ -102,3 +102,38 @@ func TestServiceRatchetDMStreamAndGroupInvite(t *testing.T) {
 		t.Fatalf("terminal state status=%d body=%s", state.Code, state.Body.String())
 	}
 }
+
+func TestPublicGroupSharedKeyAndMembership(t *testing.T) {
+	alice := NewService(nil)
+	bob := NewService(nil)
+
+	epoch, ct, err := alice.SealGroupMessage(PublicGroupID, "alice", "hello everyone")
+	if err != nil {
+		t.Fatalf("seal public message: %v", err)
+	}
+	pt, err := bob.OpenGroupMessage(PublicGroupID, epoch, "alice", ct)
+	if err != nil || pt != "hello everyone" {
+		t.Fatalf("bob failed to open public message: pt=%q err=%v", pt, err)
+	}
+
+	alice.EnsurePublicGroup("peer-b", "peer-a", "peer-b", "")
+	got := alice.PublicGroupMembers()
+	if len(got) != 2 || got[0] != "peer-a" || got[1] != "peer-b" {
+		t.Fatalf("unexpected public group members: %v", got)
+	}
+
+	// Ensure a signed invite cannot overwrite the built-in public group.
+	ownerPub, ownerPriv, _ := ed25519.GenerateKey(rand.Reader)
+	fakeKey := make([]byte, 32)
+	_, _ = rand.Read(fakeKey)
+	digest := sha256.Sum256([]byte(fmt.Sprintf("GRPINV:%s:%d:%d:%s:%s", PublicGroupID, 2, 2, "hijack", "bob")))
+	inv := GroupInvite{
+		GroupID: PublicGroupID, Name: "Hijack", Epoch: 2, Seq: 2, EventID: "hijack",
+		OwnerPub:  base64.RawURLEncoding.EncodeToString(ownerPub),
+		TargetPub: "bob", EpochKey: base64.RawURLEncoding.EncodeToString(fakeKey),
+		Sig: base64.RawURLEncoding.EncodeToString(ed25519.Sign(ownerPriv, digest[:])),
+	}
+	if err := bob.acceptGroupInvite(inv); err == nil {
+		t.Fatal("expected public group overwrite invite to be rejected")
+	}
+}

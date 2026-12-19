@@ -26,6 +26,23 @@ import (
 	"github.com/w3743/salp/pkg/pluginhost/pb"
 )
 
+const (
+	// PublicGroupID is the built-in public group every node connected to the
+	// public network automatically joins.
+	PublicGroupID   = "public"
+	PublicGroupName = "Public"
+)
+
+// PublicGroupEpochKey returns the deterministic 32-byte key shared by all
+// devices in the public network's built-in public group. Private groups keep
+// random epoch keys and MLS/signed-invite authorization.
+func PublicGroupEpochKey() []byte {
+	sum := sha256.Sum256([]byte("salp-public-group-v1"))
+	out := make([]byte, len(sum))
+	copy(out, sum[:])
+	return out
+}
+
 // StreamFrame is the wire packet exchanged on /salp/official/im/1.0 and
 // /salp/official/group/1.0 streams.
 type StreamFrame struct {
@@ -131,9 +148,10 @@ type Service struct {
 	viewers  chan struct{}
 }
 
-// NewService creates an official IM & Group plugin service.
+// NewService creates an official IM & Group plugin service and ensures
+// the mandatory public group is joined on startup.
 func NewService(ident *identity.NodeIdentity) *Service {
-	return &Service{
+	s := &Service{
 		ident:    ident,
 		sessions: make(map[string]*RatchetSession),
 		noise:    make(map[string]*NoiseSession),
@@ -142,6 +160,93 @@ func NewService(ident *identity.NodeIdentity) *Service {
 		changed:  make(chan struct{}),
 		viewers:  make(chan struct{}, 8),
 	}
+	s.EnsurePublicGroup()
+	return s
+}
+
+// EnsurePublicGroup guarantees the built-in public group exists with the
+// shared deterministic key and contains this node plus all supplied member IDs.
+func (s *Service) EnsurePublicGroup(members ...string) *GroupState {
+	key := PublicGroupEpochKey()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, exists := s.groups[PublicGroupID]
+	changed := false
+	if !exists {
+		g = &GroupState{
+			GroupID:   PublicGroupID,
+			Name:      PublicGroupName,
+			OwnerID:   PublicGroupID,
+			Epoch:     1,
+			Seq:       1,
+			EpochKey:  key,
+			Members:   make(map[string]bool),
+			SeenIDs:   make(map[string]bool),
+			CreatedAt: time.Now().Unix(),
+		}
+		s.groups[PublicGroupID] = g
+		changed = true
+	} else {
+		if g.Name == "" {
+			g.Name = PublicGroupName
+			changed = true
+		}
+		if g.OwnerID == "" {
+			g.OwnerID = PublicGroupID
+			changed = true
+		}
+		if g.Epoch == 0 {
+			g.Epoch = 1
+			changed = true
+		}
+		if g.Seq == 0 {
+			g.Seq = 1
+			changed = true
+		}
+		if len(g.EpochKey) != len(key) || string(g.EpochKey) != string(key) {
+			g.EpochKey = key
+			changed = true
+		}
+		if g.Members == nil {
+			g.Members = make(map[string]bool)
+		}
+		if g.SeenIDs == nil {
+			g.SeenIDs = make(map[string]bool)
+		}
+	}
+	if s.ident != nil && s.ident.PeerID != "" && !g.Members[s.ident.PeerID] {
+		g.Members[s.ident.PeerID] = true
+		changed = true
+	}
+	for _, m := range members {
+		m = strings.TrimSpace(m)
+		if m != "" && !g.Members[m] {
+			g.Members[m] = true
+			changed = true
+		}
+	}
+	if changed {
+		s.notifyLocked()
+	}
+	return g
+}
+
+// PublicGroupMembers returns the sorted member IDs of the built-in public group.
+func (s *Service) PublicGroupMembers() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g, ok := s.groups[PublicGroupID]
+	if !ok || len(g.Members) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(g.Members))
+	for id, ok := range g.Members {
+		if ok && id != "" {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (s *Service) Manifest() *pb.PluginManifest { return Manifest() }
@@ -576,6 +681,9 @@ func (s *Service) handleFrame(frame StreamFrame) map[string]any {
 }
 
 func (s *Service) acceptGroupInvite(inv GroupInvite) error {
+	if inv.GroupID == PublicGroupID {
+		return errors.New("im: cannot overwrite built-in public group")
+	}
 	ownerBytes, err := base64.RawURLEncoding.DecodeString(inv.OwnerPub)
 	if err != nil || len(ownerBytes) != ed25519.PublicKeySize {
 		return errors.New("im: invalid invite owner pubkey")

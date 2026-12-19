@@ -25,6 +25,7 @@ import (
 // replica placement plan.
 type FileRecord struct {
 	FileID      string              `json:"file_id"`
+	GroupID     string              `json:"group_id,omitempty"`
 	Name        string              `json:"name"`
 	Size        int64               `json:"size"`
 	SHA256      string              `json:"sha256"`
@@ -69,6 +70,11 @@ func (s *Service) SetRelays(relays []string) {
 // StoreFile splits data into content-addressed chunks, verifies hashes, builds
 // a deterministic multi-relay replica plan, and stores the file record.
 func (s *Service) StoreFile(rawName string, data []byte, replicasPerChunk int) (FileRecord, error) {
+	return s.StoreGroupFile("", rawName, data, replicasPerChunk)
+}
+
+// StoreGroupFile stores a file scoped to a specific group/network ID.
+func (s *Service) StoreGroupFile(groupID, rawName string, data []byte, replicasPerChunk int) (FileRecord, error) {
 	if len(data) == 0 {
 		return FileRecord{}, errors.New("drive: empty file")
 	}
@@ -92,6 +98,7 @@ func (s *Service) StoreFile(rawName string, data []byte, replicasPerChunk int) (
 	}
 	rec := FileRecord{
 		FileID:      fileID,
+		GroupID:     strings.TrimSpace(groupID),
 		Name:        name,
 		Size:        int64(len(data)),
 		SHA256:      fileID,
@@ -129,13 +136,21 @@ func (s *Service) ReadFile(fileID string) (FileRecord, []byte, error) {
 	return rec, out, err
 }
 
-// ListFiles returns stored file records sorted by creation time.
+// ListFiles returns all stored file records.
 func (s *Service) ListFiles() []FileRecord {
+	return s.ListGroupFiles("")
+}
+
+// ListGroupFiles returns stored file records scoped to groupID (empty returns all).
+func (s *Service) ListGroupFiles(groupID string) []FileRecord {
+	groupID = strings.TrimSpace(groupID)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]FileRecord, 0, len(s.files))
 	for _, f := range s.files {
-		out = append(out, f)
+		if groupID == "" || f.GroupID == groupID || (groupID == "public" && f.GroupID == "") {
+			out = append(out, f)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].FileID < out[j].FileID })
 	return out
@@ -256,9 +271,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/api/files" && r.Method == http.MethodGet:
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"files": s.ListFiles()})
+		_ = json.NewEncoder(w).Encode(map[string]any{"files": s.ListGroupFiles(r.URL.Query().Get("group_id"))})
 	case path == "/api/upload" && r.Method == http.MethodPost:
 		var req struct {
+			GroupID    string `json:"group_id"`
 			Name       string `json:"name"`
 			DataBase64 string `json:"data_base64"`
 			Replicas   int    `json:"replicas"`
@@ -275,7 +291,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if req.Replicas <= 0 {
 			req.Replicas = 2
 		}
-		rec, err := s.StoreFile(req.Name, data, req.Replicas)
+		rec, err := s.StoreGroupFile(req.GroupID, req.Name, data, req.Replicas)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
