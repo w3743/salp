@@ -1,4 +1,3 @@
-/bin/bash: line 611: gofmt: command not found
 package tui
 
 import (
