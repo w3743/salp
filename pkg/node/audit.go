@@ -30,6 +30,9 @@ func (d *Node) auditEvent(g grant, scope, method, p string, status int, t time.D
 	if st, err := os.Stat(f); err == nil && st.Size() >= 2<<20 {
 		_ = os.Rename(f, f+".1")
 	}
+	if idx := strings.IndexByte(p, '?'); idx >= 0 {
+		p = p[:idx]
+	}
 	if strings.HasPrefix(p, "/api/cas/") {
 		p = "/api/cas/{sha256}"
 	}
@@ -49,6 +52,10 @@ func (d *Node) auditEvent(g grant, scope, method, p string, status int, t time.D
 func (d *Node) handleAudit(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
 		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if d.auth == nil {
+		writeJSON(w, []auditRecord{})
 		return
 	}
 	a := d.auth
