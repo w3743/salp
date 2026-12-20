@@ -5,6 +5,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -102,5 +105,48 @@ func TestDriveStore3MiBRestartAndIntegrity(t *testing.T) {
 	}
 	if len(afterDelete.ListFiles()) != 0 {
 		t.Fatalf("expected deleted file to stay absent after restart: %+v", afterDelete.ListFiles())
+	}
+}
+
+func TestDriveHTTPGroupGuardAndConfirmReplica(t *testing.T) {
+	dir := t.TempDir()
+	svc := NewService(nil)
+	if err := svc.ConfigureStore(dir); err != nil {
+		t.Fatalf("ConfigureStore: %v", err)
+	}
+	rec, err := svc.StoreGroupFile("priv-group", "secret.txt", []byte("private-payload"), 1)
+	if err != nil {
+		t.Fatalf("StoreGroupFile: %v", err)
+	}
+
+	// Missing or mismatched group_id must be denied with 403.
+	rr := httptest.NewRecorder()
+	svc.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/p/drive/api/download?file_id="+rec.FileID, nil))
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without group_id, got %d", rr.Code)
+	}
+	rr = httptest.NewRecorder()
+	svc.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/p/drive/api/download?file_id="+rec.FileID+"&group_id=other", nil))
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 with wrong group_id, got %d", rr.Code)
+	}
+
+	// Matching group_id succeeds.
+	rr = httptest.NewRecorder()
+	svc.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/p/drive/api/download?file_id="+rec.FileID+"&group_id=priv-group", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 with matching group_id, got %d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// Confirm replica via HTTP and verify LocalSaved/ConfirmedPeers separation.
+	body, _ := json.Marshal(map[string]string{"file_id": rec.FileID, "peer_id": "peer-C"})
+	rr = httptest.NewRecorder()
+	svc.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/p/drive/api/confirm_replica", bytes.NewReader(body)))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 on confirm_replica, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	files := svc.ListGroupFiles("priv-group")
+	if len(files) != 1 || !files[0].LocalSaved || len(files[0].ConfirmedPeers) != 1 || files[0].ConfirmedPeers[0] != "peer-C" {
+		t.Fatalf("unexpected file status after confirm_replica: %+v", files)
 	}
 }

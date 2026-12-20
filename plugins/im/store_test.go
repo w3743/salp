@@ -1,7 +1,11 @@
 package im
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -132,5 +136,56 @@ func TestMessageStoreBidirectional100RestartReconcile(t *testing.T) {
 				t.Fatalf("%s: sequence gap for %s: expected %d got %d", tc.name, m.Sender, seqCount[m.Sender], m.Seq)
 			}
 		}
+	}
+}
+
+func TestIMServiceStoreHTTPEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	svc := NewService(nil)
+
+	// Unconfigured store returns 503.
+	rr := httptest.NewRecorder()
+	svc.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/p/im/api/store/messages?conv_id=g1", nil))
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 before ConfigureStore, got %d", rr.Code)
+	}
+
+	if err := svc.ConfigureStore(dir); err != nil {
+		t.Fatalf("ConfigureStore: %v", err)
+	}
+	msg, err := svc.Store().RecordOutgoing("g1", "peer-A", "hello persisted")
+	if err != nil {
+		t.Fatalf("RecordOutgoing: %v", err)
+	}
+
+	// Retry endpoint shows unacked outgoing message.
+	rr = httptest.NewRecorder()
+	svc.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/p/im/api/store/retries", nil))
+	if rr.Code != http.StatusOK || !bytes.Contains(rr.Body.Bytes(), []byte(msg.MessageID)) {
+		t.Fatalf("expected retry list to include %s, got code=%d body=%s", msg.MessageID, rr.Code, rr.Body.String())
+	}
+
+	// ACK endpoint confirms the message.
+	body, _ := json.Marshal(map[string]string{"message_id": msg.MessageID})
+	rr = httptest.NewRecorder()
+	svc.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/p/im/api/store/ack", bytes.NewReader(body)))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 on ack, got %d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// Restart service with same directory and verify via HTTP GET.
+	restarted := NewService(nil)
+	if err := restarted.ConfigureStore(dir); err != nil {
+		t.Fatalf("restarted ConfigureStore: %v", err)
+	}
+	rr = httptest.NewRecorder()
+	restarted.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/p/im/api/store/messages?conv_id=g1", nil))
+	var resp struct {
+		OK             bool                `json:"ok"`
+		ConfirmedCount int                 `json:"confirmed_count"`
+		Messages       []PersistentMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || !resp.OK || resp.ConfirmedCount != 1 || len(resp.Messages) != 1 {
+		t.Fatalf("unexpected HTTP messages after restart: err=%v body=%s", err, rr.Body.String())
 	}
 }

@@ -162,3 +162,27 @@ func TestTryListenWithFallback(t *testing.T) {
 		t.Fatalf("expected ErrAutoListenExhausted, got %v", err)
 	}
 }
+
+func TestSharedFabricConfigWithPort(t *testing.T) {
+	cfg := Config{
+		SharedFabricIPv4:   "100.64.10.2",
+		SharedFabricListen: true,
+	}
+	def, err := cfg.sharedFabricConfig()
+	if err != nil {
+		t.Fatalf("sharedFabricConfig: %v", err)
+	}
+	if len(def.Listeners) != 1 || def.Listeners[0] != "tcp://0.0.0.0:11010" {
+		t.Fatalf("expected default listener 11010, got %+v", def.Listeners)
+	}
+	alt, err := cfg.sharedFabricConfigWithPort(11011)
+	if err != nil {
+		t.Fatalf("sharedFabricConfigWithPort(11011): %v", err)
+	}
+	if len(alt.Listeners) != 1 || alt.Listeners[0] != "tcp://0.0.0.0:11011" {
+		t.Fatalf("expected fallback listener 11011, got %+v", alt.Listeners)
+	}
+	if _, err := cfg.sharedFabricConfigWithPort(0); err == nil {
+		t.Fatal("expected error for zero listen port")
+	}
+}

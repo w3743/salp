@@ -139,6 +139,7 @@ type Service struct {
 	mu       sync.RWMutex
 	ident    *identity.NodeIdentity
 	offline  *offlineInbox
+	store    *MessageStore
 	sessions map[string]*RatchetSession
 	noise    map[string]*NoiseSession
 	groups   map[string]*GroupState
@@ -728,6 +729,27 @@ func (s *Service) acceptGroupInvite(inv GroupInvite) error {
 	return nil
 }
 
+// ConfigureStore attaches a durable on-disk MessageStore to the IM service so
+// sequenced messages, ACKs, and retry queues survive process restarts.
+func (s *Service) ConfigureStore(dir string) error {
+	store, err := OpenMessageStore(dir)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.store = store
+	s.notifyLocked()
+	s.mu.Unlock()
+	return nil
+}
+
+// Store returns the attached durable MessageStore, or nil if persistence is not enabled.
+func (s *Service) Store() *MessageStore {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.store
+}
+
 // ServeHTTP serves the official IM & Group plugin workspace mounted at /p/im/.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/p/im")
@@ -781,6 +803,44 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeIMJSON(w, map[string]any{"ok": true, "epoch": ep, "cipher": ct})
+	case path == "/api/store/messages" && r.Method == http.MethodGet:
+		store := s.Store()
+		if store == nil {
+			http.Error(w, "message store not configured", http.StatusServiceUnavailable)
+			return
+		}
+		convID := r.URL.Query().Get("conv_id")
+		msgs := store.Messages(convID)
+		writeIMJSON(w, map[string]any{
+			"ok":              true,
+			"messages":        msgs,
+			"confirmed_count": store.ConfirmedCount(convID),
+		})
+	case path == "/api/store/retries" && r.Method == http.MethodGet:
+		store := s.Store()
+		if store == nil {
+			http.Error(w, "message store not configured", http.StatusServiceUnavailable)
+			return
+		}
+		writeIMJSON(w, map[string]any{"ok": true, "pending": store.PendingRetries(3)})
+	case path == "/api/store/ack" && r.Method == http.MethodPost:
+		store := s.Store()
+		if store == nil {
+			http.Error(w, "message store not configured", http.StatusServiceUnavailable)
+			return
+		}
+		var req struct {
+			MessageID string `json:"message_id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil || strings.TrimSpace(req.MessageID) == "" {
+			http.Error(w, "invalid ack json", http.StatusBadRequest)
+			return
+		}
+		if err := store.Ack(req.MessageID); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeIMJSON(w, map[string]any{"ok": true})
 	default:
 		http.NotFound(w, r)
 	}

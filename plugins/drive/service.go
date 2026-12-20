@@ -351,12 +351,32 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
+		reqGroup := strings.TrimSpace(r.URL.Query().Get("group_id"))
+		if rec.GroupID != "" && rec.GroupID != "public" && reqGroup != rec.GroupID {
+			http.Error(w, "forbidden: group mismatch", http.StatusForbidden)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":          true,
 			"file":        rec,
 			"data_base64": base64.StdEncoding.EncodeToString(data),
 		})
+	case path == "/api/confirm_replica" && r.Method == http.MethodPost:
+		var req struct {
+			FileID string `json:"file_id"`
+			PeerID string `json:"peer_id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+			http.Error(w, "invalid confirm json", http.StatusBadRequest)
+			return
+		}
+		if err := s.MarkReplicaConfirmed(req.FileID, req.PeerID); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	case path == "/api/delete" && r.Method == http.MethodPost:
 		var req struct {
 			FileID string `json:"file_id"`
