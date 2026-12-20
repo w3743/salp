@@ -76,7 +76,7 @@ func TestGroupArrowFocusAndScrollablePanes(t *testing.T) {
 	if app.selectedIndex("chat") != 0 {
 		t.Fatal("Up at top should not wrap")
 	}
-	for i := 0; i < 15; i++ {
+	for i := 0; i < 10; i++ {
 		press(app, KeyDown)
 	}
 	app.Render()
@@ -107,5 +107,77 @@ func TestGroupArrowFocusAndScrollablePanes(t *testing.T) {
 	press(app, KeyLeft, KeyUp)
 	if app.chatFocus != chatCompose || app.cursor != 1 || app.selectedIndex("chat") != 9 || string(app.input) != "ab" {
 		t.Fatal("editing must not move the selected conversation")
+	}
+}
+
+func TestChatVerticalLayerNavigation(t *testing.T) {
+	var out bytes.Buffer
+	app := NewApp(nil, &out, LangZH)
+	app.width, app.height = 100, 28
+	chatIdx := app.Registry().IndexByID("chat")
+	app.active = chatIdx
+	app.chatFocus = chatConversations
+	app.convs = []Conversation{
+		{ID: "public", Key: "group:public", Name: "公共群", Kind: "group", Messages: []IMMessage{{Text: "hi"}}},
+		{ID: "g2", Key: "group:g2", Name: "测试群", Kind: "group"},
+	}
+	app.driveFiles = []DriveFile{{FileID: "f1", GroupID: "public", Name: "a.txt", Size: 10}}
+
+	// At top of conversations, Up ascends to top bar; Right switches top-level module; Left returns.
+	press(app, KeyUp)
+	if app.chatFocus != chatTopBar {
+		t.Fatalf("expected Up at conversation 0 to enter chatTopBar, got %v", app.chatFocus)
+	}
+	app.Render()
+	if !strings.Contains(out.String(), "▸群") {
+		t.Fatalf("expected top bar active tab focus marker ▸群, got:\n%s", out.String())
+	}
+	press(app, KeyRight)
+	if app.active != chatIdx+1 {
+		t.Fatalf("expected Right on chatTopBar to switch to next module, active=%d want=%d", app.active, chatIdx+1)
+	}
+	app.active = chatIdx
+	app.chatFocus = chatTopBar
+	press(app, KeyDown)
+	if app.chatFocus != chatConversations {
+		t.Fatalf("expected Down on chatTopBar to enter chatConversations, got %v", app.chatFocus)
+	}
+
+	// In Drive at row 0, Up ascends to chatSubTabs; Right switches to Voice keeping focus on chatSubTabs.
+	app.selectChatTab(1)
+	app.driveSel = 0
+	press(app, KeyUp)
+	if app.chatFocus != chatSubTabs {
+		t.Fatalf("expected Up at driveSel 0 to enter chatSubTabs, got %v", app.chatFocus)
+	}
+	press(app, KeyRight)
+	if app.groupTab != 2 || app.chatFocus != chatSubTabs {
+		t.Fatalf("expected Right on chatSubTabs to switch to Voice while staying on chatSubTabs, tab=%d focus=%v", app.groupTab, app.chatFocus)
+	}
+	out.Reset()
+	app.Render()
+	if !strings.Contains(out.String(), "▸") {
+		t.Fatalf("expected sub-tab focus marker in rendered chat view")
+	}
+	// Up from chatSubTabs reaches chatTopBar; Down enters conversations.
+	press(app, KeyUp)
+	if app.chatFocus != chatTopBar {
+		t.Fatalf("expected Up on chatSubTabs to reach chatTopBar, got %v", app.chatFocus)
+	}
+	press(app, KeyDown)
+	if app.chatFocus != chatConversations {
+		t.Fatalf("expected Down on chatTopBar to enter chatConversations, got %v", app.chatFocus)
+	}
+
+	// In Messages at msgScroll 0, Down enters chatCompose; Up with empty input returns to chatContent.
+	app.selectChatTab(0)
+	app.msgScroll = 0
+	press(app, KeyDown)
+	if app.chatFocus != chatCompose {
+		t.Fatalf("expected Down at bottom of Messages to enter chatCompose, got %v", app.chatFocus)
+	}
+	press(app, KeyUp)
+	if app.chatFocus != chatContent {
+		t.Fatalf("expected Up from empty chatCompose to return to chatContent, got %v", app.chatFocus)
 	}
 }

@@ -101,6 +101,9 @@ jobs:
             python3 -c 'import json,sys; a,b=(json.load(open(x)) for x in sys.argv[1:]); assert a["sequence"] == b["sequence"] and a["core_version"] == b["core_version"] and a["artifacts"] == b["artifacts"], "signed manifest does not match built artifacts"' dist/unsigned.json mirror-site/official-fallback-v2.json
           fi
 
+          cp scripts/install.ps1 mirror-site/install.ps1
+          cp scripts/install.sh mirror-site/install.sh
+          chmod +x mirror-site/install.sh
           touch mirror-site/.nojekyll
           cat > mirror-site/index.html <<EOF
           <!doctype html>
@@ -119,6 +122,8 @@ jobs:
             <h1>樽海鞘（Salp）带外应急更新镜像</h1>
             <p>当前镜像版本：<code>${REL_VER}</code>（Tag: <code>${REL_TAG}</code>，Sequence: <code>${REL_SEQ}</code>）</p>
             <ul>
+              <li><a href="./install.ps1">install.ps1</a>（Windows PowerShell 一行安装脚本）</li>
+              <li><a href="./install.sh">install.sh</a>（Linux / macOS 一行安装脚本）</li>
               <li><a href="./official-fallback-v2.json">official-fallback-v2.json</a>（应急更新索引清单）</li>
               <li><a href="https://github.com/${REPO}/releases/tag/${REL_TAG}">GitHub Releases 制品与 SHA256SUMS</a></li>
               <li>CAS WebSeed 根目录：<code>./cas/&lt;sha256&gt;</code></li>

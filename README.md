@@ -21,6 +21,30 @@
 | [`deploy/`](deploy/) | Docker 与 systemd 部署模板 |
 | [`docs/`](docs/) | 架构状态、路由策略、发布与外部托管说明 |
 
+## 快速安装
+
+### 一行命令行安装（推荐，自动校验 SHA-256 并注册全局命令）
+
+- **Windows（PowerShell）**：
+
+```powershell
+irm https://w3743.github.io/salp/install.ps1 | iex
+```
+
+- **Linux / macOS**：
+
+```sh
+curl -fsSL https://w3743.github.io/salp/install.sh | sh
+```
+
+### 直接下载单文件（免管理员）
+
+从 [GitHub Releases](https://github.com/w3743/salp/releases/latest) 下载对应平台的可执行文件直接运行。首次启动会自动将其安装到用户目录并注册到用户 `PATH`（Windows：`%LOCALAPPDATA%\Salp\bin\salp.exe`；Linux/macOS：`~/.local/bin/salp`），之后在任意终端输入 `salp` 即可启动。
+
+- 手动安装/更新全局命令：`salp install`
+- 卸载全局命令：`salp uninstall`
+- 后续新版本会在后台自动校验并静默替换，**下次打开即为最新版**。
+
 ## 使用
 
 运行 `salp`（或 `salp tui`）进入终端界面；`salp desktop` 和 `salp tui` 使用同一入口。桌面不再内置浏览器页面、托盘或单独的 GUI 可执行文件。`salp desktop --autostart` 只启动后台节点，`salp tui` 可以连接已运行的本地桌面节点。服务端继续用 `salp serve`，Agent 仍可用 CLI/MCP。

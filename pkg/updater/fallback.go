@@ -2,6 +2,7 @@ package updater
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -531,21 +532,7 @@ func (c *FallbackClient) downloadVerifiedArtifact(ctx context.Context, hc *http.
 				if !validFallbackURL(ws) {
 					continue
 				}
-				req, err := http.NewRequestWithContext(ctx, http.MethodGet, ws+"/"+ch, nil)
-				if err != nil {
-					continue
-				}
-				resp, err := hc.Do(req)
-				if err != nil {
-					continue
-				}
-				raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20+1))
-				_ = resp.Body.Close()
-				if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > 4<<20 {
-					continue
-				}
-				sum := sha256.Sum256(raw)
-				if hex.EncodeToString(sum[:]) == ch {
+				if raw := fetchVerifiedChunk(ctx, hc, ws, ch); raw != nil {
 					gotChunk = raw
 					if c.ChunkStore != nil {
 						_, _ = c.ChunkStore.Put(raw)
@@ -595,6 +582,51 @@ func (c *FallbackClient) downloadVerifiedArtifact(ctx context.Context, hc *http.
 		}
 	}
 	return nil, errors.New("updater: failed downloading verified artifact from fallback mirrors")
+}
+
+func fetchVerifiedChunk(ctx context.Context, hc *http.Client, wsBase, wantHash string) []byte {
+	const maxChunkBytes = 4 << 20
+	// Prefer gzip-compressed CAS chunks (.gz) for ~60% smaller download traffic.
+	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, wsBase+"/"+wantHash+".gz", nil); err == nil {
+		if resp, err := hc.Do(req); err == nil {
+			if resp.StatusCode == http.StatusOK {
+				if gr, gErr := gzip.NewReader(io.LimitReader(resp.Body, maxChunkBytes+1)); gErr == nil {
+					plain, rErr := io.ReadAll(io.LimitReader(gr, maxChunkBytes+1))
+					cErr := gr.Close()
+					_ = resp.Body.Close()
+					if rErr == nil && cErr == nil && len(plain) <= maxChunkBytes {
+						sum := sha256.Sum256(plain)
+						if hex.EncodeToString(sum[:]) == wantHash {
+							return plain
+						}
+					}
+				} else {
+					_ = resp.Body.Close()
+				}
+			} else {
+				_ = resp.Body.Close()
+			}
+		}
+	}
+	// Fallback to uncompressed CAS chunk for backward compatibility with older mirrors.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, wsBase+"/"+wantHash, nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil
+	}
+	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxChunkBytes+1))
+	_ = resp.Body.Close()
+	if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > maxChunkBytes {
+		return nil
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) == wantHash {
+		return raw
+	}
+	return nil
 }
 
 func atomicWriteFallbackArtifact(path string, data []byte) error {

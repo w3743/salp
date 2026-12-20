@@ -1,6 +1,8 @@
 package appctl
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -171,6 +173,18 @@ func packFallbackArtifact(path, outDir string) (updater.FallbackArtifact, error)
 			sum := sha256.Sum256(chunk)
 			hash := hex.EncodeToString(sum[:])
 			if err := os.WriteFile(filepath.Join(outDir, "cas", hash), chunk, 0o644); err != nil {
+				return a, err
+			}
+			var gzBuf bytes.Buffer
+			gw := gzip.NewWriter(&gzBuf)
+			if _, err := gw.Write(chunk); err != nil {
+				_ = gw.Close()
+				return a, err
+			}
+			if err := gw.Close(); err != nil {
+				return a, err
+			}
+			if err := os.WriteFile(filepath.Join(outDir, "cas", hash+".gz"), gzBuf.Bytes(), 0o644); err != nil {
 				return a, err
 			}
 			a.ChunkHashes = append(a.ChunkHashes, hash)

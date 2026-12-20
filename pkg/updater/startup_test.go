@@ -100,7 +100,8 @@ func TestStartupStageSignedMirrorSelection(t *testing.T) {
 		t.Fatalf("wrong mirror selected: %v %v", res, err)
 	}
 	got, err := os.ReadFile(res.StagedPath)
-	if err != nil || !bytes.Equal(got, data) || stale.Load() != 0 || chunks.Load() != 1 || whole.Load() != 1 {
+	// Expect 2 chunk requests: preferred .gz probe + raw fallback.
+	if err != nil || !bytes.Equal(got, data) || stale.Load() != 0 || chunks.Load() != 2 || whole.Load() != 1 {
 		t.Fatalf("incorrect download: %q %v stale=%d chunks=%d whole=%d", got, err, stale.Load(), chunks.Load(), whole.Load())
 	}
 	if _, err := client.StartupStage(ctx, "v2.2.1", 0); err != nil || whole.Load() != 1 {

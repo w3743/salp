@@ -293,7 +293,7 @@ func (mod *accountModule) BarActions(app *App) []Action {
 }
 
 func (*accountModule) FooterHint(_ *App, m Messages) string {
-	return pickStr(m, "←/→ 切页 · ↑/↓ 选操作 · Enter 执行 · PgUp/PgDn 滚动 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select · Enter Run · PgUp/PgDn Scroll · ? Help · Ctrl+C Quit")
+	return pickStr(m, "↑↓ 切换层级/选操作 · ←→ 切页签/按钮 · Enter 确认 · 鼠标点击 · Ctrl+C 退出", "↑↓ Layer/Select · ←→ Tabs/Buttons · Enter Confirm · Click · Ctrl+C Quit")
 }
 
 func (mod *accountModule) Render(app *App, w, h int) []string {
@@ -354,12 +354,8 @@ func (mod *accountModule) Render(app *App, w, h int) []string {
 		if i == sel {
 			style, marker = ansiAccentBg, " ▸ "
 		}
-		hotkey := ""
-		if action.Key != 0 {
-			hotkey = "  " + ansiMuted + string(action.Key) + ansiReset
-		}
 		rowsList = append(rowsList, bodyRow{
-			text: marker + style + "[ " + label + " ]" + ansiReset + hotkey,
+			text: marker + style + "[ " + label + " ]" + ansiReset,
 			x1:   4,
 			x2:   min(w, 7+displayWidth(label)),
 			onHit: func(ctx context.Context) {

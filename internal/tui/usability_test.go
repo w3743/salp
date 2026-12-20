@@ -47,11 +47,14 @@ func TestNoDuplicateKeyHintsAndCompactActionBars(t *testing.T) {
 	app := NewApp(nil, &bytes.Buffer{}, LangZH)
 	app.status.PeerID = "self-peer"
 
-	// Network action bar must not duplicate its in-body onboarding actions.
+	// Network action bar exposes relay/ratio config (moved from Ops) plus refresh & copy — no onboarding duplicates.
 	netMod := app.Registry().At(app.Registry().IndexByID("network"))
 	netBar := app.visibleBarActions(netMod)
-	if len(netBar) != 1 || netBar[0].ID != "net.copy" {
-		t.Fatalf("expected network action bar to only show net.copy, got %v", actionIDs(netBar))
+	if !containsID(netBar, "net.public_net") || !containsID(netBar, "net.ratio") || !containsID(netBar, "net.refresh") || !containsID(netBar, "net.copy") {
+		t.Fatalf("expected network action bar to show relay/ratio/refresh/copy, got %v", actionIDs(netBar))
+	}
+	if containsID(netBar, "net.join") || containsID(netBar, "net.create") {
+		t.Fatalf("expected network action bar not to duplicate in-body onboarding actions, got %v", actionIDs(netBar))
 	}
 
 	// Account action bar must not duplicate in-body buttons.
@@ -201,18 +204,19 @@ func TestPluginsSmartTogglesAndOpsBarFiltering(t *testing.T) {
 		t.Fatalf("expected Start/Enable for disabled plugin, got %q / %q", acts[0].Label(app.lang.Catalog()), acts[1].Label(app.lang.Catalog()))
 	}
 
-	// Ops: hide revoke and copy when empty; pre-fill current relay ratio.
+	// Ops: only updates & tokens (no network overlap); hide revoke and copy when empty.
 	opsMod := app.Registry().At(app.Registry().IndexByID("ops"))
 	app.traffic = map[string]any{"shaper": map[string]any{"max_relay_ratio": 0.35}}
 	bar := app.visibleBarActions(opsMod)
-	if containsID(bar, "ops.token.revoke") || containsID(bar, "ops.copy") {
-		t.Fatalf("expected revoke and copy hidden when empty, got %v", actionIDs(bar))
+	if containsID(bar, "ops.token.revoke") || containsID(bar, "ops.copy") || containsID(bar, "ops.public_net") || containsID(bar, "ops.ratio") {
+		t.Fatalf("expected revoke/copy hidden and no network overlap in ops bar, got %v", actionIDs(bar))
 	}
-	for _, a := range opsMod.Actions(app) {
-		if a.ID == "ops.ratio" {
+	netMod := app.Registry().At(app.Registry().IndexByID("network"))
+	for _, a := range netMod.Actions(app) {
+		if a.ID == "net.ratio" {
 			app.triggerAction(context.Background(), a)
 			if app.form == nil || app.form.valueMap()["ratio"] != "0.35" {
-				t.Fatalf("expected ratio pre-filled to 0.35, got %v", app.form)
+				t.Fatalf("expected net.ratio pre-filled to 0.35, got %v", app.form)
 			}
 			app.form = nil
 		}
@@ -550,30 +554,39 @@ func TestModernChatUXFixes(t *testing.T) {
 		t.Fatalf("expected mouse wheel down in Voice to move voiceSel to 1, got %d", app.voiceSel)
 	}
 
-	// 4. Two-step Drive delete confirmation & clearing on selection change.
+	// 4. Two-step Drive delete confirmation via action bar / triggerAction (hotkey 'x' is ignored).
 	app.groupTab = 1
 	app.driveSel = 0
 	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: 'x'})
+	if app.deleteConfirmID != "" || len(deletedIDs) != 0 {
+		t.Fatalf("expected hotkey 'x' to be ignored in Drive, confirm=%q deleted=%v", app.deleteConfirmID, deletedIDs)
+	}
+	delAct, ok := findChatAction(app, "group.delete")
+	if !ok {
+		t.Fatal("missing group.delete action")
+	}
+	app.triggerAction(ctx, delAct)
 	if app.deleteConfirmID != "file-1" || len(deletedIDs) != 0 {
-		t.Fatalf("expected first 'x' to arm delete confirm for file-1, confirm=%q deleted=%v", app.deleteConfirmID, deletedIDs)
+		t.Fatalf("expected first delete trigger to arm confirm for file-1, confirm=%q deleted=%v", app.deleteConfirmID, deletedIDs)
 	}
 	// Changing selection cancels pending delete confirm.
 	app.HandleKey(ctx, KeyEvent{Kind: KeyDown})
 	if app.driveSel != 1 || app.deleteConfirmID != "" {
 		t.Fatalf("expected moving driveSel to cancel confirm, sel=%d confirm=%q", app.driveSel, app.deleteConfirmID)
 	}
-	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: 'x'})
+	app.triggerAction(ctx, delAct)
 	if app.deleteConfirmID != "file-2" || len(deletedIDs) != 0 {
-		t.Fatalf("expected first 'x' on file-2 to arm confirm, confirm=%q deleted=%v", app.deleteConfirmID, deletedIDs)
+		t.Fatalf("expected first delete trigger on file-2 to arm confirm, confirm=%q deleted=%v", app.deleteConfirmID, deletedIDs)
 	}
-	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: 'x'})
+	app.triggerAction(ctx, delAct)
 	if len(deletedIDs) != 1 || app.deleteConfirmID != "" {
-		t.Fatalf("expected second 'x' to execute delete once, deleted=%d confirm=%q", len(deletedIDs), app.deleteConfirmID)
+		t.Fatalf("expected second delete trigger to execute delete once, deleted=%d confirm=%q", len(deletedIDs), app.deleteConfirmID)
 	}
 
 	// 5. Enter in Drive opens Download form when files exist; empty Drive dims Download/Delete.
 	app.driveFiles = []DriveFile{{FileID: "file-1", GroupID: "public", Name: "a.txt", Size: 10}}
 	app.driveSel = 0
+	app.chatFocus = chatContent
 	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
 	if app.form == nil || app.form.action.ID != "group.download" {
 		t.Fatalf("expected Enter in non-empty Drive to open download form, got %v", app.form)
@@ -582,7 +595,7 @@ func TestModernChatUXFixes(t *testing.T) {
 	app.driveFiles = nil
 	app.hits = nil
 	emptyDrive := strings.Join(chatMod.Render(app, 100, 22), "\n")
-	if !strings.Contains(emptyDrive, ansiMuted+" [d] ⬇ 下载 "+ansiReset) || !strings.Contains(emptyDrive, ansiMuted+" [x] ✕ 删除 "+ansiReset) {
+	if !strings.Contains(emptyDrive, ansiMuted+" ⬇ 下载 "+ansiReset) || !strings.Contains(emptyDrive, ansiMuted+" ✕ 删除 "+ansiReset) {
 		t.Fatalf("expected dimmed download/delete buttons on empty drive, got:\n%s", emptyDrive)
 	}
 	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})

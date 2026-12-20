@@ -199,7 +199,11 @@ func renderModernChat(app *App, w, h int) []string {
 				app.selectChatTab(tabIdx)
 			})
 			if ti == app.groupTab {
-				subBar.WriteString(ansiAccentBg + " " + lbl + " " + ansiReset)
+				prefix := " "
+				if app.chatFocus == chatSubTabs {
+					prefix = "▸"
+				}
+				subBar.WriteString(ansiAccentBg + prefix + lbl + " " + ansiReset)
 			} else {
 				subBar.WriteString(ansiMuted + " " + lbl + " " + ansiReset)
 			}
@@ -458,10 +462,10 @@ func renderExplorerDrive(app *App, c *Conversation, mainW, avail, leftCol int, m
 		actID string
 	}
 	btns := []tbBtn{
-		{pickStr(m, "[u] ⬆ 上传", "[u] ⬆ Upload"), "group.upload"},
-		{pickStr(m, "[d] ⬇ 下载", "[d] ⬇ Download"), "group.download"},
-		{pickStr(m, "[x] ✕ 删除", "[x] ✕ Delete"), "group.delete"},
-		{pickStr(m, "[o] ⇅ 排序:"+sortLbl, "[o] ⇅ Sort:"+sortLbl), "group.sort"},
+		{pickStr(m, "⬆ 上传", "⬆ Upload"), "group.upload"},
+		{pickStr(m, "⬇ 下载", "⬇ Download"), "group.download"},
+		{pickStr(m, "✕ 删除", "✕ Delete"), "group.delete"},
+		{pickStr(m, "⇅ 排序:"+sortLbl, "⇅ Sort:"+sortLbl), "group.sort"},
 	}
 	var tb strings.Builder
 	tb.WriteString(" ")
@@ -510,7 +514,7 @@ func renderExplorerDrive(app *App, c *Conversation, mainW, avail, leftCol int, m
 		lines = append(lines, "")
 		lines = append(lines, ansiMuted+centerText("📂 "+m.DriveEmpty, mainW)+ansiReset)
 		if act, ok := findChatAction(app, "group.upload"); ok && listH >= 4 {
-			cta := pickStr(m, "[ u 上传第一个文件 ]", "[ u Upload First File ]")
+			cta := pickStr(m, "[ 上传第一个文件 ]", "[ Upload First File ]")
 			ctaW := displayWidth(cta)
 			ctaPad := max(0, (mainW-ctaW)/2)
 			actCopy := act
@@ -656,19 +660,19 @@ func renderHeyboxVoice(app *App, c *Conversation, mainW, avail, leftCol int, m M
 		}
 		dock.WriteString(" ")
 		if !joined {
-			addDockBtn(pickStr(m, "v 加入语音频道", "v Join Voice Channel"), ansiAccentBg, "group.voice")
+			addDockBtn(pickStr(m, "加入语音频道", "Join Voice Channel"), ansiAccentBg, "group.voice")
 		} else {
 			stateText := pickStr(m, "● 已连接语音 · "+truncate(c.Name, 14), "● Voice Connected · "+truncate(c.Name, 14))
 			dock.WriteString(ansiGreen + ansiBold + stateText + ansiReset + "   ")
 			col += displayWidth(stateText) + 3
-			muteLbl := pickStr(m, "m 闭麦", "m Mute")
+			muteLbl := pickStr(m, "闭麦", "Mute")
 			muteStyle := ansiKeyBadge
 			if selfMuted {
-				muteLbl = pickStr(m, "m 开麦", "m Unmute")
+				muteLbl = pickStr(m, "开麦", "Unmute")
 				muteStyle = ansiAccentBg
 			}
 			addDockBtn(muteLbl, muteStyle, "group.voice.mute")
-			addDockBtn(pickStr(m, "l 离开频道", "l Leave"), ansiRed+ansiBold, "group.voice.leave")
+			addDockBtn(pickStr(m, "离开频道", "Leave"), ansiRed+ansiBold, "group.voice.leave")
 		}
 		padded := padRight(dock.String(), mainW)
 		styled := strings.ReplaceAll(padded, ansiReset, ansiReset+ansiBarBg)

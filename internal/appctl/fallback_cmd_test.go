@@ -1,12 +1,13 @@
 package appctl
 
 import (
+	"compress/gzip"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -100,6 +101,21 @@ func TestFallbackPackV2(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join(out, "cas", a.ChunkHashes[0]))
 		if err != nil || string(raw) != want {
 			t.Fatalf("bad CAS data: %q (%v)", raw, err)
+		}
+		gf, err := os.Open(filepath.Join(out, "cas", a.ChunkHashes[0]+".gz"))
+		if err != nil {
+			t.Fatalf("missing gzipped CAS chunk: %v", err)
+		}
+		gr, err := gzip.NewReader(gf)
+		if err != nil {
+			_ = gf.Close()
+			t.Fatalf("invalid gzipped CAS chunk: %v", err)
+		}
+		gunzipped, rErr := io.ReadAll(gr)
+		_ = gr.Close()
+		_ = gf.Close()
+		if rErr != nil || string(gunzipped) != want {
+			t.Fatalf("bad gunzipped CAS data: %q (%v)", gunzipped, rErr)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package updater
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -236,5 +237,46 @@ func TestFallbackV2SelectsAndVerifiesHostArtifact(t *testing.T) {
 	b.Artifacts[otherTarget] = makeArtifact(other, "/changed")
 	if err := VerifyFallbackBundle(&b, trust, 4, now); !errors.Is(err, ErrFallbackUntrusted) {
 		t.Fatalf("tampered entry accepted: %v", err)
+	}
+}
+
+func TestFetchVerifiedChunkPrefersGzipWithRawFallback(t *testing.T) {
+	plain := bytes.Repeat([]byte("salp-compressed-chunk-"), 200)
+	sum := sha256.Sum256(plain)
+	wantHash := hex.EncodeToString(sum[:])
+
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	_, _ = gw.Write(plain)
+	_ = gw.Close()
+	gzBytes := gzBuf.Bytes()
+
+	var gzHits, rawHits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/prefer/" + wantHash + ".gz":
+			gzHits.Add(1)
+			_, _ = w.Write(gzBytes)
+		case "/prefer/" + wantHash:
+			rawHits.Add(1)
+			_, _ = w.Write(plain)
+		case "/fallback/" + wantHash + ".gz":
+			http.NotFound(w, r)
+		case "/fallback/" + wantHash:
+			rawHits.Add(1)
+			_, _ = w.Write(plain)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	got := fetchVerifiedChunk(context.Background(), srv.Client(), srv.URL+"/prefer", wantHash)
+	if !bytes.Equal(got, plain) || gzHits.Load() != 1 || rawHits.Load() != 0 {
+		t.Fatalf("expected .gz preferred without raw hit: ok=%v gz=%d raw=%d", bytes.Equal(got, plain), gzHits.Load(), rawHits.Load())
+	}
+	got = fetchVerifiedChunk(context.Background(), srv.Client(), srv.URL+"/fallback", wantHash)
+	if !bytes.Equal(got, plain) || rawHits.Load() != 1 {
+		t.Fatalf("expected raw fallback after 404 .gz: ok=%v raw=%d", bytes.Equal(got, plain), rawHits.Load())
 	}
 }

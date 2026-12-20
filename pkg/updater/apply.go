@@ -249,3 +249,18 @@ func CleanupFailedUpdateArtifact(targetExe string) {
 	}
 	_ = os.Remove(target + ".failed")
 }
+
+// CleanupBackupExecutable removes leftover <target>.old and <target>.prev backup files
+// after a new version has launched cleanly. It returns true if <target>.old was removed.
+func CleanupBackupExecutable(targetExe string) bool {
+	target, err := resolveExecutableTarget(targetExe)
+	if err != nil {
+		return false
+	}
+	removedOld := false
+	if err := os.Remove(target + ".old"); err == nil {
+		removedOld = true
+	}
+	_ = os.Remove(target + ".prev")
+	return removedOld
+}

@@ -177,7 +177,7 @@ func (d *Node) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
 	st, err := d.checkAndStageUpdate(ctx)
 	if err != nil {
@@ -213,19 +213,53 @@ func (d *Node) handleUpdateRollback(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, st)
 }
 
+func (d *Node) cleanupPreviousExecutableBackup() {
+	exe, err := d.currentExecutable()
+	if err != nil || exe == "" {
+		return
+	}
+	removed := updater.CleanupBackupExecutable(exe)
+	stillExists := updater.BackupExecutablePath(exe) != ""
+	if removed || !stillExists {
+		d.updateMu.Lock()
+		if !d.updateStatus.NeedsRestart {
+			d.updateStatus.BackupPath = ""
+		}
+		d.updateMu.Unlock()
+	}
+}
+
 func (d *Node) startUpdateCheck(ctx context.Context) {
 	if d.startupUpdater == nil {
 		return
 	}
 	go func() {
-		checkCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		autoApply := d.cfg.AutoApplyUpdate && !d.cfg.DisableAutoApplyUpdate
+		if autoApply {
+			if snap := d.updateStatusSnapshot(); snap.StagedPath != "" {
+				if applied, err := d.applyStagedUpdate(); err != nil {
+					log.Printf("salp startup update: auto-apply pre-staged failed: %v", err)
+				} else {
+					log.Printf("salp startup update: auto-applied %s (active on next launch)", applied.AppliedVersion)
+				}
+			}
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 150*time.Second)
 		defer cancel()
 		st, err := d.checkAndStageUpdate(checkCtx)
 		if err != nil && checkCtx.Err() == nil {
 			log.Printf("salp startup update: %v", err)
 		}
 		if st.StagedVersion != "" && st.StagedPath != "" {
-			log.Printf("salp startup update: verified %s staged at %s", st.StagedVersion, st.StagedPath)
+			if autoApply {
+				if applied, err := d.applyStagedUpdate(); err != nil {
+					log.Printf("salp startup update: verified %s staged at %s (auto-apply failed: %v)", st.StagedVersion, st.StagedPath, err)
+				} else {
+					log.Printf("salp startup update: auto-applied %s (active on next launch)", applied.AppliedVersion)
+				}
+			} else {
+				log.Printf("salp startup update: verified %s staged at %s", st.StagedVersion, st.StagedPath)
+			}
 		}
 	}()
 }

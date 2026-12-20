@@ -184,39 +184,58 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 	if len(app.convs) == 0 || app.convs[0].ID != "public" {
 		t.Fatalf("expected mandatory public group pinned at index 0, got %+v", app.convs)
 	}
-	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: ']'})
-	if app.groupTab != 1 {
-		t.Fatalf("expected ] to switch to group Drive sub-tab, got %d", app.groupTab)
-	}
-	app.Render()
-	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: ']'})
-	if app.groupTab != 2 {
-		t.Fatalf("expected ] to switch to group Voice sub-tab, got %d", app.groupTab)
-	}
-	app.Render()
+	// Keyboard shortcuts (], Alt+1, Ctrl+K, F2, F3) are removed — navigation uses arrows + Enter + mouse.
 	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: ']'})
 	if app.groupTab != 0 {
-		t.Fatalf("expected ] to wrap back to Messages sub-tab, got %d", app.groupTab)
+		t.Fatalf("expected ] hotkey to be ignored, got groupTab=%d", app.groupTab)
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyAltDigit, Rune: '1'})
+	if app.active != 1 {
+		t.Fatalf("expected Alt+1 hotkey to be ignored, got active=%d", app.active)
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyCtrlK})
+	if app.palette != nil {
+		t.Fatal("expected Ctrl+K hotkey to be ignored")
+	}
+	prevLang := app.lang
+	app.HandleKey(ctx, KeyEvent{Kind: KeyF2})
+	if app.lang != prevLang {
+		t.Fatalf("expected F2 hotkey to be ignored, got lang=%s want=%s", app.lang, prevLang)
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyF3})
+	if !app.mouseOn {
+		t.Fatal("expected F3 hotkey to be ignored")
+	}
+
+	// Switch Drive -> Voice -> Messages using arrows via chatContent.
+	app.chatFocus = chatContent
+	app.HandleKey(ctx, KeyEvent{Kind: KeyRight})
+	if app.groupTab != 1 {
+		t.Fatalf("expected Right to switch to group Drive sub-tab, got %d", app.groupTab)
+	}
+	app.Render()
+	app.HandleKey(ctx, KeyEvent{Kind: KeyRight})
+	if app.groupTab != 2 {
+		t.Fatalf("expected Right to switch to group Voice sub-tab, got %d", app.groupTab)
+	}
+	app.Render()
+	app.HandleKey(ctx, KeyEvent{Kind: KeyLeft})
+	app.HandleKey(ctx, KeyEvent{Kind: KeyLeft})
+	if app.groupTab != 0 {
+		t.Fatalf("expected Left twice to return to Messages sub-tab, got %d", app.groupTab)
 	}
 	app.HandleKey(ctx, KeyEvent{Kind: KeyLeft})
 	if !app.onModule("chat") {
 		t.Fatal("group navigation escaped to another module")
 	}
-	app.HandleKey(ctx, KeyEvent{Kind: KeyAltDigit, Rune: '1'})
-	if app.active != 0 {
-		t.Fatalf("expected Alt+1 to switch back to Network, got active=%d", app.active)
-	}
 
-	// 3. Verify visual path in Chat (no slash command!): Ctrl+K -> Enter (New Group) -> type name -> Enter
-	app.active = app.Registry().IndexByID("chat")
-	app.HandleKey(ctx, KeyEvent{Kind: KeyCtrlK})
-	if app.palette == nil {
-		t.Fatal("expected Ctrl+K to open visual action palette")
-	}
+	// 3. Verify arrow-key path to New Group via bottom action bar: Enter -> type name -> Enter
+	app.chatFocus = chatActionBar
+	app.actSel = 0
 	app.Render()
 	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
 	if app.form == nil {
-		t.Fatal("expected selecting New Group to open visual modal form")
+		t.Fatal("expected selecting New Group from action bar to open visual modal form")
 	}
 	app.Render()
 	for _, r := range "研发组" {
@@ -239,7 +258,7 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 		t.Fatalf("expected sentText 'hi', got %q", sentText)
 	}
 
-	// 4. Verify third-party extensibility via Registry.Register
+	// 4. Verify third-party extensibility via Registry.Register + arrow/Enter action bar (no hotkey 'x')
 	ext := &mockExtModule{}
 	app.Registry().Register(ext)
 	idx := app.Registry().IndexByID("custom")
@@ -247,20 +266,28 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 		t.Fatal("expected custom module registered")
 	}
 	app.active = idx
+	app.layer = layerBody
 	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: 'x'})
+	if ext.ran {
+		t.Fatal("expected single-letter hotkey 'x' to be ignored")
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyDown})
+	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
 	if !ext.ran {
-		t.Fatal("expected visual hotkey 'x' on registered extension module to execute")
+		t.Fatal("expected arrow+Enter on registered extension module to execute")
 	}
 
-	// 5. Verify F3 mouse/text-select toggle emits ANSI mouse off/on
+	// 5. Verify mouse/text-select toggle via TopBar arrow navigation + Enter
+	app.layer = layerTopBar
+	app.topSel = app.Registry().Count() + 1 // Mouse toggle button
 	out.Reset()
-	app.HandleKey(ctx, KeyEvent{Kind: KeyF3})
+	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
 	if app.mouseOn || !bytes.Contains(out.Bytes(), []byte(ansiMouseOff)) {
-		t.Fatalf("expected F3 to disable mouse capture for text selection, mouseOn=%v", app.mouseOn)
+		t.Fatalf("expected TopBar Enter to disable mouse capture, mouseOn=%v", app.mouseOn)
 	}
 	out.Reset()
-	app.HandleKey(ctx, KeyEvent{Kind: KeyF3})
+	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
 	if !app.mouseOn || !bytes.Contains(out.Bytes(), []byte(ansiMouseOn)) {
-		t.Fatalf("expected second F3 to re-enable mouse clicks, mouseOn=%v", app.mouseOn)
+		t.Fatalf("expected second TopBar Enter to re-enable mouse clicks, mouseOn=%v", app.mouseOn)
 	}
 }
