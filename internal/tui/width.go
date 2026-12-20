@@ -52,7 +52,7 @@ func displayWidth(s string) int {
 	return w
 }
 
-// truncate trims plain text s so its terminal cell width does not exceed maxW, adding "…" if cut.
+// truncate trims a terminal line so its terminal cell width does not exceed maxW, adding "…" if cut.
 func truncate(s string, maxW int) string {
 	if maxW <= 0 {
 		return ""
@@ -67,7 +67,18 @@ func truncate(s string, maxW int) string {
 	var b strings.Builder
 	w := 0
 	limit := maxW - 1
+	inEsc := false
 	for _, r := range s {
+		if r == 0x1b {
+			inEsc = true
+		}
+		if inEsc {
+			b.WriteRune(r)
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+				inEsc = false
+			}
+			continue
+		}
 		rw := runeWidth(r)
 		if w+rw > limit {
 			break
@@ -76,6 +87,10 @@ func truncate(s string, maxW int) string {
 		w += rw
 	}
 	b.WriteRune('…')
+	// Styled terminal text may be clipped before its closing reset.
+	if strings.ContainsRune(s, 0x1b) {
+		b.WriteString(ansiReset)
+	}
 	return b.String()
 }
 

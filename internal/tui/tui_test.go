@@ -199,8 +199,12 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 		t.Fatalf("expected ] to wrap back to Messages sub-tab, got %d", app.groupTab)
 	}
 	app.HandleKey(ctx, KeyEvent{Kind: KeyLeft})
+	if !app.onModule("chat") {
+		t.Fatal("group navigation escaped to another module")
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyAltDigit, Rune: '1'})
 	if app.active != 0 {
-		t.Fatalf("expected Left with empty input to switch back to tab 0, got active=%d", app.active)
+		t.Fatalf("expected Alt+1 to switch back to Network, got active=%d", app.active)
 	}
 
 	// 3. Verify visual path in Chat (no slash command!): Ctrl+K -> Enter (New Group) -> type name -> Enter

@@ -29,8 +29,8 @@ func (*accountModule) Refresh(ctx context.Context, app *App) {
 	}
 }
 
-func (*accountModule) ItemCount(app *App) int {
-	return len(app.account.Revocations)
+func (mod *accountModule) ItemCount(app *App) int {
+	return len(mod.Actions(app))
 }
 
 func isZH(m Messages) bool {
@@ -73,12 +73,9 @@ func (*accountModule) Actions(app *App) []Action {
 				if code, ok := out["recovery_code"].(string); ok {
 					app.lastRecoveryCode = code
 				}
-				if raw, err := json.Marshal(out); err == nil {
-					app.lastAccountOut = string(raw)
-					app.lastOutput = app.lastAccountOut
-				}
+
 				app.Refresh(ctx)
-				app.setToast(pickStr(app.lang.Catalog(), "主账户已创建，请按 y 立即复制并保存恢复码", "Account created — press y to copy and save your recovery code"), false)
+				app.setToast(pickStr(app.lang.Catalog(), "主账户已创建，请用「复制恢复码」按钮备份", "Account created. Use Copy Recovery Code to back it up."), false)
 				return nil
 			},
 		},
@@ -149,7 +146,7 @@ func (*accountModule) Actions(app *App) []Action {
 				app.lastAccountOut = certJSON
 				app.lastOutput = certJSON
 				app.Refresh(ctx)
-				app.setToast(pickStr(app.lang.Catalog(), "已签发设备证书，按 p 复制发给新设备绑定", "Device cert issued — press p to copy for binding"), false)
+				app.setToast(pickStr(app.lang.Catalog(), "设备证书已签发，请用「复制最近凭证」按钮", "Device cert issued. Use Copy Last Output."), false)
 				return nil
 			},
 		},
@@ -200,9 +197,14 @@ func (*accountModule) Actions(app *App) []Action {
 			},
 		},
 		{
-			ID:    "account.copy",
-			Key:   'y',
-			Label: func(m Messages) string { return pickStr(m, "复制恢复码/公钥", "Copy Code/PubKey") },
+			ID:  "account.copy",
+			Key: 'y',
+			Label: func(m Messages) string {
+				if app.lastRecoveryCode != "" {
+					return pickStr(m, "复制恢复码", "Copy Recovery Code")
+				}
+				return pickStr(m, "复制本机公钥", "Copy Device Public Key")
+			},
 			Desc: func(m Messages) string {
 				return pickStr(m, "有新恢复码时复制恢复码，否则复制本机公钥", "Copy recovery code if shown, else copy device public key")
 			},
@@ -219,7 +221,7 @@ func (*accountModule) Actions(app *App) []Action {
 		{
 			ID:    "account.copyout",
 			Key:   'p',
-			Label: func(m Messages) string { return pickStr(m, "复制证书/输出", "Copy Last Cert") },
+			Label: func(m Messages) string { return pickStr(m, "复制最近凭证", "Copy Last Output") },
 			Desc: func(m Messages) string {
 				return pickStr(m, "复制上次签发的设备证书或吊销记录", "Copy the last issued cert or revocation JSON")
 			},
@@ -246,7 +248,7 @@ func (*accountModule) Actions(app *App) []Action {
 	}
 }
 
-func (*accountModule) Render(app *App, w, h int) []string {
+func (mod *accountModule) Render(app *App, w, h int) []string {
 	m := app.lang.Catalog()
 	st := app.account
 	if w < 20 {
@@ -262,7 +264,7 @@ func (*accountModule) Render(app *App, w, h int) []string {
 	// Section 1: Account overview card
 	title := pickStr(m, "账户与多设备设置", "Account & Multi-Device Settings")
 	add(ansiBold + ansiAccent + " " + title + ansiReset)
-	add(ansiMuted + " " + strings.Repeat("─", max(4, w-2)) + ansiReset)
+	add(ansiMuted + " " + pickStr(m, "↑↓ 选择 · Enter / 点击操作 · PgUp/PgDn 翻页", "↑↓ select · Enter / click · PgUp/PgDn scroll") + ansiReset)
 
 	accStatus := ansiYellow + pickStr(m, "未创建 / 未恢复主账户", "No root account on this device") + ansiReset
 	if st.HasAccount {
@@ -276,7 +278,23 @@ func (*accountModule) Render(app *App, w, h int) []string {
 		accStatus = ansiGreen + pickStr(m, "已通过证书绑定主账户", "Bound via DeviceCert") + ansiReset +
 			"  " + ansiMuted + "(" + shortID(st.AccountID) + ")" + ansiReset
 	}
-	add(" " + pickStr(m, "主账户:   ", "Account:  ") + accStatus)
+	if st.Bound {
+		accStatus += "  " + ansiMuted + st.DeviceName + ansiReset
+	}
+	add(" " + accStatus)
+	header := lines
+	headerRows := len(header)
+	lines = nil
+	buttons := mod.Actions(app)
+	for i, action := range buttons {
+		style, marker := ansiKeyBadge, "   "
+		if i == app.selectedIndex("account") {
+			style, marker = ansiAccentBg, " ▸ "
+		}
+		lines = append(lines, marker+style+"[ "+action.Label(m)+" ]"+ansiReset)
+	}
+	add = func(s string) { lines = append(lines, s) }
+	add("")
 
 	devStatus := ansiYellow + pickStr(m, "未绑定设备证书", "No DeviceCert bound") + ansiReset
 	if st.Bound {
@@ -299,31 +317,14 @@ func (*accountModule) Render(app *App, w, h int) []string {
 	}
 	add(" " + pickStr(m, "PeerID:   ", "PeerID:   ") + ansiMuted + peerID + ansiReset)
 	if st.DevicePubKey != "" {
-		add(" " + pickStr(m, "配对公钥: ", "PubKey:   ") + ansiMuted + st.DevicePubKey + ansiReset +
-			ansiAccent + pickStr(m, "  [按 y 复制]", "  [y to copy]") + ansiReset)
+		add(" " + pickStr(m, "配对公钥: ", "PubKey:   ") + ansiMuted + st.DevicePubKey + ansiReset)
 	}
 
 	// Section 2: One-time recovery code banner (only shown right after creation)
 	if app.lastRecoveryCode != "" {
-		add("")
 		add(ansiBold + ansiYellow + " " + pickStr(m, "⚠ 一次性恢复码（请立即离线备份，关闭后不再显示）:", "⚠ One-time Recovery Code (save offline now — shown once):") + ansiReset)
 		add("   " + ansiBold + ansiGreen + app.lastRecoveryCode + ansiReset)
-		add("   " + ansiMuted + pickStr(m, "按 y 复制恢复码 · 备份好后按 k 从屏幕隐藏", "Press y to copy · Press k to clear once saved") + ansiReset)
-	}
-
-	// Section 3: Guided quick-start steps for usability
-	add("")
-	add(ansiBold + " " + pickStr(m, "使用指引", "Quick Guide") + ansiReset)
-	if !st.HasAccount && !st.Bound {
-		add("  " + pickStr(m, "1. 首次使用：按 c 创建主账户，保存屏幕上的恢复码。", "1. First time: press c to create a root account and save the recovery code."))
-		add("  " + pickStr(m, "2. 卸载重装：按 r 输入恢复码，恢复同一个账户 ID。", "2. Reinstall: press r with your recovery code to restore the same AccountID."))
-		add("  " + pickStr(m, "3. 添加副机：按 y 复制本机公钥 → 在主机按 i 签发证书 → 本机按 b 绑定。", "3. Secondary device: press y to copy pubkey -> issue on primary (i) -> bind here (b)."))
-	} else if st.HasAccount {
-		add("  " + pickStr(m, "• 添加新设备：让新设备复制配对公钥 → 本机按 i 签发证书 → 按 p 复制发给新设备绑定。", "• Add device: copy new device pubkey -> press i to issue -> press p to copy cert."))
-		add("  " + pickStr(m, "• 旧设备丢失/重装：按 x 输入旧设备 PeerID 进行吊销。", "• Lost/reinstalled device: press x with old PeerID to revoke it."))
-	} else {
-		add("  " + pickStr(m, "• 本机作为子设备运行，不保存主账户根密钥（更安全）。", "• Running as a bound sub-device without storing the root account key."))
-		add("  " + pickStr(m, "• 如需管理其他设备或吊销，请在主设备操作或按 r 用恢复码恢复。", "• To manage or revoke devices, use your primary device or press r to recover."))
+		add("   " + ansiMuted + pickStr(m, "请先复制备份，再点「隐藏恢复码」", "Copy the code before choosing Clear Code") + ansiReset)
 	}
 
 	// Section 4: Revoked devices
@@ -342,12 +343,26 @@ func (*accountModule) Render(app *App, w, h int) []string {
 	// Section 5: Last issued cert / revocation output preview
 	if app.lastAccountOut != "" {
 		add("")
-		add(ansiBold + " " + pickStr(m, "最近生成的凭证 / 输出 [按 p 复制]:", "Last Issued Output [press p to copy]:") + ansiReset)
+		add(ansiBold + " " + pickStr(m, "最近生成的凭证 / 输出:", "Last Issued Output:") + ansiReset)
 		add("  " + ansiMuted + truncate(app.lastAccountOut, max(10, w-4)) + ansiReset)
 	}
 
-	for len(lines) < h {
-		lines = append(lines, "")
+	rows := max(0, h-headerRows)
+	app.accountScroll = min(app.accountScroll, max(0, len(lines)-rows))
+	out := append(make([]string, 0, h), header...)
+	for j := app.accountScroll; j < min(app.accountScroll+rows, len(lines)); j++ {
+		if j < len(buttons) {
+			i := j
+			label := buttons[i].Label(m)
+			app.addBodyHit(len(out), 4, min(w, 7+displayWidth(label)), func(ctx context.Context) {
+				app.selIdx["account"] = i
+				app.triggerAction(ctx, buttons[i])
+			})
+		}
+		out = append(out, truncate(lines[j], w))
 	}
-	return lines
+	for len(out) < h {
+		out = append(out, "")
+	}
+	return out
 }

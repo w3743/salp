@@ -82,7 +82,7 @@ func (*chatModule) Actions(app *App) []Action {
 				if err != nil {
 					return err
 				}
-				app.groupTab = 1
+				app.selectChatTab(1)
 				app.Refresh(ctx)
 				app.setToast(fmt.Sprintf(app.lang.Catalog().UploadedFmt, rec.Name, formatBytes(rec.Size)), false)
 				return nil
@@ -104,7 +104,7 @@ func (*chatModule) Actions(app *App) []Action {
 				if err := app.client.VoiceJoin(ctx, gid, app.status.PeerID, v["alias"]); err != nil {
 					return err
 				}
-				app.groupTab = 2
+				app.selectChatTab(2)
 				app.Refresh(ctx)
 				app.setToast(fmt.Sprintf(app.lang.Catalog().VoiceJoinedFmt, gid), false)
 				return nil
@@ -163,10 +163,7 @@ func (*chatModule) Actions(app *App) []Action {
 
 func (*chatModule) Render(app *App, w, h int) []string {
 	m := app.lang.Catalog()
-	sideW := 28
-	if w < 72 {
-		sideW = 20
-	}
+	sideW := app.chatSidebarWidth()
 	mainW := w - sideW - 3
 	if mainW < 18 {
 		mainW = 18
@@ -174,18 +171,21 @@ func (*chatModule) Render(app *App, w, h int) []string {
 
 	sel := app.selectedIndex("chat")
 	side := make([]string, 0, h)
-	side = append(side, ansiBold+padRight(" "+m.Conversations, sideW)+ansiReset)
+	sideStyle := ansiBold
+	if app.chatFocus == chatConversations {
+		sideStyle = ansiAccentBg
+	}
+	side = append(side, sideStyle+padRight(" "+m.Conversations, sideW)+ansiReset)
 	if len(app.convs) == 0 {
 		side = append(side, ansiMuted+padRight(" "+m.NoConversations, sideW)+ansiReset)
 	} else {
-		for i, c := range app.convs {
-			if len(side) >= h {
-				break
-			}
+		start := viewportStart(sel, h-1, len(app.convs))
+		for i := start; i < min(start+h-1, len(app.convs)); i++ {
+			c := app.convs[i]
 			idx := i
 			app.addBodyHit(len(side), 1, sideW, func(_ context.Context) {
-				app.selIdx["chat"] = idx
-				app.msgScroll = 0
+				app.chatFocus = chatConversations
+				app.moveConversation(idx - app.selectedIndex("chat"))
 			})
 			dot, dotColor := "○", ansiMuted
 			if c.Online {
@@ -214,7 +214,11 @@ func (*chatModule) Render(app *App, w, h int) []string {
 	if c == nil {
 		right = append(right, "", ansiMuted+"  "+m.NoConversations+ansiReset)
 	} else {
-		header := ansiBold + " " + truncate(c.Name, mainW/2) + ansiReset
+		headerStyle := ansiBold
+		if app.chatFocus == chatContent {
+			headerStyle = ansiAccentBg
+		}
+		header := headerStyle + " " + truncate(c.Name, mainW/2) + " " + ansiReset
 		if c.Key == "group:public" {
 			if len(c.Members) > 0 {
 				header += ansiMuted + fmt.Sprintf("  (%d · Epoch %d)", len(c.Members), c.Epoch) + ansiReset
@@ -230,27 +234,37 @@ func (*chatModule) Render(app *App, w, h int) []string {
 
 		// Sub-tabs: [消息] [网盘] [语音] (clickable or [ / ])
 		subLabels := []string{m.SubTabMsg, m.SubTabDrive, m.SubTabVoice}
+		if mainW < 31 && !isZH(m) {
+			subLabels = []string{"Msg", "Disk", "Call"}
+		}
 		var subBar strings.Builder
 		subBar.WriteString(" ")
 		col := sideW + 5
 		for ti, lbl := range subLabels {
 			tabIdx := ti
 			tw := displayWidth(lbl) + 2
+			if col+tw-1 > w {
+				break
+			}
 			app.addBodyHit(1, col, col+tw-1, func(_ context.Context) {
-				app.groupTab = tabIdx
-				app.msgScroll = 0
+				app.selectChatTab(tabIdx)
 			})
 			if ti == app.groupTab {
 				subBar.WriteString(ansiSelBg + " " + lbl + " " + ansiReset)
 			} else {
 				subBar.WriteString(ansiMuted + "[" + lbl + "]" + ansiReset)
 			}
-			subBar.WriteString("  ")
-			col += tw + 2
+			subBar.WriteString(" ")
+			col += tw + 1
 		}
 		right = append(right, subBar.String())
 		right = append(right, ansiMuted+strings.Repeat("─", mainW)+ansiReset)
 
+		for row := 3; row < h; row++ {
+			app.addBodyHit(row, sideW+4, w, func(_ context.Context) {
+				app.chatFocus = chatContent
+			})
+		}
 		avail := h - 3
 		if avail < 1 {
 			avail = 1
@@ -337,16 +351,17 @@ func (*chatModule) Render(app *App, w, h int) []string {
 					}
 				}
 			}
+			app.msgScroll = min(app.msgScroll, max(0, len(msgLines)-avail))
 			end := len(msgLines) - app.msgScroll
-			if end < avail {
-				end = len(msgLines)
-				app.msgScroll = 0
-			}
 			start := end - avail
 			if start < 0 {
 				start = 0
 			}
 			right = append(right, msgLines[start:end]...)
+		}
+		if app.groupTab != 0 {
+			app.msgScroll = min(app.msgScroll, max(0, len(right)-3-avail))
+			right = append(right[:3], right[3+app.msgScroll:]...)
 		}
 	}
 
@@ -356,7 +371,7 @@ func (*chatModule) Render(app *App, w, h int) []string {
 		if i < len(right) {
 			rLine = right[i]
 		}
-		out[i] = side[i] + ansiMuted + " │ " + ansiReset + rLine
+		out[i] = side[i] + ansiMuted + " │ " + ansiReset + truncate(rLine, mainW)
 	}
 	return out
 }

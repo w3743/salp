@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -84,6 +83,8 @@ type App struct {
 	convs            []Conversation
 	sentLocal        map[string][]IMMessage
 	msgScroll        int
+	chatFocus        chatPane
+	accountScroll    int
 	driveFiles       []DriveFile
 	voiceRooms       []VoiceRoom
 	plugins          []PluginInfo
@@ -609,57 +610,44 @@ func (a *App) handleMouse(ctx context.Context, ev KeyEvent) {
 			}
 		}
 		// Clicking outside overlays dismisses help or palette.
+		if a.onModule("chat") && a.form == nil && a.palette == nil && !a.showHelp && ev.Y == max(12, a.height)-1 && a.groupTab == 0 {
+			a.chatFocus = chatCompose
+		}
 		if a.showHelp {
 			a.showHelp = false
 		} else if a.palette != nil {
 			a.palette = nil
 		}
-	case KeyMouseWheelUp:
-		if a.palette != nil && len(a.palette.actions) > 0 {
-			a.palette.sel = (a.palette.sel + len(a.palette.actions) - 1) % len(a.palette.actions)
+	case KeyMouseWheelUp, KeyMouseWheelDown:
+		delta := 1
+		if ev.Kind == KeyMouseWheelUp {
+			delta = -1
+		}
+		if a.form != nil || a.showHelp {
 			return
 		}
-		mod := a.activeModule()
-		if mod != nil && mod.ID() == "chat" {
-			sideW := 28
-			if a.width < 72 {
-				sideW = 20
-			}
-			if ev.X > sideW+2 {
-				a.msgScroll += 3
-				return
-			}
-		}
-		if mod != nil {
-			if cnt := mod.ItemCount(a); cnt > 0 {
-				a.selIdx[mod.ID()] = (a.selIdx[mod.ID()] + cnt - 1) % cnt
-			}
-		}
-	case KeyMouseWheelDown:
-		if a.palette != nil && len(a.palette.actions) > 0 {
-			a.palette.sel = (a.palette.sel + 1) % len(a.palette.actions)
+		if a.palette != nil {
+			a.palette.sel = moveIndex(a.palette.sel, delta, len(a.palette.actions))
 			return
 		}
-		mod := a.activeModule()
-		if mod != nil && mod.ID() == "chat" {
-			sideW := 28
-			if a.width < 72 {
-				sideW = 20
-			}
-			if ev.X > sideW+2 {
-				if a.msgScroll >= 3 {
-					a.msgScroll -= 3
-				} else {
-					a.msgScroll = 0
-				}
-				return
-			}
+		if a.onModule("account") {
+			a.accountScroll = max(0, a.accountScroll+3*delta)
+			return
 		}
-		if mod != nil {
-			if cnt := mod.ItemCount(a); cnt > 0 {
-				a.selIdx[mod.ID()] = (a.selIdx[mod.ID()] + 1) % cnt
+		if a.onModule("chat") {
+			if ev.X <= a.chatSidebarWidth()+1 {
+				a.chatFocus = chatConversations
+				a.moveConversation(delta)
+			} else {
+				a.chatFocus = chatContent
+				a.scrollChat(3 * delta)
 			}
+			return
 		}
+		if mod := a.activeModule(); mod != nil && mod.ItemCount(a) > 0 {
+			a.selIdx[mod.ID()] = moveIndex(a.selIdx[mod.ID()], delta, mod.ItemCount(a))
+		}
+
 	}
 }
 
@@ -716,6 +704,12 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 	mod := a.activeModule()
 	isChat := mod != nil && mod.ID() == "chat"
 	matches := a.matchingCommands()
+	if mod != nil && mod.ID() == "account" && len(a.input) == 0 && a.handleAccountNavigation(ctx, ev) {
+		return
+	}
+	if isChat && len(matches) == 0 && a.handleChatNavigation(ev) {
+		return
+	}
 
 	switch ev.Kind {
 	case KeyEsc:
@@ -752,12 +746,12 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 			a.cmdSel = (a.cmdSel + len(matches) - 1) % len(matches)
 		} else if mod != nil {
 			if cnt := mod.ItemCount(a); cnt > 0 {
-				a.selIdx[mod.ID()] = (a.selIdx[mod.ID()] + cnt - 1) % cnt
+				a.selIdx[mod.ID()] = moveIndex(a.selIdx[mod.ID()], -1, cnt)
 				if isChat {
 					a.msgScroll = 0
 				}
 			} else if acts := a.visibleBarActions(mod); len(acts) > 0 {
-				a.actSel = (a.actSel + len(acts) - 1) % len(acts)
+				a.actSel = moveIndex(a.actSel, -1, len(acts))
 			}
 		}
 	case KeyDown:
@@ -765,12 +759,12 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 			a.cmdSel = (a.cmdSel + 1) % len(matches)
 		} else if mod != nil {
 			if cnt := mod.ItemCount(a); cnt > 0 {
-				a.selIdx[mod.ID()] = (a.selIdx[mod.ID()] + 1) % cnt
+				a.selIdx[mod.ID()] = moveIndex(a.selIdx[mod.ID()], 1, cnt)
 				if isChat {
 					a.msgScroll = 0
 				}
 			} else if acts := a.visibleBarActions(mod); len(acts) > 0 {
-				a.actSel = (a.actSel + 1) % len(acts)
+				a.actSel = moveIndex(a.actSel, 1, len(acts))
 			}
 		}
 	case KeyPgUp:
@@ -861,26 +855,26 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 		}
 		if strings.HasPrefix(line, "/") {
 			a.execSlash(ctx, line)
-		} else if isChat {
+		} else if isChat && a.groupTab == 0 {
 			a.sendChatText(ctx, line)
 		} else {
 			a.setToast(a.lang.Catalog().UnknownCmd, true)
 		}
 	case KeyRune:
-		if len(a.input) == 0 && ev.Rune == '?' {
+		if len(a.input) == 0 && ev.Rune == '?' && (!isChat || a.chatFocus != chatCompose) {
 			a.showHelp = true
 			return
 		}
-		if len(a.input) == 0 && isChat && (ev.Rune == '[' || ev.Rune == ']') {
+		if len(a.input) == 0 && isChat && a.chatFocus != chatCompose && (ev.Rune == '[' || ev.Rune == ']') {
 			if ev.Rune == '[' {
-				a.groupTab = (a.groupTab + 2) % 3
+				a.selectChatTab((a.groupTab + 2) % 3)
 			} else {
-				a.groupTab = (a.groupTab + 1) % 3
+				a.selectChatTab((a.groupTab + 1) % 3)
 			}
 			return
 		}
 		if len(a.input) == 0 && (!isChat || a.groupTab != 0) {
-			if ev.Rune >= '1' && ev.Rune <= '9' {
+			if !isChat && ev.Rune >= '1' && ev.Rune <= '9' {
 				idx := int(ev.Rune - '1')
 				if idx < a.registry.Count() {
 					a.active = idx
@@ -895,6 +889,14 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 						return
 					}
 				}
+			}
+		}
+		if isChat {
+			if a.groupTab != 0 && len(a.input) == 0 && ev.Rune != '/' {
+				return
+			}
+			if a.groupTab == 0 {
+				a.chatFocus = chatCompose
 			}
 		}
 		a.input = append(a.input, 0)
@@ -1141,6 +1143,10 @@ func (a *App) Render() {
 
 	// Row 1: Top bar (clickable tabs + status refresh + language switch)
 	a.renderTopBar(&buf, w, m)
+	overlay := a.form != nil || a.palette != nil || a.showHelp
+	if overlay {
+		a.hits = a.hits[:0]
+	}
 
 	// Row 2: Divider
 	buf.WriteString(ansiMuted + strings.Repeat("─", w) + ansiReset + ansiClearLine + "\r\n")
@@ -1206,7 +1212,11 @@ func (a *App) Render() {
 
 	// Clickable Visual Action Bar
 	actionRow := 3 + bodyH + popupH
-	a.renderActionBar(&buf, actionRow, w, m)
+	if overlay {
+		buf.WriteString(ansiClearLine + "\r\n")
+	} else {
+		a.renderActionBar(&buf, actionRow, w, m)
+	}
 
 	// Input divider
 	buf.WriteString(ansiMuted + strings.Repeat("─", w) + ansiReset + ansiClearLine + "\r\n")
@@ -1216,20 +1226,24 @@ func (a *App) Render() {
 	inputStr := string(a.input)
 	mod := a.activeModule()
 	isChat := mod != nil && mod.ID() == "chat"
+	promptStyle := ansiAccent + ansiBold
+	if isChat && a.chatFocus != chatCompose {
+		promptStyle = ansiMuted
+	}
 	if inputStr == "" {
 		ph := m.CmdPlaceholder
-		if isChat {
+		if isChat && a.groupTab == 0 {
 			ph = m.ChatPlaceholder
 		}
-		buf.WriteString(ansiAccent + ansiBold + prompt + ansiReset + ansiMuted + truncate(ph, w-3) + ansiReset + ansiClearLine + "\r\n")
+		buf.WriteString(promptStyle + prompt + ansiReset + ansiMuted + truncate(ph, w-3) + ansiReset + ansiClearLine + "\r\n")
 	} else {
-		buf.WriteString(ansiAccent + ansiBold + prompt + ansiReset + truncate(inputStr, w-3) + ansiClearLine + "\r\n")
+		buf.WriteString(promptStyle + prompt + ansiReset + truncate(inputStr, w-3) + ansiClearLine + "\r\n")
 	}
 
 	// Footer status bar
 	footer := m.FooterDefault
 	if isChat {
-		footer = m.FooterChat
+		footer = a.chatHint(m)
 	}
 	footerStyle := ansiBarBg
 	if a.toast != "" && time.Since(a.toastAt) < 4*time.Second {
@@ -1239,7 +1253,7 @@ func (a *App) Render() {
 		} else {
 			footerStyle = ansiGreen
 		}
-	} else if !a.connected {
+	} else if !a.connected && !isChat && !a.onModule("account") {
 		footer = m.DisconnectedHint
 		footerStyle = ansiYellow
 	}
@@ -1261,23 +1275,35 @@ func (a *App) renderTopBar(buf *bytes.Buffer, w int, m Messages) {
 	left.WriteString(ansiBold + ansiAccent + brand + ansiReset)
 	col := 1 + displayWidth(brand)
 
-	for i, mod := range a.registry.All() {
+	mods := a.registry.All()
+	tabWidth := func(i int) int {
+		return displayWidth(fmt.Sprintf(" %d:%s ", i+1, mods[i].Title(m)))
+	}
+	start := 0
+	for total, i := col-1, 0; i <= a.active && i < len(mods); i++ {
+		total += tabWidth(i)
+		for total > w && start < i {
+			total -= tabWidth(start)
+			start++
+		}
+	}
+	for i := start; i < len(mods); i++ {
 		idx := i
-		label := " " + strconv.Itoa(i+1) + ":" + mod.Title(m) + " "
+		label := fmt.Sprintf(" %d:%s ", i+1, mods[i].Title(m))
 		lw := displayWidth(label)
+		if col+lw-1 > w {
+			break
+		}
 		a.addHit(1, col, col+lw-1, func(_ context.Context) {
 			a.active = idx
-			a.palette = nil
-			a.form = nil
-			a.showHelp = false
+			a.actSel = 0
 		})
+		style := ansiMuted
 		if i == a.active {
-			left.WriteString(ansiAccentBg + label + ansiReset + " ")
-			col += lw + 1
-		} else {
-			left.WriteString(ansiMuted + label + ansiReset)
-			col += lw
+			style = ansiAccentBg
 		}
+		left.WriteString(style + label + ansiReset)
+		col += lw
 	}
 
 	dot := ansiRed + "○ " + m.Offline
@@ -1300,7 +1326,8 @@ func (a *App) renderTopBar(buf *bytes.Buffer, w int, m Messages) {
 	rw := displayWidth(rightPlain)
 	gap := w - lw - rw
 	if gap < 1 {
-		gap = 1
+		buf.WriteString(left.String() + ansiClearLine + "\r\n")
+		return
 	}
 	rightStart := col + gap
 	stateStart := rightStart + 1
@@ -1337,7 +1364,7 @@ func (a *App) renderActionBar(buf *bytes.Buffer, row, w int, m Messages) {
 	b.WriteString(ansiKeyBadge + menuTxt + ansiReset + menuLabel)
 	col += menuW
 
-	if mod := a.activeModule(); mod != nil {
+	if mod := a.activeModule(); mod != nil && mod.ID() != "account" {
 		isChat := mod.ID() == "chat"
 		highlightBar := mod.ItemCount(a) == 0
 		acts := a.visibleBarActions(mod)
@@ -1396,10 +1423,10 @@ func (a *App) buildPaletteLines(w, h int, m Messages) []string {
 		"",
 		padL + ansiAccent + "┌─ " + truncate(p.title, boxW-6) + " " + strings.Repeat("─", maxInt(0, boxW-5-displayWidth(truncate(p.title, boxW-6)))) + "┐" + ansiReset,
 	}
-	for i, act := range p.actions {
-		if len(lines) >= h-3 {
-			break
-		}
+	rows := max(1, h-5)
+	start := viewportStart(p.sel, rows, len(p.actions))
+	for i := start; i < min(start+rows, len(p.actions)); i++ {
+		act := p.actions[i]
 		actCopy := act
 		a.addBodyHit(len(lines), leftPad+1, leftPad+boxW, func(ctx context.Context) {
 			a.palette = nil
@@ -1424,7 +1451,7 @@ func (a *App) buildPaletteLines(w, h int, m Messages) []string {
 	return lines
 }
 
-func (a *App) buildFormLines(w, _ int, m Messages) []string {
+func (a *App) buildFormLines(w, h int, m Messages) []string {
 	f := a.form
 	boxW := 60
 	if w-6 < boxW {
@@ -1434,10 +1461,12 @@ func (a *App) buildFormLines(w, _ int, m Messages) []string {
 	padL := strings.Repeat(" ", leftPad)
 	title := truncate(f.title, boxW-6)
 	lines := []string{
-		"",
 		padL + ansiAccent + "┌─ " + title + " " + strings.Repeat("─", maxInt(0, boxW-5-displayWidth(title))) + "┐" + ansiReset,
 	}
-	for i, field := range f.fields {
+	rows := max(1, (h-4)/2)
+	start := viewportStart(f.focused, rows, len(f.fields))
+	for i := start; i < min(start+rows, len(f.fields)); i++ {
+		field := f.fields[i]
 		idx := i
 		lbl := field.Label(m)
 		if field.Required {
@@ -1469,12 +1498,8 @@ func (a *App) buildFormLines(w, _ int, m Messages) []string {
 		lines = append(lines, padL+ansiAccent+"│"+ansiReset+ansiRed+padRight(" "+f.errMsg, boxW-2)+ansiReset+ansiAccent+"│"+ansiReset)
 	}
 	// Clickable Submit & Cancel buttons inside the form
-	okBtn := " [ Enter 确认 ] "
-	cancelBtn := " [ Esc 取消 ] "
-	if a.lang == LangEN {
-		okBtn = " [ Enter Submit ] "
-		cancelBtn = " [ Esc Cancel ] "
-	}
+	okBtn := pickStr(m, "[确认]", "[Submit]")
+	cancelBtn := pickStr(m, "[取消]", "[Cancel]")
 	btnRowIdx := len(lines)
 	okX1 := leftPad + 3
 	okX2 := okX1 + displayWidth(okBtn) - 1
@@ -1487,8 +1512,6 @@ func (a *App) buildFormLines(w, _ int, m Messages) []string {
 	padAfter := maxInt(0, boxW-2-displayWidth(btnContent))
 	lines = append(lines,
 		padL+ansiAccent+"│"+ansiReset+btnContent+strings.Repeat(" ", padAfter)+ansiAccent+"│"+ansiReset,
-		padL+ansiAccent+"├"+strings.Repeat("─", boxW-2)+"┤"+ansiReset,
-		padL+ansiAccent+"│"+ansiReset+ansiMuted+padRight(" "+m.FormHint, boxW-2)+ansiReset+ansiAccent+"│"+ansiReset,
 		padL+ansiAccent+"└"+strings.Repeat("─", boxW-2)+"┘"+ansiReset,
 	)
 	return lines
