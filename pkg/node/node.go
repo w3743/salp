@@ -297,6 +297,9 @@ func New(cfg Config) (*Node, error) {
 	shaper := routing.NewIdleUploadShaper(netProf.MeasuredUpBps, cfg.MaxRelayRatio)
 	rtr.RegisterQuotaHook(shaper)
 	bundle := buildBuiltinBundle(ident, store, rtr)
+	if err := bundle.configureStores(cfg.DataDir); err != nil {
+		return nil, fmt.Errorf("configure builtin plugin stores: %w", err)
+	}
 	mirrors := cfg.FallbackMirrors
 	if len(mirrors) == 0 {
 		mirrors = append([]string(nil), DefaultFallbackMirrors...)

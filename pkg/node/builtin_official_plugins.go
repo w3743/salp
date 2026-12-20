@@ -3,6 +3,9 @@
 package node
 
 import (
+	"net/http"
+	"path/filepath"
+
 	"github.com/w3743/salp/pkg/identity"
 	"github.com/w3743/salp/pkg/mailbox"
 	"github.com/w3743/salp/pkg/pluginhost"
@@ -11,13 +14,15 @@ import (
 	"github.com/w3743/salp/plugins/im"
 	"github.com/w3743/salp/plugins/ledger"
 	"github.com/w3743/salp/plugins/voice"
-	"net/http"
 )
 
 type builtinBundle struct {
 	Plugins []pluginhost.BuiltinPlugin
 	API     map[string]http.Handler
 	Ledger  *ledger.Service
+	IM      *im.Service
+	Drive   *drive.Service
+	Voice   *voice.Service
 }
 
 func buildBuiltinBundle(ident *identity.NodeIdentity, _ *mailbox.Store, rtr *routing.Router) *builtinBundle {
@@ -26,9 +31,7 @@ func buildBuiltinBundle(ident *identity.NodeIdentity, _ *mailbox.Store, rtr *rou
 		peerID = ident.PeerID
 	}
 	imSvc := im.NewService(ident)
-	voiceSvc := voice.NewService(peerID, peerID, func(groupID string, epoch uint64) ([]byte, bool) {
-		return nil, false
-	})
+	voiceSvc := voice.NewService(peerID, peerID, imSvc.GroupEpochKey)
 	driveSvc := drive.NewService(nil)
 	ledgerSvc := ledger.NewService(ledger.NewLedger())
 	if rtr != nil {
@@ -36,9 +39,29 @@ func buildBuiltinBundle(ident *identity.NodeIdentity, _ *mailbox.Store, rtr *rou
 	}
 	return &builtinBundle{
 		Plugins: []pluginhost.BuiltinPlugin{imSvc, voiceSvc, driveSvc, ledgerSvc},
-		API:     map[string]http.Handler{"drive": driveSvc, "voice": voiceSvc, "ledger": ledgerSvc},
+		API:     map[string]http.Handler{"im": imSvc, "drive": driveSvc, "voice": voiceSvc, "ledger": ledgerSvc},
 		Ledger:  ledgerSvc,
+		IM:      imSvc,
+		Drive:   driveSvc,
+		Voice:   voiceSvc,
 	}
+}
+
+func (b *builtinBundle) configureStores(dataDir string) error {
+	if b == nil || dataDir == "" {
+		return nil
+	}
+	if b.IM != nil {
+		if err := b.IM.ConfigureStore(filepath.Join(dataDir, "plugins", "im")); err != nil {
+			return err
+		}
+	}
+	if b.Drive != nil {
+		if err := b.Drive.ConfigureStore(filepath.Join(dataDir, "plugins", "drive")); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func builtinPlugins() []pluginhost.BuiltinPlugin {

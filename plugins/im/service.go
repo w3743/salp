@@ -729,6 +729,25 @@ func (s *Service) acceptGroupInvite(inv GroupInvite) error {
 	return nil
 }
 
+// GroupEpochKey returns a defensive copy of the symmetric 32-byte key for
+// groupID when epoch matches the group's current epoch.
+func (s *Service) GroupEpochKey(groupID string, epoch uint64) ([]byte, bool) {
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" || epoch == 0 {
+		return nil, false
+	}
+	s.mu.RLock()
+	g, ok := s.groups[groupID]
+	if !ok || g.Epoch != epoch || len(g.EpochKey) != 32 {
+		s.mu.RUnlock()
+		return nil, false
+	}
+	out := make([]byte, len(g.EpochKey))
+	copy(out, g.EpochKey)
+	s.mu.RUnlock()
+	return out, true
+}
+
 // ConfigureStore attaches a durable on-disk MessageStore to the IM service so
 // sequenced messages, ACKs, and retry queues survive process restarts.
 func (s *Service) ConfigureStore(dir string) error {

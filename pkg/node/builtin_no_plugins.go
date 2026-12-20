@@ -30,3 +30,5 @@ func buildBuiltinBundle(ident *identity.NodeIdentity, _ *mailbox.Store, rtr *rou
 
 // builtinPlugins returns no static plugins in a community/headless build.
 func builtinPlugins() []pluginhost.BuiltinPlugin { return nil }
+
+func (*builtinBundle) configureStores(string) error { return nil }
