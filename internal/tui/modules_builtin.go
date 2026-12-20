@@ -108,7 +108,7 @@ func (*chatModule) Actions(app *App) []Action {
 				}
 				sel := files[app.driveSel]
 				dest := strings.Trim(v["dest"], `"'`)
-				if _, err := app.client.DriveDownload(ctx, sel.FileID, dest); err != nil {
+				if _, err := app.client.DriveDownloadInGroup(ctx, sel.GroupID, sel.FileID, dest); err != nil {
 					return err
 				}
 				app.setToast(pickStr(app.lang.Catalog(), "已下载："+dest, "Downloaded: "+dest), false)
