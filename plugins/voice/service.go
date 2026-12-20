@@ -128,6 +128,14 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 	if frame.GroupID == "" || frame.SenderPub == "" || frame.CipherB64 == "" {
 		return nil, errors.New("voice: incomplete frame")
 	}
+	s.mu.RLock()
+	if rm, ok := s.rooms[frame.GroupID]; ok {
+		if p, exists := rm.participants[frame.SenderPub]; exists && p.ServerMuted {
+			s.mu.RUnlock()
+			return nil, errors.New("voice: sender is server-muted")
+		}
+	}
+	s.mu.RUnlock()
 	if s.keyResolver == nil {
 		return nil, errors.New("voice: no key resolver configured")
 	}
