@@ -527,51 +527,77 @@ func (s *Service) CreateGroup(groupID, name string) (*GroupState, error) {
 // SealGroupMessage encrypts a group chat message using AES-GCM bound to groupID and epoch.
 func (s *Service) SealGroupMessage(groupID, sender, text string) (uint64, string, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	g, ok := s.groups[groupID]
 	if !ok {
+		s.mu.Unlock()
 		return 0, "", fmt.Errorf("im: unknown group %q", groupID)
 	}
 	ct, err := SealGroupPayload(g.EpochKey, groupID, g.Epoch, []byte(text))
 	if err != nil {
+		s.mu.Unlock()
 		return 0, "", err
 	}
+	epoch := g.Epoch
 	g.Messages = append(g.Messages, GroupMessage{
-		GroupID: groupID, Epoch: g.Epoch, Sender: sender, Text: text, SentAt: time.Now().Unix(),
+		GroupID: groupID, Epoch: epoch, Sender: sender, Text: text, SentAt: time.Now().Unix(),
 	})
 	if len(g.Messages) > s.maxMsgs {
 		g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
 	}
+	store := s.store
 	s.notifyLocked()
-	return g.Epoch, ct, nil
+	s.mu.Unlock()
+	if store != nil {
+		_, _ = store.RecordOutgoing(groupID, sender, text)
+	}
+	return epoch, ct, nil
 }
 
 // OpenGroupMessage decrypts and records a group message for groupID.
 func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 string) (string, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	g, ok := s.groups[groupID]
 	if !ok {
+		s.mu.Unlock()
 		return "", fmt.Errorf("im: unknown group %q", groupID)
 	}
 	if groupID != PublicGroupID && len(g.Members) > 0 && !g.Members[sender] {
+		s.mu.Unlock()
 		return "", fmt.Errorf("im: sender %q is not an active member of %q", sender, groupID)
 	}
 	if epoch != g.Epoch {
+		s.mu.Unlock()
 		return "", fmt.Errorf("im: epoch mismatch got %d want %d", epoch, g.Epoch)
 	}
 	pt, err := OpenGroupPayload(g.EpochKey, groupID, epoch, ctB64)
 	if err != nil {
+		s.mu.Unlock()
 		return "", err
 	}
+	text := string(pt)
+	sentAt := time.Now().Unix()
 	g.Messages = append(g.Messages, GroupMessage{
-		GroupID: groupID, Epoch: epoch, Sender: sender, Text: string(pt), SentAt: time.Now().Unix(),
+		GroupID: groupID, Epoch: epoch, Sender: sender, Text: text, SentAt: sentAt,
 	})
 	if len(g.Messages) > s.maxMsgs {
 		g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
 	}
+	store := s.store
 	s.notifyLocked()
-	return string(pt), nil
+	s.mu.Unlock()
+	if store != nil {
+		ctSum := sha256.Sum256([]byte(ctB64))
+		msgID := fmt.Sprintf("%s:%x", makeMessageID(groupID, sender, epoch), ctSum[:8])
+		_, _ = store.RecordIncoming(PersistentMessage{
+			MessageID: msgID,
+			ConvID:    groupID,
+			Sender:    sender,
+			Seq:       epoch,
+			Text:      text,
+			SentAt:    sentAt,
+		})
+	}
+	return text, nil
 }
 
 // RevokeGroupMember removes memberID from a private group, zeroes the old

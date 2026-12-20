@@ -189,3 +189,42 @@ func TestIMServiceStoreHTTPEndpoints(t *testing.T) {
 		t.Fatalf("unexpected HTTP messages after restart: err=%v body=%s", err, rr.Body.String())
 	}
 }
+
+func TestIMServiceSealAndOpenPersistToStore(t *testing.T) {
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	alice := NewService(nil)
+	bob := NewService(nil)
+	if err := alice.ConfigureStore(dirA); err != nil {
+		t.Fatalf("alice ConfigureStore: %v", err)
+	}
+	if err := bob.ConfigureStore(dirB); err != nil {
+		t.Fatalf("bob ConfigureStore: %v", err)
+	}
+	ep, ct, err := alice.SealGroupMessage(PublicGroupID, "alice", "hello persisted group")
+	if err != nil {
+		t.Fatalf("SealGroupMessage: %v", err)
+	}
+	if _, err := bob.OpenGroupMessage(PublicGroupID, ep, "alice", ct); err != nil {
+		t.Fatalf("OpenGroupMessage: %v", err)
+	}
+	// Duplicate open must not create a duplicate store entry.
+	if _, err := bob.OpenGroupMessage(PublicGroupID, ep, "alice", ct); err != nil {
+		t.Fatalf("duplicate OpenGroupMessage: %v", err)
+	}
+
+	restartedA := NewService(nil)
+	restartedB := NewService(nil)
+	if err := restartedA.ConfigureStore(dirA); err != nil {
+		t.Fatalf("restartedA ConfigureStore: %v", err)
+	}
+	if err := restartedB.ConfigureStore(dirB); err != nil {
+		t.Fatalf("restartedB ConfigureStore: %v", err)
+	}
+	if msgs := restartedA.Store().Messages(PublicGroupID); len(msgs) != 1 || msgs[0].Text != "hello persisted group" {
+		t.Fatalf("expected persisted outgoing message on A, got %+v", msgs)
+	}
+	if msgs := restartedB.Store().Messages(PublicGroupID); len(msgs) != 1 || msgs[0].Text != "hello persisted group" {
+		t.Fatalf("expected single deduplicated incoming message on B, got %+v", msgs)
+	}
+}
