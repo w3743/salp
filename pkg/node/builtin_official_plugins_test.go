@@ -17,7 +17,7 @@ func TestBuiltinBundleVoiceKeyAndPersistentStores(t *testing.T) {
 	if b.IM == nil || b.Drive == nil || b.Voice == nil || b.Ledger == nil {
 		t.Fatal("expected all builtin services to be initialized")
 	}
-	for _, name := range []string{"im", "drive", "voice", "ledger"} {
+	for _, name := range []string{"drive", "voice", "ledger"} {
 		if b.API[name] == nil {
 			t.Fatalf("missing API handler for %q", name)
 		}

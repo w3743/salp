@@ -39,7 +39,7 @@ func buildBuiltinBundle(ident *identity.NodeIdentity, _ *mailbox.Store, rtr *rou
 	}
 	return &builtinBundle{
 		Plugins: []pluginhost.BuiltinPlugin{imSvc, voiceSvc, driveSvc, ledgerSvc},
-		API:     map[string]http.Handler{"im": imSvc, "drive": driveSvc, "voice": voiceSvc, "ledger": ledgerSvc},
+		API:     map[string]http.Handler{"drive": driveSvc, "voice": voiceSvc, "ledger": ledgerSvc},
 		Ledger:  ledgerSvc,
 		IM:      imSvc,
 		Drive:   driveSvc,
