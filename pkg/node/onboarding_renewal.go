@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -57,4 +58,40 @@ func renewMemberAdmission(n privateNetwork, memberSignPub string, ttl time.Durat
 	root := ed25519.NewKeyFromSeed(n.Issuer)
 	defer clear(root)
 	return signedAdmission(n.ID, memberSignPub, root, ttl, now)
+}
+
+// handleNetworkCertStatus returns read-only admission certificate expiration
+// and renewal-window status for the active private network.
+func (d *Node) handleNetworkCertStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	d.privateMu.Lock()
+	netProf := d.privateNet
+	d.privateMu.Unlock()
+	if netProf == nil {
+		writeJSON(w, map[string]any{"joined": false})
+		return
+	}
+	now := time.Now()
+	exp, err := admissionExpiry(netProf.Admission)
+	if err != nil {
+		writeJSON(w, map[string]any{
+			"joined":     true,
+			"network_id": netProf.ID,
+			"error":      "admission certificate unavailable",
+		})
+		return
+	}
+	need, _ := needsAdmissionRenewal(netProf.Admission, now, defaultAdmissionRenewWindow)
+	remaining := int64(exp.Sub(now).Seconds())
+	writeJSON(w, map[string]any{
+		"joined":            true,
+		"network_id":        netProf.ID,
+		"is_owner":          len(netProf.Issuer) == ed25519.SeedSize,
+		"expires_at":        exp.Unix(),
+		"remaining_seconds": remaining,
+		"needs_renewal":     need,
+	})
 }

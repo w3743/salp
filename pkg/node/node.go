@@ -631,6 +631,7 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/network/autolisten", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/nearby", d.handleNearbyCandidates)
 	mux.HandleFunc("/api/network/path", d.handleNetworkPath)
+	mux.HandleFunc("/api/network/cert", d.handleNetworkCertStatus)
 	mux.HandleFunc("/api/pairing/sessions", d.handlePairingSessions)
 	mux.HandleFunc("/api/pairing/approve", d.handlePairingDecision)
 	mux.HandleFunc("/api/pairing/reject", d.handlePairingDecision)

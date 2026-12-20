@@ -89,6 +89,7 @@ func pairingCode(n *identity.NodeIdentity) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer clear(priv)
 	p := pairingDevice{Signing: n.SignPublic, Encryption: n.X25519Public}
 	p.Signature = ed25519.Sign(priv, deviceMessage(p))
 	raw, err := json.Marshal(p)
