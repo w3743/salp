@@ -100,6 +100,8 @@ type Node struct {
 	privateStartFailure string
 	fabricIPv4          string
 	fabricAuto          bool
+	fabricListenPort    uint16
+	lanOnboard          *LANOnboardRegistry
 	privateMu           sync.Mutex
 	privateNet          *privateNetwork
 	privateMux          *transport.Mux
@@ -624,6 +626,8 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/join", d.handleJoin)
 	mux.HandleFunc("/api/network/device", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/fabric", d.handlePrivateNetwork)
+	mux.HandleFunc("/api/network/autolisten", d.handlePrivateNetwork)
+	mux.HandleFunc("/api/network/nearby", d.handleNearbyCandidates)
 	mux.HandleFunc("/api/network/create", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/invite/create", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/probe", d.handlePrivateProbe)

@@ -2,13 +2,18 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/w3743/salp/pkg/transport"
 )
 
 func TestLANOnboardBeaconValidation(t *testing.T) {
@@ -184,5 +189,84 @@ func TestSharedFabricConfigWithPort(t *testing.T) {
 	}
 	if _, err := cfg.sharedFabricConfigWithPort(0); err == nil {
 		t.Fatal("expected error for zero listen port")
+	}
+}
+
+type mockAutoListenBackend struct {
+	transport.OverlayBackend
+	start func(ctx context.Context, cfg transport.GlobalMeshConfig) error
+}
+
+func (m mockAutoListenBackend) Start(ctx context.Context, cfg transport.GlobalMeshConfig) error {
+	return m.start(ctx, cfg)
+}
+func (mockAutoListenBackend) Close() error { return nil }
+
+func TestBootSharedFabricAutoListenAndNearbyAPI(t *testing.T) {
+	orig := sharedFabricBackend
+	t.Cleanup(func() { sharedFabricBackend = orig })
+
+	// Fallback from 11010 (EADDRINUSE) to 11011.
+	sharedFabricBackend = func() transport.OverlayBackend {
+		return mockAutoListenBackend{start: func(_ context.Context, cfg transport.GlobalMeshConfig) error {
+			if len(cfg.Listeners) == 1 && cfg.Listeners[0] == "tcp://0.0.0.0:11010" {
+				return fmt.Errorf("bind tcp 0.0.0.0:11010: %w", syscall.EADDRINUSE)
+			}
+			return nil
+		}}
+	}
+	n := &Node{ident: testDevice(t)}
+	port, err := n.bootSharedFabricAutoListen(context.Background(), Config{SharedFabricIPv4: "100.64.10.5"})
+	if err != nil {
+		t.Fatalf("bootSharedFabricAutoListen fallback failed: %v", err)
+	}
+	if port != 11011 || n.fabricListenPort != 11011 || n.fabricAuto {
+		t.Fatalf("unexpected auto-listen state: port=%d nodePort=%d auto=%v", port, n.fabricListenPort, n.fabricAuto)
+	}
+
+	// Verify nearby API returns ingested candidates and listen_port.
+	now := time.Now()
+	raw, err := EncodeLANOnboardBeacon(LANOnboardBeacon{
+		CandidateID: "peer-near",
+		Label:       "LivingRoom-ARM64",
+		Port:        11011,
+		SentAt:      now.Unix(),
+	})
+	if err != nil {
+		t.Fatalf("EncodeLANOnboardBeacon: %v", err)
+	}
+	if ok, err := n.ensureLANOnboardRegistry().Ingest("wlan0", netip.MustParsePrefix("192.168.1.0/24"), netip.MustParseAddr("192.168.1.42"), raw, now); err != nil || !ok {
+		t.Fatalf("Ingest failed: ok=%v err=%v", ok, err)
+	}
+	rr := httptest.NewRecorder()
+	n.handleNearbyCandidates(rr, httptest.NewRequest(http.MethodPost, "/api/network/nearby", nil))
+	if rr.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for POST nearby, got %d", rr.Code)
+	}
+	rr = httptest.NewRecorder()
+	n.handleNearbyCandidates(rr, httptest.NewRequest(http.MethodGet, "/api/network/nearby", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for GET nearby, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		ListenPort uint16                `json:"listen_port"`
+		Candidates []LANOnboardCandidate `json:"candidates"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode nearby response: %v", err)
+	}
+	if resp.ListenPort != 11011 || len(resp.Candidates) != 1 || resp.Candidates[0].Addr != "192.168.1.42:11011" {
+		t.Fatalf("unexpected nearby response: %+v", resp)
+	}
+
+	// Exhausted candidate range returns ErrAutoListenExhausted.
+	sharedFabricBackend = func() transport.OverlayBackend {
+		return mockAutoListenBackend{start: func(_ context.Context, _ transport.GlobalMeshConfig) error {
+			return fmt.Errorf("bind: %w", syscall.EADDRINUSE)
+		}}
+	}
+	n2 := &Node{ident: testDevice(t)}
+	if _, err := n2.bootSharedFabricAutoListen(context.Background(), Config{SharedFabricIPv4: "100.64.10.6"}); !errors.Is(err, ErrAutoListenExhausted) {
+		t.Fatalf("expected ErrAutoListenExhausted, got %v", err)
 	}
 }

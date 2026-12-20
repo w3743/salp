@@ -416,6 +416,8 @@ func (d *Node) handlePrivateNetwork(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/network/fabric":
 		d.configureDesktopFabric(w, r)
+	case "/api/network/autolisten":
+		d.configureDesktopAutoListen(w, r)
 	case "/api/network/device":
 		code, err := pairingCode(d.ident)
 		if err != nil {
