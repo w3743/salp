@@ -42,11 +42,16 @@ type driveWireRequest struct {
 	Data64 string `json:"data_b64,omitempty"`
 }
 
+// ErrQuotaExceeded is returned when storing a file would exceed the configured
+// local storage limit.
+var ErrQuotaExceeded = errors.New("drive: storage quota exceeded")
+
 // Service implements the official Salp encrypted drive and multi-relay chunk
 // distribution plugin (BuiltinPlugin + HTTP UI/API).
 type Service struct {
 	mu       sync.RWMutex
 	storeDir string
+	maxBytes int64
 	chunks   map[string][]byte
 	files    map[string]FileRecord
 	relays   []string
@@ -62,6 +67,46 @@ func NewService(relays []string) *Service {
 }
 
 func (s *Service) Manifest() *pb.PluginManifest { return Manifest() }
+
+// SetStorageQuota sets the maximum cumulative file bytes allowed on this node.
+// A non-positive value disables the limit.
+func (s *Service) SetStorageQuota(maxBytes int64) {
+	s.mu.Lock()
+	if maxBytes <= 0 {
+		s.maxBytes = 0
+	} else {
+		s.maxBytes = maxBytes
+	}
+	s.mu.Unlock()
+}
+
+// StorageUsage returns the current total size of stored files and the configured quota (0 = unlimited).
+func (s *Service) StorageUsage() (usedBytes, maxBytes int64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.usedBytesLocked(), s.maxBytes
+}
+
+func (s *Service) usedBytesLocked() int64 {
+	var total int64
+	for _, f := range s.files {
+		total += f.Size
+	}
+	return total
+}
+
+func (s *Service) checkQuotaLocked(fileID string, incoming int64) error {
+	if s.maxBytes <= 0 {
+		return nil
+	}
+	if _, exists := s.files[fileID]; exists {
+		return nil // idempotent overwrite of same content-addressed file
+	}
+	if s.usedBytesLocked()+incoming > s.maxBytes {
+		return ErrQuotaExceeded
+	}
+	return nil
+}
 
 // SetRelays updates the candidate relay peer list used for ReplicaPlan.
 func (s *Service) SetRelays(relays []string) {
@@ -89,6 +134,9 @@ func (s *Service) StoreGroupFile(groupID, rawName string, data []byte, replicasP
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkQuotaLocked(fileID, int64(len(data))); err != nil {
+		return FileRecord{}, err
+	}
 	for _, c := range chunks {
 		cp := make([]byte, len(c.Data))
 		copy(cp, c.Data)

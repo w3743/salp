@@ -102,6 +102,7 @@ type Node struct {
 	fabricAuto          bool
 	fabricListenPort    uint16
 	lanOnboard          *LANOnboardRegistry
+	pairingMgr          *PairingSessionManager
 	privateMu           sync.Mutex
 	privateNet          *privateNetwork
 	privateMux          *transport.Mux
@@ -628,6 +629,10 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/network/fabric", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/autolisten", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/nearby", d.handleNearbyCandidates)
+	mux.HandleFunc("/api/pairing/sessions", d.handlePairingSessions)
+	mux.HandleFunc("/api/pairing/approve", d.handlePairingDecision)
+	mux.HandleFunc("/api/pairing/reject", d.handlePairingDecision)
+	mux.HandleFunc("/api/pairing/cancel", d.handlePairingDecision)
 	mux.HandleFunc("/api/network/create", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/invite/create", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/probe", d.handlePrivateProbe)

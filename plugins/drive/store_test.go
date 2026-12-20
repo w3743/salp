@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -148,5 +149,40 @@ func TestDriveHTTPGroupGuardAndConfirmReplica(t *testing.T) {
 	files := svc.ListGroupFiles("priv-group")
 	if len(files) != 1 || !files[0].LocalSaved || len(files[0].ConfirmedPeers) != 1 || files[0].ConfirmedPeers[0] != "peer-C" {
 		t.Fatalf("unexpected file status after confirm_replica: %+v", files)
+	}
+}
+
+func TestDriveStorageQuotaGuard(t *testing.T) {
+	svc := NewService(nil)
+	if err := svc.ConfigureStore(t.TempDir()); err != nil {
+		t.Fatalf("ConfigureStore: %v", err)
+	}
+	svc.SetStorageQuota(100)
+
+	r1, err := svc.StoreGroupFile("g1", "a.bin", make([]byte, 60), 1)
+	if err != nil {
+		t.Fatalf("first store within quota failed: %v", err)
+	}
+	used, maxB := svc.StorageUsage()
+	if used != 60 || maxB != 100 {
+		t.Fatalf("unexpected usage: used=%d max=%d", used, maxB)
+	}
+	// Overflow must be rejected cleanly without changing stored files.
+	if _, err := svc.StoreGroupFile("g1", "b.bin", make([]byte, 50), 1); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("expected ErrQuotaExceeded, got %v", err)
+	}
+	if len(svc.ListFiles()) != 1 {
+		t.Fatalf("expected 1 file after rejected store, got %d", len(svc.ListFiles()))
+	}
+	// Idempotent re-store of same content succeeds within quota.
+	if _, err := svc.StoreGroupFile("g1", "a-dup.bin", make([]byte, 60), 1); err != nil {
+		t.Fatalf("idempotent re-store should succeed: %v", err)
+	}
+	// Deleting frees quota space.
+	if !svc.DeleteFile(r1.FileID) {
+		t.Fatal("DeleteFile returned false")
+	}
+	if _, err := svc.StoreGroupFile("g1", "b.bin", make([]byte, 80), 1); err != nil {
+		t.Fatalf("store after delete should succeed: %v", err)
 	}
 }

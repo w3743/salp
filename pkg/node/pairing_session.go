@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -221,6 +222,24 @@ func (m *PairingSessionManager) Get(sessionID string, now time.Time) (PairingSes
 		return PairingSession{}, false
 	}
 	return sess.clone(), true
+}
+
+// List returns copies of all tracked sessions after expiring stale pending ones.
+func (m *PairingSessionManager) List(now time.Time) []PairingSession {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expireLocked(now)
+	out := make([]PairingSession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		out = append(out, s.clone())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }
 
 // CleanupExpired transitions expired pending sessions and removes terminal

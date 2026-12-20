@@ -94,6 +94,9 @@ func (s *Service) FetchFileFromPeer(conn net.Conn, rec FileRecord) (FileRecord, 
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkQuotaLocked(fileID, int64(len(out))); err != nil {
+		return FileRecord{}, nil, fetched, err
+	}
 	for _, c := range chunks {
 		cp := make([]byte, len(c.Data))
 		copy(cp, c.Data)

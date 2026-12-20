@@ -35,7 +35,7 @@
 
 ### 路线图特性分支进展（未发版，仍保持 `v0.0.6` 基线）
 
-- `feat/roadmap-humble-version-and-milestones` 已补充谦虚版本号约束（[发布与托管](RELEASE_AND_HOSTING.md#版本号原则保持谦虚)）、局域网零配置发现报文与端口回退辅助（`11010–11012`）、IM 消息持久化/ACK/重试/去重存储与 HTTP 接口、Drive 磁盘分片/清单持久化与跨群下载拒绝接口，并已将内置 IM/Drive 持久化目录与语音群密钥解析（`im.Service.GroupEpochKey`）接入 `buildBuiltinBundle`。
-- 以上新增能力已通过本机单元测试、`-tags builtin_official_plugins` 节点测试、`windows/arm64` 与 `linux/amd64` 交叉编译检查（仅验证编译，不代表实机运行）和全仓库回归（`gofmt`、`go vet`、`go test -count=1 ./...`）；真实双机离线组网、跨路由器、以及 5～10 台设备 72 小时运行仍为未测或受阻状态。
+- `feat/roadmap-humble-version-and-milestones` 已补充谦虚版本号约束（[发布与托管](RELEASE_AND_HOSTING.md#版本号原则保持谦虚)）、局域网零配置发现报文/UDP 接收循环/端口回退辅助（`11010–11012`）与 `/api/network/autolisten` `/api/network/nearby` 接口、免复制 SAS 配对会话管理器与本地管理 API（`/api/pairing/*`）、单飞重连与指数退避协调器、30 天成员证书到期检查与续期辅助、IM 消息持久化/ACK/重试/去重存储与私有群成员撤销密钥轮换、Drive 磁盘分片/清单持久化/按需拉取/配额保护/跨群下载拒绝接口，并已将内置 IM/Drive 持久化目录与语音群密钥解析（`im.Service.GroupEpochKey`）接入 `buildBuiltinBundle`。
+- 以上新增能力已通过本机单元测试、`-tags builtin_official_plugins` 节点与 TUI 测试、`windows/arm64` 与 `linux/amd64` 交叉编译检查（仅验证编译，不代表实机运行）和全仓库回归（`gofmt`、`go vet`、`go test -count=1 ./...`）；真实双机离线组网、跨路由器、以及 5～10 台设备 72 小时运行仍为未测或受阻状态。
 
 本页未收录 Windows AMD64 与 ARM64 真实双机通过记录、跨路由器验收、5～10 台设备 72 小时运行或独立审计结论。请使用可恢复的测试设备与样本数据。详见[安全策略](../SECURITY.md)与[首轮验收](LAN_ONBOARDING_PLAN.md)。
