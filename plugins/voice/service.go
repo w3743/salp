@@ -83,6 +83,22 @@ func (s *Service) Join(groupID, signPub, alias, role string) VoiceRoomView {
 	return s.roomViewLocked(rm)
 }
 
+// Leave removes a participant from a group voice room and deletes empty rooms.
+func (s *Service) Leave(groupID, signPub string) VoiceRoomView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rm, ok := s.rooms[groupID]
+	if !ok {
+		return VoiceRoomView{GroupID: groupID}
+	}
+	delete(rm.participants, signPub)
+	if len(rm.participants) == 0 {
+		delete(s.rooms, groupID)
+		return VoiceRoomView{GroupID: groupID}
+	}
+	return s.roomViewLocked(rm)
+}
+
 // SetMute updates mute state; moderatorRank must outrank target if server-muting.
 func (s *Service) SetMute(groupID, actorRole, targetPub string, muted, serverMute bool) error {
 	s.mu.Lock()
@@ -298,6 +314,34 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		view := s.Join(req.GroupID, req.SignPub, req.Alias, req.Role)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(view)
+	case path == "/api/leave" && r.Method == http.MethodPost:
+		var req struct {
+			GroupID string `json:"group_id"`
+			SignPub string `json:"sign_pub"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil || req.GroupID == "" || req.SignPub == "" {
+			http.Error(w, "invalid leave request", http.StatusBadRequest)
+			return
+		}
+		view := s.Leave(req.GroupID, req.SignPub)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(view)
+	case path == "/api/mute" && r.Method == http.MethodPost:
+		var req struct {
+			GroupID string `json:"group_id"`
+			SignPub string `json:"sign_pub"`
+			Muted   bool   `json:"muted"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil || req.GroupID == "" || req.SignPub == "" {
+			http.Error(w, "invalid mute request", http.StatusBadRequest)
+			return
+		}
+		if err := s.SetMute(req.GroupID, "member", req.SignPub, req.Muted, false); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(s.RoomView(req.GroupID))
 	default:
 		http.NotFound(w, r)
 	}

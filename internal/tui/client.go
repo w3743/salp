@@ -319,7 +319,9 @@ type DriveFile struct {
 	GroupID     string   `json:"group_id,omitempty"`
 	Name        string   `json:"name"`
 	Size        int64    `json:"size"`
+	SHA256      string   `json:"sha256,omitempty"`
 	ChunkHashes []string `json:"chunk_hashes"`
+	CreatedAt   int64    `json:"created_at,omitempty"`
 }
 
 func (c *Client) DriveFiles(ctx context.Context) ([]DriveFile, error) {
@@ -347,15 +349,49 @@ func (c *Client) DriveUpload(ctx context.Context, groupID, localPath string) (Dr
 	return out.File, err
 }
 
+func (c *Client) DriveDownload(ctx context.Context, fileID, destPath string) (DriveFile, error) {
+	var out struct {
+		File       DriveFile `json:"file"`
+		DataBase64 string    `json:"data_base64"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/desktop/drive/api/download?file_id="+url.QueryEscape(fileID), nil, &out)
+	if err != nil {
+		return DriveFile{}, err
+	}
+	raw, err := base64.StdEncoding.DecodeString(out.DataBase64)
+	if err != nil {
+		return DriveFile{}, fmt.Errorf("invalid base64 payload: %w", err)
+	}
+	if dir := filepath.Dir(destPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return DriveFile{}, err
+		}
+	}
+	if err := os.WriteFile(destPath, raw, 0o600); err != nil {
+		return DriveFile{}, err
+	}
+	return out.File, nil
+}
+
+func (c *Client) DriveDelete(ctx context.Context, fileID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/desktop/drive/api/delete", map[string]string{
+		"file_id": fileID,
+	}, nil)
+}
+
 type VoiceParticipant struct {
-	SignPub string `json:"sign_pub"`
-	Alias   string `json:"alias"`
-	Role    string `json:"role"`
-	Muted   bool   `json:"muted"`
+	SignPub     string `json:"sign_pub"`
+	Alias       string `json:"alias"`
+	Role        string `json:"role"`
+	Muted       bool   `json:"muted"`
+	ServerMuted bool   `json:"server_muted,omitempty"`
 }
 
 type VoiceRoom struct {
 	GroupID      string             `json:"group_id"`
+	Joined       bool               `json:"joined,omitempty"`
+	MyMuted      bool               `json:"my_muted,omitempty"`
+	ServerMuted  bool               `json:"server_muted,omitempty"`
 	LatestSeq    uint64             `json:"latest_seq"`
 	Participants []VoiceParticipant `json:"participants"`
 }
@@ -380,6 +416,21 @@ func (c *Client) VoiceJoin(ctx context.Context, groupID, signPub, alias string) 
 		"sign_pub": signPub,
 		"alias":    alias,
 		"role":     "speaker",
+	}, nil)
+}
+
+func (c *Client) VoiceLeave(ctx context.Context, groupID, signPub string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/desktop/voice/api/leave", map[string]string{
+		"group_id": groupID,
+		"sign_pub": signPub,
+	}, nil)
+}
+
+func (c *Client) VoiceSetMute(ctx context.Context, groupID, signPub string, muted bool) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/desktop/voice/api/mute", map[string]any{
+		"group_id": groupID,
+		"sign_pub": signPub,
+		"muted":    muted,
 	}, nil)
 }
 

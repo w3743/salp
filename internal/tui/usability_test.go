@@ -334,3 +334,432 @@ func TestTUIUpdateBannerAndOpsActions(t *testing.T) {
 		t.Fatalf("expected restart status in EN ops view, got:\n%s", enOps)
 	}
 }
+
+func TestModernChatDriveVoiceViews(t *testing.T) {
+	app := NewApp(nil, &bytes.Buffer{}, LangZH)
+	app.width, app.height = 100, 28
+	app.active = app.Registry().IndexByID("chat")
+	app.status.PeerID = "self-id"
+	app.imState.Self = "self-id"
+	app.convs = []Conversation{
+		{
+			Key: "group:public", ID: "public", Kind: "group", Name: "公共群", Epoch: 1, Online: true,
+			Members: []string{"self-id", "alice-id"},
+			Messages: []IMMessage{
+				{From: "alice-id", Text: "大家好，欢迎体验新版界面", SentAt: 1700000000},
+				{From: "self-id", Text: "收到，看起来很现代", SentAt: 1700000060, Deposited: true},
+			},
+		},
+	}
+	app.driveFiles = []DriveFile{
+		{FileID: "abcdef1234567890", GroupID: "public", Name: "report.pdf", Size: 2048, ChunkHashes: []string{"c1", "c2"}},
+	}
+	app.voiceRooms = []VoiceRoom{
+		{
+			GroupID: "public", LatestSeq: 42,
+			Participants: []VoiceParticipant{
+				{SignPub: "alice-id", Alias: "Alice", Role: "speaker", Muted: false},
+				{SignPub: "self-id", Alias: "Me", Role: "speaker", Muted: true},
+			},
+		},
+	}
+
+	chatMod := app.Registry().At(app.Registry().IndexByID("chat"))
+
+	// Tab 0: WeChat-style Messages bubbles & sidebar preview
+	app.groupTab = 0
+	msgZH := strings.Join(chatMod.Render(app, 100, 22), "\n")
+	if !strings.Contains(msgZH, "╭") || !strings.Contains(msgZH, "╯") || !strings.Contains(msgZH, "收到，看起来很现代") {
+		t.Fatalf("expected WeChat bubbles in ZH Messages view, got:\n%s", msgZH)
+	}
+	if !strings.Contains(msgZH, "我: 收到") {
+		t.Fatalf("expected last message preview in sidebar, got:\n%s", msgZH)
+	}
+
+	// Tab 1: File Explorer-style Drive
+	app.groupTab = 1
+	driveZH := strings.Join(chatMod.Render(app, 100, 22), "\n")
+	if !strings.Contains(driveZH, "此群网盘") || !strings.Contains(driveZH, "report.pdf") || !strings.Contains(driveZH, "共 1 项") {
+		t.Fatalf("expected File Explorer breadcrumb/list/status in Drive view, got:\n%s", driveZH)
+	}
+	driveBar := app.visibleBarActions(chatMod)
+	if !containsID(driveBar, "group.upload") || !containsID(driveBar, "group.download") || !containsID(driveBar, "group.delete") {
+		t.Fatalf("expected Drive actions in bar, got %v", actionIDs(driveBar))
+	}
+
+	// Tab 2: Heybox Voice-style Voice channel
+	app.groupTab = 2
+	voiceZH := strings.Join(chatMod.Render(app, 100, 22), "\n")
+	if !strings.Contains(voiceZH, "语音频道") || !strings.Contains(voiceZH, "🎙") || !strings.Contains(voiceZH, "🔇") || !strings.Contains(voiceZH, "开麦") || !strings.Contains(voiceZH, "离开频道") {
+		t.Fatalf("expected Heybox Voice header, mic/mute badges, and dock in Voice view, got:\n%s", voiceZH)
+	}
+	voiceBar := app.visibleBarActions(chatMod)
+	if !containsID(voiceBar, "group.voice.mute") || !containsID(voiceBar, "group.voice.leave") {
+		t.Fatalf("expected Voice mute/leave actions in bar when joined, got %v", actionIDs(voiceBar))
+	}
+
+	// Not joined: shows join button in dock and bar
+	app.voiceRooms[0].Participants = app.voiceRooms[0].Participants[:1]
+	voiceIdle := strings.Join(chatMod.Render(app, 100, 22), "\n")
+	if !strings.Contains(voiceIdle, "加入语音频道") {
+		t.Fatalf("expected join voice button when not joined, got:\n%s", voiceIdle)
+	}
+
+	// English render sanity check
+	app.lang = LangEN
+	app.groupTab = 1
+	driveEN := strings.Join(chatMod.Render(app, 100, 22), "\n")
+	if !strings.Contains(driveEN, "Group Drive") || !strings.Contains(driveEN, "1 items") {
+		t.Fatalf("expected EN File Explorer Drive view, got:\n%s", driveEN)
+	}
+}
+
+func TestModernChatUXFixes(t *testing.T) {
+	var deletedIDs []string
+	var joinCalls, muteCalls, leaveCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/settings":
+			_, _ = w.Write([]byte(`{"csrf":"tok"}`))
+		case "/api/status":
+			_, _ = w.Write([]byte(`{"peer_id":"self-id","joined":true}`))
+		case "/api/desktop/drive/api/delete":
+			deletedIDs = append(deletedIDs, "deleted")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/api/desktop/drive/api/files":
+			_, _ = w.Write([]byte(`[]`))
+		case "/api/desktop/voice/api/join":
+			joinCalls++
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/api/desktop/voice/api/mute":
+			muteCalls++
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/api/desktop/voice/api/leave":
+			leaveCalls++
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/api/desktop/voice/api/rooms":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(srv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	app := NewApp(client, &out, LangZH)
+	app.width, app.height = 100, 28
+	app.active = app.Registry().IndexByID("chat")
+	app.status.PeerID = "self-id"
+	app.imState.Self = "self-id"
+	app.convs = []Conversation{
+		{Key: "group:public", ID: "public", Kind: "group", Name: "公共群", Online: true},
+		{Key: "dm:alice", ID: "alice", Kind: "dm", Name: "Alice", Online: true},
+		{Key: "dm:bob", ID: "bob", Kind: "dm", Name: "Bob", Online: false},
+	}
+	app.driveFiles = []DriveFile{
+		{FileID: "file-1", GroupID: "public", Name: "a.txt", Size: 10},
+		{FileID: "file-2", GroupID: "public", Name: "b.txt", Size: 20},
+	}
+	app.voiceRooms = []VoiceRoom{
+		{
+			GroupID: "public", LatestSeq: 1,
+			Participants: []VoiceParticipant{
+				{SignPub: "alice", Alias: "Alice", Role: "speaker", Muted: false},
+				{SignPub: "bob", Alias: "Bob", Role: "speaker", Muted: false},
+			},
+		},
+	}
+
+	ctx := context.Background()
+	chatMod := app.Registry().At(app.Registry().IndexByID("chat"))
+
+	// 1. Voice continuous background highlight on selected row & bottom dock.
+	app.groupTab = 2
+	app.voiceSel = 0
+	voiceLines := chatMod.Render(app, 100, 22)
+	foundSel, foundDock := false, false
+	for _, line := range voiceLines {
+		rightPane := line
+		if idx := strings.Index(line, " │ "+ansiReset); idx >= 0 {
+			rightPane = line[idx+len(" │ "+ansiReset):]
+		}
+		if strings.Contains(rightPane, "▸ ") && strings.Contains(rightPane, "Alice") {
+			foundSel = true
+			trimmed := strings.TrimSuffix(rightPane, ansiReset)
+			if strings.Contains(trimmed, ansiReset) && !strings.Contains(trimmed, ansiReset+ansiSelBg) {
+				t.Fatalf("selected voice row breaks ansiSelBg highlight: %q", rightPane)
+			}
+			// Check every internal reset before the end restores ansiSelBg.
+			parts := strings.Split(trimmed, ansiReset)
+			for i := 1; i < len(parts); i++ {
+				if !strings.HasPrefix(parts[i], ansiSelBg) {
+					t.Fatalf("selected voice row drops ansiSelBg after internal reset at segment %d: %q", i, rightPane)
+				}
+			}
+		}
+		if strings.Contains(rightPane, "加入语音频道") {
+			foundDock = true
+			// Dock line is wrapped in ansiBarBg ... ansiReset; internal resets must restore ansiBarBg.
+			if !strings.HasPrefix(rightPane, ansiBarBg) || !strings.HasSuffix(rightPane, ansiReset) {
+				t.Fatalf("voice dock missing outer ansiBarBg/ansiReset: %q", rightPane)
+			}
+			trimmed := strings.TrimSuffix(rightPane, ansiReset)
+			parts := strings.Split(trimmed, ansiReset)
+			for i := 1; i < len(parts); i++ {
+				if !strings.HasPrefix(parts[i], ansiBarBg) {
+					t.Fatalf("voice dock drops ansiBarBg after internal reset at segment %d: %q", i, rightPane)
+				}
+			}
+		}
+	}
+	if !foundSel || !foundDock {
+		t.Fatalf("expected selected voice row (%v) and dock (%v) to render", foundSel, foundDock)
+	}
+
+	// 2. Cross-tab hotkey isolation: pressing 'x' in Voice must not delete Drive files.
+	app.groupTab = 2
+	app.chatFocus = chatContent
+	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: 'x'})
+	if app.deleteConfirmID != "" || len(deletedIDs) != 0 {
+		t.Fatalf("expected 'x' in Voice to be ignored, confirm=%q deleted=%v", app.deleteConfirmID, deletedIDs)
+	}
+	// Pressing 'm' / 'l' in Drive must not trigger Voice mute/leave.
+	app.groupTab = 1
+	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: 'm'})
+	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: 'l'})
+	if muteCalls != 0 || leaveCalls != 0 {
+		t.Fatalf("expected 'm'/'l' in Drive to be ignored, mute=%d leave=%d", muteCalls, leaveCalls)
+	}
+
+	// 3. Mouse wheel updates driveSel in Drive and voiceSel in Voice.
+	app.groupTab = 1
+	app.driveSel = 0
+	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseWheelDown, X: 60, Y: 10})
+	if app.driveSel != 1 {
+		t.Fatalf("expected mouse wheel down in Drive to move driveSel to 1, got %d", app.driveSel)
+	}
+	app.groupTab = 2
+	app.voiceSel = 0
+	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseWheelDown, X: 60, Y: 10})
+	if app.voiceSel != 1 {
+		t.Fatalf("expected mouse wheel down in Voice to move voiceSel to 1, got %d", app.voiceSel)
+	}
+
+	// 4. Two-step Drive delete confirmation & clearing on selection change.
+	app.groupTab = 1
+	app.driveSel = 0
+	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: 'x'})
+	if app.deleteConfirmID != "file-1" || len(deletedIDs) != 0 {
+		t.Fatalf("expected first 'x' to arm delete confirm for file-1, confirm=%q deleted=%v", app.deleteConfirmID, deletedIDs)
+	}
+	// Changing selection cancels pending delete confirm.
+	app.HandleKey(ctx, KeyEvent{Kind: KeyDown})
+	if app.driveSel != 1 || app.deleteConfirmID != "" {
+		t.Fatalf("expected moving driveSel to cancel confirm, sel=%d confirm=%q", app.driveSel, app.deleteConfirmID)
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: 'x'})
+	if app.deleteConfirmID != "file-2" || len(deletedIDs) != 0 {
+		t.Fatalf("expected first 'x' on file-2 to arm confirm, confirm=%q deleted=%v", app.deleteConfirmID, deletedIDs)
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: 'x'})
+	if len(deletedIDs) != 1 || app.deleteConfirmID != "" {
+		t.Fatalf("expected second 'x' to execute delete once, deleted=%d confirm=%q", len(deletedIDs), app.deleteConfirmID)
+	}
+
+	// 5. Enter in Drive opens Download form when files exist; empty Drive dims Download/Delete.
+	app.driveFiles = []DriveFile{{FileID: "file-1", GroupID: "public", Name: "a.txt", Size: 10}}
+	app.driveSel = 0
+	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
+	if app.form == nil || app.form.action.ID != "group.download" {
+		t.Fatalf("expected Enter in non-empty Drive to open download form, got %v", app.form)
+	}
+	app.form = nil
+	app.driveFiles = nil
+	app.hits = nil
+	emptyDrive := strings.Join(chatMod.Render(app, 100, 22), "\n")
+	if !strings.Contains(emptyDrive, ansiMuted+" [d] ⬇ 下载 "+ansiReset) || !strings.Contains(emptyDrive, ansiMuted+" [x] ✕ 删除 "+ansiReset) {
+		t.Fatalf("expected dimmed download/delete buttons on empty drive, got:\n%s", emptyDrive)
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
+	if app.form == nil || app.form.action.ID != "group.upload" {
+		t.Fatalf("expected Enter in empty Drive to open upload form, got %v", app.form)
+	}
+	app.form = nil
+
+	// 6. 1-click Voice join (no modal form) & Enter toggles mute once joined.
+	app.groupTab = 2
+	app.chatFocus = chatContent
+	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
+	if app.form != nil || joinCalls != 1 {
+		t.Fatalf("expected Enter in idle Voice to instant-join without modal, form=%v joinCalls=%d", app.form, joinCalls)
+	}
+	app.voiceRooms = []VoiceRoom{
+		{GroupID: "public", Participants: []VoiceParticipant{{SignPub: "self-id", Alias: "Me", Muted: false}}},
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
+	if app.form != nil || muteCalls != 1 {
+		t.Fatalf("expected Enter when joined in Voice to toggle mute, form=%v muteCalls=%d", app.form, muteCalls)
+	}
+
+	// 7. Context-aware Messages compose placeholder (Group vs online DM vs offline DM).
+	app.convs = []Conversation{
+		{Key: "group:public", ID: "public", Kind: "group", Name: "公共群", Online: true},
+		{Key: "dm:alice", ID: "alice", Kind: "dm", Name: "Alice", Online: true},
+		{Key: "dm:bob", ID: "bob", Kind: "dm", Name: "Bob", Online: false},
+	}
+	app.groupTab = 0
+	app.selIdx["chat"] = 0
+	out.Reset()
+	app.Render()
+	if !strings.Contains(out.String(), "群聊暂支持查看、网盘与语音") {
+		t.Fatalf("expected group view-only placeholder, got:\n%s", out.String())
+	}
+	app.selIdx["chat"] = 1
+	out.Reset()
+	app.Render()
+	if !strings.Contains(out.String(), "发送给 Alice") {
+		t.Fatalf("expected online DM placeholder for Alice, got:\n%s", out.String())
+	}
+	app.selIdx["chat"] = 2
+	out.Reset()
+	app.Render()
+	if !strings.Contains(out.String(), "对方离线") {
+		t.Fatalf("expected offline DM placeholder for Bob, got:\n%s", out.String())
+	}
+}
+
+func TestWholeInterfacePolish(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/settings":
+			_, _ = w.Write([]byte(`{"csrf":"tok"}`))
+		case "/api/status":
+			_, _ = w.Write([]byte(`{"peer_id":"self-id","joined":false}`))
+		case "/api/join":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/api/tokens/create":
+			_, _ = w.Write([]byte(`{"token":"tok-123"}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(srv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp(client, &bytes.Buffer{}, LangZH)
+	app.width, app.height = 80, 24
+	app.connected = true
+	app.status.PeerID = "self-id"
+
+	// 1. Focused empty modal form field displays its placeholder text.
+	app.form = newModalForm("Test Form", Action{
+		ID: "test.form",
+		Fields: []FormField{
+			{Key: "invite", Label: func(Messages) string { return "Invite" }, Placeholder: func(Messages) string { return "SALP-PRIVATE1:..." }, Required: true},
+		},
+	})
+	formOut := strings.Join(app.buildFormLines(80, 18, app.lang.Catalog()), "\n")
+	if !strings.Contains(formOut, "SALP-PRIVATE1:...") || !strings.Contains(formOut, ansiSelBg+ansiMuted) {
+		t.Fatalf("expected focused empty form field to show muted placeholder on highlight bg, got:\n%s", formOut)
+	}
+	app.form = nil
+
+	// 2. Network Home at 80x18 body height with 8 devices + lastOutput fits within 18 lines and shows lastOutput + all actions.
+	for i := 0; i < 8; i++ {
+		app.status.PublicPeers = append(app.status.PublicPeers, PublicPeer{
+			PeerID: "peer-" + strings.Repeat(string(rune('a'+i)), 8),
+			Online: true,
+		})
+	}
+	app.lastOutput = "SALP-DEVICE-CODE-XYZ-123456"
+	netMod := app.Registry().At(app.Registry().IndexByID("network"))
+	netLines := netMod.Render(app, 80, 18)
+	netJoined := strings.Join(netLines, "\n")
+	if !strings.Contains(netJoined, "SALP-DEVICE-CODE-XYZ-123456") {
+		t.Fatalf("expected lastOutput visible in 80x18 Network Home, got:\n%s", netJoined)
+	}
+	if !strings.Contains(netJoined, "还有") {
+		t.Fatalf("expected overflow device summary in 80x18 Network Home, got:\n%s", netJoined)
+	}
+	for _, act := range netMod.(*networkModule).menuActions(app) {
+		if !strings.Contains(netJoined, act.Label(app.lang.Catalog())) {
+			t.Fatalf("expected action %q visible in 80x18 Network Home, got:\n%s", act.ID, netJoined)
+		}
+	}
+
+	// 3. Help overlay at w=100 renders slash commands in 2 columns and stays compact (<= 24 lines).
+	helpLines := app.buildHelpLines(100, 24, app.lang.Catalog())
+	if len(helpLines) > 24 {
+		t.Fatalf("expected compact 2-column help overlay <= 24 lines at w=100, got %d:\n%s", len(helpLines), strings.Join(helpLines, "\n"))
+	}
+	twoColFound := false
+	for _, ln := range helpLines {
+		if strings.Count(ln, "/") >= 2 && strings.Contains(ln, "  ") {
+			twoColFound = true
+			break
+		}
+	}
+	if !twoColFound {
+		t.Fatalf("expected 2-column slash commands at w=100, got:\n%s", strings.Join(helpLines, "\n"))
+	}
+
+	// 4. Chinese toasts in Network / Ops are localized (no hardcoded English).
+	ctx := context.Background()
+	for _, act := range netMod.(*networkModule).menuActions(app) {
+		if act.ID == "net.join" {
+			if err := act.Run(ctx, app, map[string]string{"invite": "SALP-PRIVATE1:test"}); err != nil {
+				t.Fatalf("net.join failed: %v", err)
+			}
+			break
+		}
+	}
+	if app.toast != "已加入私有网络" {
+		t.Fatalf("expected localized ZH toast for net.join, got %q", app.toast)
+	}
+	opsMod := app.Registry().At(app.Registry().IndexByID("ops"))
+	for _, act := range opsMod.Actions(app) {
+		if act.ID == "ops.token.create" {
+			if err := act.Run(ctx, app, map[string]string{"name": "cli", "scopes": "readonly", "ttl": "24h"}); err != nil {
+				t.Fatalf("ops.token.create failed: %v", err)
+			}
+			break
+		}
+	}
+	if app.toast != "令牌已创建" {
+		t.Fatalf("expected localized ZH toast for ops.token.create, got %q", app.toast)
+	}
+
+	// 5. Selected rows in Ledger, Plugins, and Ops are padded to full width (w=80).
+	app.balances = map[string]int64{"self-id": 100}
+	app.selIdx["ledger"] = 0
+	ledgerMod := app.Registry().At(app.Registry().IndexByID("ledger"))
+	for _, ln := range ledgerMod.Render(app, 80, 20) {
+		if strings.HasPrefix(ln, ansiSelBg+"▸ ") && displayWidth(ln) < 80 {
+			t.Fatalf("expected full-width selected ledger row (80 cols), got %d: %q", displayWidth(ln), ln)
+		}
+	}
+	app.plugins = []PluginInfo{{ID: "im", Name: "Salp IM", State: "running", TrustTier: "official"}}
+	app.selIdx["plugins"] = 0
+	plugMod := app.Registry().At(app.Registry().IndexByID("plugins"))
+	for _, ln := range plugMod.Render(app, 80, 20) {
+		if strings.HasPrefix(ln, ansiSelBg+"▸ ") && displayWidth(ln) < 80 {
+			t.Fatalf("expected full-width selected plugin row (80 cols), got %d: %q", displayWidth(ln), ln)
+		}
+	}
+	app.tokens = []TokenInfo{{ID: "t1", Name: "cli", Scopes: []string{"readonly"}, ExpiresAt: "2026-12-31"}}
+	app.selIdx["ops"] = 0
+	for _, ln := range opsMod.Render(app, 80, 20) {
+		if strings.HasPrefix(ln, ansiSelBg+"▸ ") && displayWidth(ln) < 80 {
+			t.Fatalf("expected full-width selected ops row (80 cols), got %d: %q", displayWidth(ln), ln)
+		}
+	}
+}

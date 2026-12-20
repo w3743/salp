@@ -31,6 +31,9 @@ func (a *App) moveConversation(delta int) {
 	a.selIdx["chat"] = moveIndex(old, delta, len(a.convs))
 	if old != a.selectedIndex("chat") {
 		a.msgScroll = 0
+		a.driveSel = 0
+		a.deleteConfirmID = ""
+		a.voiceSel = 0
 	}
 }
 
@@ -38,6 +41,13 @@ func (a *App) selectChatTab(index int) {
 	if a.groupTab != index {
 		a.groupTab = index
 		a.msgScroll = 0
+		a.deleteConfirmID = ""
+	}
+	a.driveSel = moveIndex(a.driveSel, 0, len(activeDriveFiles(a)))
+	if rm := activeVoiceRoom(a); rm != nil {
+		a.voiceSel = moveIndex(a.voiceSel, 0, len(rm.Participants))
+	} else {
+		a.voiceSel = 0
 	}
 	a.chatFocus = chatContent
 }
@@ -58,7 +68,7 @@ func (a *App) chatSidebarWidth() int {
 	return 28
 }
 
-func (a *App) handleChatNavigation(ev KeyEvent) bool {
+func (a *App) handleChatNavigation(ctx context.Context, ev KeyEvent) bool {
 	command := len(a.input) > 0 && a.input[0] == '/'
 	switch ev.Kind {
 	case KeyTab, KeyShiftTab:
@@ -84,8 +94,27 @@ func (a *App) handleChatNavigation(ev KeyEvent) bool {
 		if !command && (a.chatFocus != chatCompose || strings.TrimSpace(string(a.input)) == "") {
 			if a.chatFocus == chatConversations {
 				a.chatFocus = chatContent
-			} else if a.chatFocus == chatContent && a.groupTab == 0 {
-				a.chatFocus = chatCompose
+			} else if a.chatFocus == chatContent {
+				switch a.groupTab {
+				case 1:
+					actID := "group.upload"
+					if len(activeDriveFiles(a)) > 0 {
+						actID = "group.download"
+					}
+					if act, ok := findChatAction(a, actID); ok {
+						a.triggerAction(ctx, act)
+					}
+				case 2:
+					actID := "group.voice"
+					if joined, _, _ := selfInVoice(a, activeVoiceRoom(a)); joined {
+						actID = "group.voice.mute"
+					}
+					if act, ok := findChatAction(a, actID); ok {
+						a.triggerAction(ctx, act)
+					}
+				default:
+					a.chatFocus = chatCompose
+				}
 			}
 			return true
 		}
@@ -115,7 +144,20 @@ func (a *App) handleChatNavigation(ev KeyEvent) bool {
 		case chatConversations:
 			a.moveConversation(delta)
 		case chatContent:
-			a.scrollChat(delta)
+			switch a.groupTab {
+			case 1:
+				old := a.driveSel
+				a.driveSel = moveIndex(a.driveSel, delta, len(activeDriveFiles(a)))
+				if a.driveSel != old {
+					a.deleteConfirmID = ""
+				}
+			case 2:
+				if rm := activeVoiceRoom(a); rm != nil {
+					a.voiceSel = moveIndex(a.voiceSel, delta, len(rm.Participants))
+				}
+			default:
+				a.scrollChat(delta)
+			}
 		}
 		return true
 	case KeyPgUp, KeyPgDn:
@@ -123,7 +165,20 @@ func (a *App) handleChatNavigation(ev KeyEvent) bool {
 		if ev.Kind == KeyPgUp {
 			delta = -delta
 		}
-		a.scrollChat(delta)
+		switch a.groupTab {
+		case 1:
+			old := a.driveSel
+			a.driveSel = moveIndex(a.driveSel, delta, len(activeDriveFiles(a)))
+			if a.driveSel != old {
+				a.deleteConfirmID = ""
+			}
+		case 2:
+			if rm := activeVoiceRoom(a); rm != nil {
+				a.voiceSel = moveIndex(a.voiceSel, delta, len(rm.Participants))
+			}
+		default:
+			a.scrollChat(delta)
+		}
 		return true
 	}
 	return false
@@ -134,7 +189,14 @@ func (a *App) chatHint(m Messages) string {
 	case chatConversations:
 		return pickStr(m, "会话 · ↑↓ 选会话 · → 内容 · Alt+数字 切页", "Chats: ↑↓ select · → content · Alt+1…6 tabs")
 	case chatContent:
-		return pickStr(m, "内容 · ←→ 切子页 · ↑↓ 滚动 · Tab 切焦点", "Content: ←→ tabs · ↑↓ scroll · Tab focus")
+		switch a.groupTab {
+		case 1:
+			return pickStr(m, "网盘 · ←→ 切子页 · ↑↓ 选文件 · Enter 下载/上传 · u 上传 · d 下载 · x 删除 · o 排序", "Drive: ←→ tabs · ↑↓ select · Enter download/upload · u upload · d download · x delete · o sort")
+		case 2:
+			return pickStr(m, "语音 · ←→ 切子页 · ↑↓ 选成员 · Enter 加入/开关麦 · v 加入 · m 闭麦/开麦 · l 离开", "Voice: ←→ tabs · ↑↓ select · Enter join/mute · v join · m mute · l leave")
+		default:
+			return pickStr(m, "消息 · ←→ 切子页 · ↑↓ 滚动 · Tab 切焦点", "Messages: ←→ tabs · ↑↓ scroll · Tab focus")
+		}
 	default:
 		return pickStr(m, "输入 · ←→ 移光标 · Enter 发送 · Tab 切焦点", "Input: ←→ cursor · Enter send · Tab focus")
 	}

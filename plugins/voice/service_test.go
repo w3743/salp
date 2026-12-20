@@ -64,4 +64,27 @@ func TestServiceVoiceStreamAndHTTP(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "room-1") {
 		t.Fatalf("http rooms: %d %s", rec.Code, rec.Body.String())
 	}
+
+	// Join -> Mute -> Leave via HTTP API.
+	joinReq := httptest.NewRequest(http.MethodPost, "/p/voice/api/join", strings.NewReader(`{"group_id":"room-2","sign_pub":"carol-pub","alias":"Carol","role":"speaker"}`))
+	joinW := httptest.NewRecorder()
+	svc.ServeHTTP(joinW, joinReq)
+	if joinW.Code != http.StatusOK {
+		t.Fatalf("http join %d: %s", joinW.Code, joinW.Body.String())
+	}
+	muteReq := httptest.NewRequest(http.MethodPost, "/p/voice/api/mute", strings.NewReader(`{"group_id":"room-2","sign_pub":"carol-pub","muted":true}`))
+	muteW := httptest.NewRecorder()
+	svc.ServeHTTP(muteW, muteReq)
+	if muteW.Code != http.StatusOK || !strings.Contains(muteW.Body.String(), `"muted":true`) {
+		t.Fatalf("http mute %d: %s", muteW.Code, muteW.Body.String())
+	}
+	leaveReq := httptest.NewRequest(http.MethodPost, "/p/voice/api/leave", strings.NewReader(`{"group_id":"room-2","sign_pub":"carol-pub"}`))
+	leaveW := httptest.NewRecorder()
+	svc.ServeHTTP(leaveW, leaveReq)
+	if leaveW.Code != http.StatusOK {
+		t.Fatalf("http leave %d: %s", leaveW.Code, leaveW.Body.String())
+	}
+	if len(svc.RoomView("room-2").Participants) != 0 {
+		t.Fatalf("expected room-2 empty after leave, got %+v", svc.RoomView("room-2"))
+	}
 }

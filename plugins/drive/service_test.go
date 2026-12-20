@@ -3,6 +3,7 @@ package drive
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -51,5 +52,40 @@ func TestServiceDriveChunksStreamAndHTTP(t *testing.T) {
 	svc.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("http upload %d: %s", w.Code, w.Body.String())
+	}
+	var upDoc struct {
+		File FileRecord `json:"file"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &upDoc); err != nil {
+		t.Fatal(err)
+	}
+	// Download returns original bytes.
+	dlReq := httptest.NewRequest(http.MethodGet, "/p/drive/api/download?file_id="+upDoc.File.FileID, nil)
+	dlW := httptest.NewRecorder()
+	svc.ServeHTTP(dlW, dlReq)
+	if dlW.Code != http.StatusOK {
+		t.Fatalf("http download %d: %s", dlW.Code, dlW.Body.String())
+	}
+	var dlDoc struct {
+		DataBase64 string `json:"data_base64"`
+	}
+	if err := json.Unmarshal(dlW.Body.Bytes(), &dlDoc); err != nil {
+		t.Fatal(err)
+	}
+	dlBytes, err := base64.StdEncoding.DecodeString(dlDoc.DataBase64)
+	if err != nil || string(dlBytes) != "hello-drive-http" {
+		t.Fatalf("download mismatch: got=%q err=%v", dlBytes, err)
+	}
+	// Delete removes the file; subsequent download returns 404.
+	delReq := httptest.NewRequest(http.MethodPost, "/p/drive/api/delete", strings.NewReader(`{"file_id":"`+upDoc.File.FileID+`"}`))
+	delW := httptest.NewRecorder()
+	svc.ServeHTTP(delW, delReq)
+	if delW.Code != http.StatusOK {
+		t.Fatalf("http delete %d: %s", delW.Code, delW.Body.String())
+	}
+	dlW2 := httptest.NewRecorder()
+	svc.ServeHTTP(dlW2, httptest.NewRequest(http.MethodGet, "/p/drive/api/download?file_id="+upDoc.File.FileID, nil))
+	if dlW2.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after delete, got %d", dlW2.Code)
 	}
 }
