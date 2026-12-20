@@ -200,3 +200,31 @@ func TestApplyRejectsTamperedStagedBinary(t *testing.T) {
 		t.Fatalf("target executable must remain untouched, got=%q err=%v", got, err)
 	}
 }
+
+func TestCleanupBackupExecutable(t *testing.T) {
+	dir := t.TempDir()
+	targetExe := filepath.Join(dir, "salp.exe")
+	if err := os.WriteFile(targetExe, []byte("current"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(targetExe+".old", []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(targetExe+".prev", []byte("prev"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !CleanupBackupExecutable(targetExe) {
+		t.Fatal("expected CleanupBackupExecutable to report removing .old")
+	}
+	for _, leftover := range []string{targetExe + ".old", targetExe + ".prev"} {
+		if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed, err=%v", leftover, err)
+		}
+	}
+	if got, err := os.ReadFile(targetExe); err != nil || string(got) != "current" {
+		t.Fatalf("expected active executable untouched, err=%v got=%q", err, got)
+	}
+	if CleanupBackupExecutable(targetExe) {
+		t.Fatal("expected second CleanupBackupExecutable call to return false")
+	}
+}

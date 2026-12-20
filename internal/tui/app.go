@@ -84,6 +84,8 @@ type App struct {
 	sentLocal        map[string][]IMMessage
 	msgScroll        int
 	chatFocus        chatPane
+	layer            uiLayer
+	topSel           int
 	driveSel         int
 	driveSort        int // 0=Name, 1=Size desc, 2=Time desc
 	deleteConfirmID  string
@@ -707,14 +709,6 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 		a.quit = true
 		return
 	}
-	if ev.Kind == KeyF2 {
-		a.switchLang(a.lang.Toggle())
-		return
-	}
-	if ev.Kind == KeyF3 {
-		a.toggleMouse()
-		return
-	}
 	if a.form != nil {
 		a.handleFormKey(ctx, ev)
 		return
@@ -724,25 +718,8 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 		return
 	}
 	if a.showHelp {
-		if ev.Kind == KeyEsc || (ev.Kind == KeyRune && (ev.Rune == '?' || ev.Rune == 'q')) {
+		if ev.Kind == KeyEsc || ev.Kind == KeyEnter {
 			a.showHelp = false
-		}
-		return
-	}
-	if ev.Kind == KeyCtrlK {
-		a.openPalette()
-		return
-	}
-	if ev.Kind == KeyCtrlR {
-		a.Refresh(ctx)
-		a.setToast(a.lang.Catalog().Refreshed, false)
-		return
-	}
-	if ev.Kind == KeyAltDigit {
-		idx := int(ev.Rune - '1')
-		if idx >= 0 && idx < a.registry.Count() {
-			a.active = idx
-			a.actSel = 0
 		}
 		return
 	}
@@ -750,6 +727,37 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 	mod := a.activeModule()
 	isChat := mod != nil && mod.ID() == "chat"
 	matches := a.matchingCommands()
+	if !isChat && len(a.input) == 0 {
+		if a.layer == layerTopBar {
+			a.handleTopBarKey(ctx, ev, false)
+			return
+		}
+		if a.layer == layerActionBar {
+			acts := a.visibleBarActions(mod)
+			switch ev.Kind {
+			case KeyLeft, KeyRight:
+				delta := 1
+				if ev.Kind == KeyLeft {
+					delta = -1
+				}
+				if len(acts) > 0 {
+					a.actSel = moveIndex(a.actSel, delta, len(acts))
+				}
+				return
+			case KeyUp, KeyEsc:
+				a.layer = layerBody
+				return
+			case KeyEnter:
+				if len(acts) > 0 {
+					idx := moveIndex(a.actSel, 0, len(acts))
+					a.triggerAction(ctx, acts[idx])
+				}
+				return
+			case KeyDown:
+				return
+			}
+		}
+	}
 	if mod != nil && mod.ID() == "account" && len(a.input) == 0 && a.handleAccountNavigation(ctx, ev) {
 		return
 	}
@@ -791,26 +799,28 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 		if len(matches) > 0 {
 			a.cmdSel = (a.cmdSel + len(matches) - 1) % len(matches)
 		} else if mod != nil {
-			if cnt := mod.ItemCount(a); cnt > 0 {
+			cnt := mod.ItemCount(a)
+			if cnt == 0 || a.selectedIndex(mod.ID()) == 0 {
+				a.layer = layerTopBar
+				a.topSel = a.active
+			} else {
 				a.selIdx[mod.ID()] = moveIndex(a.selIdx[mod.ID()], -1, cnt)
-				if isChat {
-					a.msgScroll = 0
-				}
-			} else if acts := a.visibleBarActions(mod); len(acts) > 0 {
-				a.actSel = moveIndex(a.actSel, -1, len(acts))
 			}
 		}
 	case KeyDown:
 		if len(matches) > 0 {
 			a.cmdSel = (a.cmdSel + 1) % len(matches)
 		} else if mod != nil {
-			if cnt := mod.ItemCount(a); cnt > 0 {
-				a.selIdx[mod.ID()] = moveIndex(a.selIdx[mod.ID()], 1, cnt)
-				if isChat {
-					a.msgScroll = 0
+			cnt := mod.ItemCount(a)
+			if cnt == 0 || a.selectedIndex(mod.ID()) >= cnt-1 {
+				if acts := a.visibleBarActions(mod); len(acts) > 0 {
+					a.layer = layerActionBar
+					a.actSel = moveIndex(a.actSel, 0, len(acts))
+					return
 				}
-			} else if acts := a.visibleBarActions(mod); len(acts) > 0 {
-				a.actSel = moveIndex(a.actSel, 1, len(acts))
+			}
+			if cnt > 0 {
+				a.selIdx[mod.ID()] = moveIndex(a.selIdx[mod.ID()], 1, cnt)
 			}
 		}
 	case KeyPgUp:
@@ -884,18 +894,17 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 					}
 				}
 			}
-			if mod != nil && mod.ItemCount(a) == 0 {
+			if mod != nil {
 				if acts := a.visibleBarActions(mod); len(acts) > 0 {
-					idx := a.actSel
-					if idx < 0 || idx >= len(acts) {
-						idx = 0
+					if mod.ItemCount(a) == 0 {
+						idx := moveIndex(a.actSel, 0, len(acts))
+						a.triggerAction(ctx, acts[idx])
+					} else {
+						a.layer = layerActionBar
+						a.actSel = moveIndex(a.actSel, 0, len(acts))
 					}
-					a.triggerAction(ctx, acts[idx])
 					return
 				}
-			}
-			if !isChat {
-				a.openPalette()
 			}
 			return
 		}
@@ -907,47 +916,14 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 			a.setToast(a.lang.Catalog().UnknownCmd, true)
 		}
 	case KeyRune:
-		if len(a.input) == 0 && ev.Rune == '?' && (!isChat || a.chatFocus != chatCompose) {
-			a.showHelp = true
-			return
-		}
-		if len(a.input) == 0 && isChat && a.chatFocus != chatCompose && (ev.Rune == '[' || ev.Rune == ']') {
-			if ev.Rune == '[' {
-				a.selectChatTab((a.groupTab + 2) % 3)
-			} else {
-				a.selectChatTab((a.groupTab + 1) % 3)
-			}
-			return
-		}
-		if len(a.input) == 0 && (!isChat || a.groupTab != 0) {
-			if !isChat && ev.Rune >= '1' && ev.Rune <= '9' {
-				idx := int(ev.Rune - '1')
-				if idx < a.registry.Count() {
-					a.active = idx
-					a.actSel = 0
-					return
-				}
-			}
-			if mod != nil {
-				acts := mod.Actions(a)
-				if isChat && a.groupTab != 0 {
-					acts = a.visibleBarActions(mod)
-				}
-				for _, act := range acts {
-					if act.Key != 0 && act.Key == ev.Rune {
-						a.triggerAction(ctx, act)
-						return
-					}
-				}
-			}
-		}
-		if isChat {
-			if a.groupTab != 0 && len(a.input) == 0 && ev.Rune != '/' {
+		// Only accept typed characters in chat compose or when entering a slash command.
+		if len(a.input) == 0 && ev.Rune != '/' {
+			if !isChat || a.groupTab != 0 || a.chatFocus != chatCompose {
 				return
 			}
-			if a.groupTab == 0 {
-				a.chatFocus = chatCompose
-			}
+		}
+		if isChat && a.groupTab == 0 {
+			a.chatFocus = chatCompose
 		}
 		a.input = append(a.input, 0)
 		copy(a.input[a.cursor+1:], a.input[a.cursor:])
@@ -1339,41 +1315,54 @@ func (a *App) renderTopBar(buf *bytes.Buffer, w int, m Messages) {
 	col := 1 + displayWidth(brand)
 
 	mods := a.registry.All()
+	modCount := len(mods)
+	topFocused := a.layer == layerTopBar || (a.onModule("chat") && a.chatFocus == chatTopBar)
+	tabLabel := func(i int) string {
+		if topFocused && a.topSel == i {
+			return "▸" + mods[i].Title(m) + " "
+		}
+		return " " + mods[i].Title(m) + " "
+	}
 	tabWidth := func(i int) int {
-		return displayWidth(fmt.Sprintf(" %d:%s ", i+1, mods[i].Title(m)))
+		return displayWidth(tabLabel(i))
 	}
 	start := 0
-	for total, i := col-1, 0; i <= a.active && i < len(mods); i++ {
+	for total, i := col-1, 0; i <= a.active && i < modCount; i++ {
 		total += tabWidth(i)
 		for total > w && start < i {
 			total -= tabWidth(start)
 			start++
 		}
 	}
-	for i := start; i < len(mods); i++ {
+	for i := start; i < modCount; i++ {
 		idx := i
-		label := fmt.Sprintf(" %d:%s ", i+1, mods[i].Title(m))
+		label := tabLabel(i)
 		lw := displayWidth(label)
 		if col+lw-1 > w {
 			break
 		}
 		a.addHit(1, col, col+lw-1, func(_ context.Context) {
 			a.active = idx
+			a.topSel = idx
 			a.actSel = 0
+			a.layer = layerBody
+			if a.onModule("chat") {
+				a.chatFocus = chatConversations
+			}
 		})
 		style := ansiMuted
-		if i == a.active {
+		if i == a.active || (topFocused && a.topSel == i) {
 			style = ansiAccentBg
 		}
 		left.WriteString(style + label + ansiReset)
 		col += lw
 	}
 
-	dot := ansiRed + "○ " + m.Offline
 	stateWord := "○ " + m.Offline
+	stateColor := ansiRed
 	if a.connected {
-		dot = ansiGreen + "● " + m.Online
 		stateWord = "● " + m.Online
+		stateColor = ansiGreen
 	}
 	mouseWord := m.MouseOnBadge
 	mouseColor := ansiMuted
@@ -1381,36 +1370,70 @@ func (a *App) renderTopBar(buf *bytes.Buffer, w int, m Messages) {
 		mouseWord = m.MouseOffBadge
 		mouseColor = ansiYellow
 	}
-	langWord := "F2:" + m.LangBadge
-	rightPlain := " " + stateWord + " │ " + mouseWord + " │ " + langWord + " "
-	rightStyled := fmt.Sprintf(" %s%s │ %s%s%s │ %s%s%s ", dot, ansiReset, mouseColor, mouseWord, ansiReset, ansiAccent, langWord, ansiReset)
+	langWord := m.LangBadge
+	helpWord := pickStr(m, "帮助", "Help")
+
+	type rightItem struct {
+		text  string
+		color string
+		idx   int
+		fn    func(context.Context)
+	}
+	items := []rightItem{
+		{stateWord, stateColor, modCount, func(ctx context.Context) {
+			a.Refresh(ctx)
+			a.setToast(a.lang.Catalog().Refreshed, false)
+		}},
+		{mouseWord, mouseColor, modCount + 1, func(_ context.Context) { a.toggleMouse() }},
+		{langWord, ansiAccent, modCount + 2, func(_ context.Context) { a.switchLang(a.lang.Toggle()) }},
+		{helpWord, ansiMuted, modCount + 3, func(_ context.Context) { a.showHelp = true }},
+	}
+
+	var rightPlain strings.Builder
+	var rightStyled strings.Builder
+	rightPlain.WriteString(" ")
+	rightStyled.WriteString(" ")
+	for i, it := range items {
+		if i > 0 {
+			rightPlain.WriteString(" │ ")
+			rightStyled.WriteString(" │ ")
+		}
+		lbl := it.text
+		if topFocused && a.topSel == it.idx {
+			lbl = "▸" + it.text
+			rightPlain.WriteString(lbl)
+			rightStyled.WriteString(ansiAccentBg + lbl + ansiReset)
+		} else {
+			rightPlain.WriteString(lbl)
+			rightStyled.WriteString(it.color + lbl + ansiReset)
+		}
+	}
+	rightPlain.WriteString(" ")
+	rightStyled.WriteString(" ")
 
 	lw := col - 1
-	rw := displayWidth(rightPlain)
+	rw := displayWidth(rightPlain.String())
 	gap := w - lw - rw
 	if gap < 1 {
 		buf.WriteString(left.String() + ansiClearLine + "\r\n")
 		return
 	}
-	rightStart := col + gap
-	stateStart := rightStart + 1
-	stateEnd := stateStart + displayWidth(stateWord) - 1
-	a.addHit(1, stateStart, stateEnd, func(ctx context.Context) {
-		a.Refresh(ctx)
-		a.setToast(a.lang.Catalog().Refreshed, false)
-	})
-	mouseStart := stateEnd + 4 // " │ " is 3 cells
-	mouseEnd := mouseStart + displayWidth(mouseWord) - 1
-	a.addHit(1, mouseStart, mouseEnd, func(_ context.Context) {
-		a.toggleMouse()
-	})
-	langStart := mouseEnd + 4 // " │ " is 3 cells
-	langEnd := langStart + displayWidth(langWord) - 1
-	a.addHit(1, langStart, langEnd, func(_ context.Context) {
-		a.switchLang(a.lang.Toggle())
-	})
+	curX := col + gap + 1
+	for i, it := range items {
+		lbl := it.text
+		if topFocused && a.topSel == it.idx {
+			lbl = "▸" + it.text
+		}
+		iw := displayWidth(lbl)
+		fn := it.fn
+		a.addHit(1, curX, curX+iw-1, fn)
+		curX += iw
+		if i < len(items)-1 {
+			curX += 3 // " │ "
+		}
+	}
 
-	buf.WriteString(left.String() + strings.Repeat(" ", gap) + rightStyled + ansiClearLine + "\r\n")
+	buf.WriteString(left.String() + strings.Repeat(" ", gap) + rightStyled.String() + ansiClearLine + "\r\n")
 }
 
 func (a *App) renderActionBar(buf *bytes.Buffer, row, w int, m Messages) {
@@ -1418,18 +1441,9 @@ func (a *App) renderActionBar(buf *bytes.Buffer, row, w int, m Messages) {
 	b.WriteString(" ")
 	col := 2
 
-	menuTxt := " Ctrl+K "
-	menuLabel := " " + m.ActMenu + "  "
-	menuW := displayWidth(menuTxt) + displayWidth(menuLabel)
-	a.addHit(row, col, col+menuW-3, func(_ context.Context) {
-		a.openPalette()
-	})
-	b.WriteString(ansiKeyBadge + menuTxt + ansiReset + menuLabel)
-	col += menuW
-
 	if mod := a.activeModule(); mod != nil {
 		isChat := mod.ID() == "chat"
-		highlightBar := mod.ItemCount(a) == 0 && mod.ID() != "account"
+		barFocused := (!isChat && a.layer == layerActionBar) || (isChat && a.chatFocus == chatActionBar)
 		acts := a.visibleBarActions(mod)
 		if a.actSel >= len(acts) {
 			a.actSel = 0
@@ -1437,25 +1451,29 @@ func (a *App) renderActionBar(buf *bytes.Buffer, row, w int, m Messages) {
 		for i, act := range acts {
 			actCopy := act
 			actIdx := i
-			keyTxt := " " + string(act.Key) + " "
-			if isChat && a.groupTab == 0 && act.Slash != "" {
-				keyTxt = " " + act.Slash + " "
+			lbl := " " + act.Label(m) + " "
+			if barFocused && i == a.actSel {
+				lbl = " ▸ " + act.Label(m) + " "
 			}
-			lbl := " " + act.Label(m) + "  "
-			pw := displayWidth(keyTxt) + displayWidth(lbl)
+			pw := displayWidth(lbl)
 			if col+pw > w {
 				break
 			}
-			a.addHit(row, col, col+pw-3, func(ctx context.Context) {
+			a.addHit(row, col, col+pw-1, func(ctx context.Context) {
 				a.actSel = actIdx
+				if isChat {
+					a.chatFocus = chatActionBar
+				} else {
+					a.layer = layerActionBar
+				}
 				a.triggerAction(ctx, actCopy)
 			})
-			if highlightBar && i == a.actSel {
-				b.WriteString(ansiAccentBg + keyTxt + ansiReset + ansiSelBg + " " + act.Label(m) + " " + ansiReset + " ")
+			if barFocused && i == a.actSel {
+				b.WriteString(ansiAccentBg + lbl + ansiReset + " ")
 			} else {
-				b.WriteString(ansiKeyBadge + keyTxt + ansiReset + lbl)
+				b.WriteString(ansiKeyBadge + lbl + ansiReset + " ")
 			}
-			col += pw
+			col += pw + 1
 		}
 	}
 	buf.WriteString(b.String() + ansiClearLine + "\r\n")
@@ -1502,11 +1520,7 @@ func (a *App) buildPaletteLines(w, h int, m Messages) []string {
 		if i == p.sel {
 			prefix, style = "▸ ", ansiSelBg
 		}
-		badge := ""
-		if act.Key != 0 {
-			badge = "[" + string(act.Key) + "] "
-		}
-		content := padRight(prefix+badge+act.Label(m), boxW-2)
+		content := padRight(prefix+act.Label(m), boxW-2)
 		lines = append(lines, padL+ansiAccent+"│"+ansiReset+style+content+ansiReset+ansiAccent+"│"+ansiReset)
 	}
 	lines = append(lines,
@@ -1601,11 +1615,11 @@ func (a *App) buildHelpLines(w, _ int, m Messages) []string {
 		"",
 		ansiBold + "  " + m.HelpKeysSection + ansiReset,
 		mouseLine,
-		"    Ctrl+K / Enter   " + m.PaletteTitle,
-		"    Alt+1..6 / Tab   " + tabNames,
-		"    F2 / F3          " + m.ActSwitchLang + " / " + m.ActToggleMouse,
-		"    ↑ / ↓ / Wheel    " + pickStr(m, "选择列表项 / 滚动内容", "Select items / scroll content"),
-		"    Ctrl+R / Ctrl+C  " + m.ActRefresh + " / " + m.CmdDescQuit,
+		"    ↑ / ↓            " + pickStr(m, "切换界面层级（顶栏 / 列表 / 操作栏）或滚动内容", "Move between layers (Top Bar / List / Actions) or scroll"),
+		"    ← / →            " + pickStr(m, "在同一层切换页签、子页签或按钮", "Move across tabs, sub-tabs, or buttons in the same layer"),
+		"    Enter / Esc      " + pickStr(m, "确认执行 / 返回上一层或关闭弹窗", "Confirm / return to previous layer or close overlay"),
+		"    Ctrl+C           " + m.CmdDescQuit,
+		"    " + pickStr(m, "页面", "Pages") + "            " + tabNames,
 		"",
 		ansiBold + "  " + m.HelpCmdsSection + ansiReset,
 	}

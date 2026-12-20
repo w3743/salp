@@ -17,6 +17,7 @@ import (
 	"github.com/w3743/salp/internal/tui"
 	"github.com/w3743/salp/pkg/desktop"
 	"github.com/w3743/salp/pkg/node"
+	"github.com/w3743/salp/pkg/selfinstall"
 )
 
 // ReleaseUpdateRoots may be set at build time to comma-separated public keys.
@@ -65,6 +66,7 @@ func Run(mode string, args []string, embedded string) int {
 		return tui.NewApp(c, os.Stdout, tui.DetectLang(lang)).RunLoop(ctx)
 	}
 	if mode == "desktop" && !autostart && api == "" {
+		selfinstall.EnsureInstalledBestEffort()
 		api = strings.TrimSpace(os.Getenv("SALP_API"))
 	}
 	if api != "" {
@@ -82,6 +84,9 @@ func Run(mode string, args []string, embedded string) int {
 	}
 	cfg.Mode = mode
 	cfg.RunningVersion = agentcli.Version
+	if !cfg.DisableAutoApplyUpdate {
+		cfg.AutoApplyUpdate = true
+	}
 	if len(cfg.UpdateRootPublicKeys) == 0 && ReleaseUpdateRoots != "" {
 		cfg.UpdateRootPublicKeys = strings.Split(ReleaseUpdateRoots, ",")
 	}

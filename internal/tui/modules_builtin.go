@@ -131,7 +131,7 @@ func (*chatModule) Actions(app *App) []Action {
 					app.deleteConfirmID = sel.FileID
 					app.deleteConfirmAt = time.Now()
 					m := app.lang.Catalog()
-					app.setToast(pickStr(m, "再次按 x 或点击删除以确认删除："+sel.Name, "Press x or click Delete again to confirm: "+sel.Name), false)
+					app.setToast(pickStr(m, "再次确认删除："+sel.Name, "Confirm delete again: "+sel.Name), false)
 					return nil
 				}
 				app.deleteConfirmID = ""
@@ -407,24 +407,68 @@ func (nm *networkModule) menuActions(app *App) []Action {
 func (nm *networkModule) ItemCount(app *App) int { return len(nm.menuActions(app)) }
 
 func (nm *networkModule) BarActions(app *App) []Action {
-	if app.lastOutput == "" && app.status.PeerID == "" && app.imState.Self == "" {
-		return nil
-	}
+	var out []Action
 	for _, act := range nm.Actions(app) {
-		if act.ID == "net.copy" {
-			return []Action{act}
+		switch act.ID {
+		case "net.public_net", "net.ratio", "net.refresh":
+			out = append(out, act)
+		case "net.copy":
+			if app.lastOutput != "" || app.status.PeerID != "" || app.imState.Self != "" {
+				out = append(out, act)
+			}
 		}
 	}
-	return nil
+	return out
 }
 
 func (*networkModule) FooterHint(_ *App, m Messages) string {
-	return pickStr(m, "←/→ 切页 · ↑/↓ 选操作 · Enter 执行 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select · Enter Run · ? Help · Ctrl+C Quit")
+	return pickStr(m, "↑↓ 切换层级/选操作 · ←→ 切页签/按钮 · Enter 确认 · 鼠标点击 · Ctrl+C 退出", "↑↓ Layer/Select · ←→ Tabs/Buttons · Enter Confirm · Click · Ctrl+C Quit")
 }
 
 func (nm *networkModule) Actions(app *App) []Action {
 	acts := nm.menuActions(app)
 	acts = append(acts,
+		Action{
+			ID: "net.public_net", Key: 'f',
+			Label: func(m Messages) string { return m.ActNetRelay },
+			Desc:  func(m Messages) string { return m.ActNetRelay },
+			Fields: []FormField{
+				{Key: "relays", Label: func(m Messages) string { return m.FieldRelayURI }, Placeholder: func(m Messages) string { return "tcp://relay.example:11010" }, Required: true},
+				{Key: "ipv4", Label: func(m Messages) string { return m.FieldIPv4Opt }, Placeholder: func(m Messages) string { return "10.144.0.1" }, Default: app.status.FabricIPv4},
+			},
+			Run: func(ctx context.Context, app *App, v map[string]string) error {
+				res, err := app.client.NetworkPost(ctx, "/api/network/fabric", map[string]string{"relays": v["relays"], "ipv4": v["ipv4"]})
+				if err != nil {
+					return err
+				}
+				app.lastOutput = fmt.Sprintf("%v", res)
+				app.Refresh(ctx)
+				app.setToast(app.lang.Catalog().ActNetRelay, false)
+				return nil
+			},
+		},
+		Action{
+			ID: "net.ratio", Key: 't',
+			Label: func(m Messages) string { return m.ActSetRatio },
+			Desc:  func(m Messages) string { return m.ActSetRatio },
+			Fields: []FormField{
+				{Key: "ratio", Label: func(m Messages) string { return m.FieldRatio }, Placeholder: func(m Messages) string { return "0.25" }, Default: currentRelayRatioDefault(app), Required: true},
+			},
+			Run: func(ctx context.Context, app *App, v map[string]string) error {
+				r, err := strconv.ParseFloat(v["ratio"], 64)
+				if err != nil || r < 0.05 || r > 0.80 {
+					return errors.New("ratio must be between 0.05 and 0.80")
+				}
+				if err := app.client.SetTrafficRatio(ctx, r); err != nil {
+					return err
+				}
+				app.Refresh(ctx)
+				app.setToast(pickStr(app.lang.Catalog(),
+					fmt.Sprintf("中继上限已设为 %.2f", r),
+					fmt.Sprintf("Relay ratio set to %.2f", r)), false)
+				return nil
+			},
+		},
 		Action{
 			ID: "net.copy", Key: 'y',
 			Label: func(m Messages) string { return m.ActCopyOutput },
@@ -499,7 +543,13 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 		lines = append(lines, "  "+padRight(m.NetgradeLabel, 14)+ansiAccent+truncate(summary, w-18)+ansiReset)
 	}
 	if summary := formatTrafficSummary(app.traffic, app.lang); summary != "" {
-		lines = append(lines, "  "+padRight(m.TrafficLabel, 14)+ansiMuted+truncate(summary, w-18)+ansiReset)
+		bar := ""
+		if shaper, ok := app.traffic["shaper"].(map[string]any); ok {
+			if ratio, ok := shaper["max_relay_ratio"].(float64); ok {
+				bar = ansiAccent + ratioBar(ratio) + ansiReset + " "
+			}
+		}
+		lines = append(lines, "  "+padRight(m.TrafficLabel, 14)+bar+ansiMuted+truncate(summary, max(10, w-30))+ansiReset)
 	}
 	lines = append(lines,
 		"",
@@ -516,10 +566,10 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 			if ver == "" {
 				ver = u.CurrentVersion
 			}
-			msg := pickStr(m, fmt.Sprintf("已应用更新 %s，请重启 Salp 生效", ver), fmt.Sprintf("Update %s applied — restart Salp to activate", ver))
+			msg := pickStr(m, fmt.Sprintf("已自动更新至 %s，下次打开生效", ver), fmt.Sprintf("Update %s applied — restart Salp to activate", ver))
 			lines = append(lines, ansiGreen+ansiBold+"  "+truncate(msg, max(10, w-4))+ansiReset)
 		} else if u.StagedVersion != "" {
-			msg := pickStr(m, fmt.Sprintf("发现已校验更新 %s，可在“运维”页按 [u] 应用", u.StagedVersion), fmt.Sprintf("Verified update %s staged — press [u] in Ops to apply", u.StagedVersion))
+			msg := pickStr(m, fmt.Sprintf("发现已校验更新 %s，可在“运维”页应用", u.StagedVersion), fmt.Sprintf("Verified update %s staged — apply in Ops", u.StagedVersion))
 			lines = append(lines, ansiYellow+ansiBold+"  "+truncate(msg, max(10, w-4))+ansiReset)
 		}
 	}
@@ -660,11 +710,11 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 			app.selIdx["network"] = idx
 			app.triggerAction(ctx, actCopy)
 		})
-		row := fmt.Sprintf("[%c] %s", act.Key, act.Label(m))
-		if i == sel {
+		row := act.Label(m)
+		if i == sel && app.layer == layerBody {
 			lines = append(lines, "  "+ansiSelBg+" ▸ "+padRight(row, max(10, w-5))+ansiReset)
 		} else {
-			lines = append(lines, "     "+ansiAccent+fmt.Sprintf("[%c]", act.Key)+ansiReset+" "+act.Label(m))
+			lines = append(lines, "     "+row)
 		}
 	}
 	return lines
@@ -777,9 +827,9 @@ func (*ledgerModule) Actions(app *App) []Action {
 		},
 		{
 			ID: "ledger.refresh", Key: 'r',
-			Label: func(m Messages) string { return pickStr(m, "刷新余额", "Refresh Balance") },
+			Label: func(m Messages) string { return pickStr(m, "刷新贡献", "Refresh Points") },
 			Desc: func(m Messages) string {
-				return pickStr(m, "立即刷新选中或本机节点余额", "Refresh selected or self peer balance")
+				return pickStr(m, "立即刷新选中或本机节点贡献", "Refresh selected or self peer points")
 			},
 			Run: func(ctx context.Context, app *App, _ map[string]string) error {
 				peer := selectedLedgerPeer(app)
@@ -821,9 +871,9 @@ func (lm *ledgerModule) BarActions(app *App) []Action {
 
 func (*ledgerModule) FooterHint(app *App, m Messages) string {
 	if len(app.balances) > 0 {
-		return pickStr(m, "←/→ 切页 · ↑/↓ 选节点 · Enter 菜单 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select peer · Enter Menu · ? Help · Ctrl+C Quit")
+		return pickStr(m, "↑↓ 切换层级/选节点 · ←→ 切页签/按钮 · Enter 操作栏 · 鼠标点击 · Ctrl+C 退出", "↑↓ Layer/Peer · ←→ Tabs/Buttons · Enter Actions · Click · Ctrl+C Quit")
 	}
-	return pickStr(m, "←/→ 切页 · ↑/↓ 选操作 · Enter 执行 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select · Enter Run · ? Help · Ctrl+C Quit")
+	return pickStr(m, "↑↓ 切换层级/选按钮 · ←→ 切页签/按钮 · Enter 确认 · 鼠标点击 · Ctrl+C 退出", "↑↓ Layer/Action · ←→ Tabs/Buttons · Enter Confirm · Click · Ctrl+C Quit")
 }
 
 func (*ledgerModule) Render(app *App, w, h int) []string {
@@ -833,7 +883,7 @@ func (*ledgerModule) Render(app *App, w, h int) []string {
 	self := app.status.PeerID
 	if bal, ok := app.balances[self]; ok && self != "" {
 		lines = append(lines, fmt.Sprintf(" %s%s%s  %s%d%s  %s(%s %d)%s",
-			ansiMuted, pickStr(m, "本机余额:", "Self Balance:"),
+			ansiMuted, pickStr(m, "本机贡献:", "Self Points:"),
 			ansiReset,
 			ansiGreen+ansiBold, bal, ansiReset,
 			ansiMuted, pickStr(m, "已追踪节点", "Tracked peers"), len(keys), ansiReset,
@@ -1013,9 +1063,9 @@ func (pm *pluginsModule) BarActions(app *App) []Action {
 
 func (*pluginsModule) FooterHint(app *App, m Messages) string {
 	if len(app.plugins) > 0 {
-		return pickStr(m, "←/→ 切页 · ↑/↓ 选插件 · Enter 菜单 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select plugin · Enter Menu · ? Help · Ctrl+C Quit")
+		return pickStr(m, "↑↓ 切换层级/选插件 · ←→ 切页签/按钮 · Enter 操作栏 · 鼠标点击 · Ctrl+C 退出", "↑↓ Layer/Plugin · ←→ Tabs/Buttons · Enter Actions · Click · Ctrl+C Quit")
 	}
-	return pickStr(m, "←/→ 切页 · Enter 安装插件 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · Enter Install · ? Help · Ctrl+C Quit")
+	return pickStr(m, "↑↓ 切换层级/选按钮 · ←→ 切页签/按钮 · Enter 安装 · 鼠标点击 · Ctrl+C 退出", "↑↓ Layer/Action · ←→ Tabs/Buttons · Enter Install · Click · Ctrl+C Quit")
 }
 
 func pluginStateBadge(state string) string {
@@ -1169,8 +1219,8 @@ func (*opsModule) Actions(app *App) []Action {
 				app.Refresh(ctx)
 				if res.StagedVersion != "" {
 					app.setToast(pickStr(app.lang.Catalog(),
-						fmt.Sprintf("发现并暂存更新 %s，按 [u] 应用", res.StagedVersion),
-						fmt.Sprintf("Staged update %s — press [u] to apply", res.StagedVersion)), false)
+						fmt.Sprintf("发现并暂存更新 %s，请在下方选择「应用更新」", res.StagedVersion),
+						fmt.Sprintf("Staged update %s — select Apply Update below", res.StagedVersion)), false)
 				} else {
 					app.setToast(pickStr(app.lang.Catalog(), "当前已是最新版本", "Already up to date"), false)
 				}
@@ -1194,47 +1244,6 @@ func (*opsModule) Actions(app *App) []Action {
 		},
 	}
 	return []Action{
-		{
-			ID: "ops.public_net", Key: 'f',
-			Label: func(m Messages) string { return m.ActNetRelay },
-			Desc:  func(m Messages) string { return m.ActNetRelay },
-			Fields: []FormField{
-				{Key: "relays", Label: func(m Messages) string { return m.FieldRelayURI }, Placeholder: func(m Messages) string { return "tcp://relay.example:11010" }, Required: true},
-				{Key: "ipv4", Label: func(m Messages) string { return m.FieldIPv4Opt }, Placeholder: func(m Messages) string { return "10.144.0.1" }, Default: app.status.FabricIPv4},
-			},
-			Run: func(ctx context.Context, app *App, v map[string]string) error {
-				res, err := app.client.NetworkPost(ctx, "/api/network/fabric", map[string]string{"relays": v["relays"], "ipv4": v["ipv4"]})
-				if err != nil {
-					return err
-				}
-				app.lastOutput = fmt.Sprintf("%v", res)
-				app.Refresh(ctx)
-				app.setToast(app.lang.Catalog().ActNetRelay, false)
-				return nil
-			},
-		},
-		{
-			ID: "ops.ratio", Key: 't',
-			Label: func(m Messages) string { return m.ActSetRatio },
-			Desc:  func(m Messages) string { return m.ActSetRatio },
-			Fields: []FormField{
-				{Key: "ratio", Label: func(m Messages) string { return m.FieldRatio }, Placeholder: func(m Messages) string { return "0.25" }, Default: currentRelayRatioDefault(app), Required: true},
-			},
-			Run: func(ctx context.Context, app *App, v map[string]string) error {
-				r, err := strconv.ParseFloat(v["ratio"], 64)
-				if err != nil || r < 0.05 || r > 0.80 {
-					return errors.New("ratio must be between 0.05 and 0.80")
-				}
-				if err := app.client.SetTrafficRatio(ctx, r); err != nil {
-					return err
-				}
-				app.Refresh(ctx)
-				app.setToast(pickStr(app.lang.Catalog(),
-					fmt.Sprintf("中继上限已设为 %.2f", r),
-					fmt.Sprintf("Relay ratio set to %.2f", r)), false)
-				return nil
-			},
-		},
 		updateAct,
 		rollbackAct,
 		{
@@ -1324,9 +1333,9 @@ func (om *opsModule) BarActions(app *App) []Action {
 
 func (*opsModule) FooterHint(app *App, m Messages) string {
 	if len(app.tokens) > 0 {
-		return pickStr(m, "←/→ 切页 · ↑/↓ 选令牌 · Enter 菜单 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select token · Enter Menu · ? Help · Ctrl+C Quit")
+		return pickStr(m, "↑↓ 切换层级/选令牌 · ←→ 切页签/按钮 · Enter 操作栏 · 鼠标点击 · Ctrl+C 退出", "↑↓ Layer/Token · ←→ Tabs/Buttons · Enter Actions · Click · Ctrl+C Quit")
 	}
-	return pickStr(m, "←/→ 切页 · ↑/↓ 选操作 · Enter 执行 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select · Enter Run · ? Help · Ctrl+C Quit")
+	return pickStr(m, "↑↓ 切换层级/选按钮 · ←→ 切页签/按钮 · Enter 确认 · 鼠标点击 · Ctrl+C 退出", "↑↓ Layer/Action · ←→ Tabs/Buttons · Enter Confirm · Click · Ctrl+C Quit")
 }
 
 func ratioBar(ratio float64) string {
@@ -1346,26 +1355,6 @@ func ratioBar(ratio float64) string {
 func (*opsModule) Render(app *App, w, h int) []string {
 	m := app.lang.Catalog()
 	lines := []string{ansiBold + ansiAccent + " " + m.OpsTitle + ansiReset}
-	pubState := ansiYellow + m.NotReady + ansiReset
-	if app.status.FabricReady {
-		pubState = ansiGreen + m.Ready + ansiReset
-	}
-	if app.status.FabricIPv4 != "" {
-		pubState += ansiMuted + " · " + app.status.FabricIPv4 + ansiReset
-	}
-	lines = append(lines, "  "+padRight(m.PublicNetLabel, 14)+pubState)
-	if summary := formatNetgradeSummary(app.netgrade, app.lang); summary != "" {
-		lines = append(lines, "  "+padRight(m.NetgradeLabel, 14)+ansiAccent+truncate(summary, w-18)+ansiReset)
-	}
-	if summary := formatTrafficSummary(app.traffic, app.lang); summary != "" {
-		bar := ""
-		if shaper, ok := app.traffic["shaper"].(map[string]any); ok {
-			if ratio, ok := shaper["max_relay_ratio"].(float64); ok {
-				bar = ansiAccent + ratioBar(ratio) + ansiReset + " "
-			}
-		}
-		lines = append(lines, "  "+padRight(m.TrafficLabel, 14)+bar+ansiMuted+truncate(summary, max(10, w-30))+ansiReset)
-	}
 	lines = append(lines, "  "+padRight(pickStr(m, "更新", "Update"), 14)+formatUpdateSummary(app.status.Version, app.status.Update, m, max(10, w-18)))
 	lines = append(lines, "", ansiBold+fmt.Sprintf("  %s (%d)", m.TokensLabel, len(app.tokens))+ansiReset)
 	if len(app.tokens) == 0 {
@@ -1516,13 +1505,13 @@ func formatUpdateSummary(version string, u *UpdateStatus, m Messages, maxW int) 
 	case u.NeedsRestart:
 		label := cur
 		if u.AppliedVersion != "" {
-			label = fmt.Sprintf("%s → %s (%s)", cur, u.AppliedVersion, pickStr(m, "需重启生效", "restart required"))
+			label = fmt.Sprintf("%s → %s (%s)", cur, u.AppliedVersion, pickStr(m, "下次打开生效", "restart required"))
 		} else {
-			label = fmt.Sprintf("%s (%s)", cur, pickStr(m, "需重启生效", "restart required"))
+			label = fmt.Sprintf("%s (%s)", cur, pickStr(m, "下次打开生效", "restart required"))
 		}
 		return ansiGreen + truncate(label, maxW) + ansiReset
 	case u.StagedVersion != "":
-		label := fmt.Sprintf("%s → %s (%s)", cur, u.StagedVersion, pickStr(m, "已暂存，按 [u] 应用", "staged, press [u]"))
+		label := fmt.Sprintf("%s → %s (%s)", cur, u.StagedVersion, pickStr(m, "已暂存，请选择「应用更新」", "staged, apply in Ops"))
 		return ansiYellow + truncate(label, maxW) + ansiReset
 	case u.Checking:
 		return ansiAccent + truncate(fmt.Sprintf("%s · %s", cur, pickStr(m, "检查中…", "checking…")), maxW) + ansiReset

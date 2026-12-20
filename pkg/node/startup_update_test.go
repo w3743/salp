@@ -251,3 +251,166 @@ func TestUpdateCheckApplyAndRollbackAPI(t *testing.T) {
 		t.Fatalf("expected rolled-back exe bytes, got %q", got)
 	}
 }
+
+func TestRunListenerAutoAppliesUpdateSilently(t *testing.T) {
+	target := runtime.GOOS + "/" + runtime.GOARCH
+	if !updater.FallbackTargetSupported(target) {
+		t.Skip("outside release matrix")
+	}
+	oldExeData := []byte("salp-v0.0.4")
+	newExeData := []byte("salp-v0.0.5-new-binary")
+	exePath := filepath.Join(t.TempDir(), "salp.exe")
+	if err := os.WriteFile(exePath, oldExeData, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	digest := sha256.Sum256(newExeData)
+	hash := hex.EncodeToString(digest[:])
+	var roots []string
+	var keys []ed25519.PrivateKey
+	for range 3 {
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, base64.RawURLEncoding.EncodeToString(pub))
+		keys = append(keys, key)
+	}
+	mux := http.NewServeMux()
+	mirror := httptest.NewTLSServer(mux)
+	defer mirror.Close()
+
+	b := &updater.FallbackBundle{
+		Schema:        updater.FallbackSchemaV2,
+		CoreVersion:   "v0.0.5",
+		Sequence:      12,
+		IssuedAtUnix:  time.Now().Unix(),
+		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		Artifacts: map[string]updater.FallbackArtifact{
+			target: {SHA256: hash, Size: uint64(len(newExeData)), ArtifactURLs: []string{mirror.URL + "/bin"}},
+		},
+	}
+	if err := updater.SignFallbackBundle(b, keys[:2]...); err != nil {
+		t.Fatal(err)
+	}
+	mux.HandleFunc("/index", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(b)
+	})
+	mux.HandleFunc("/bin", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(newExeData)
+	})
+
+	d, err := New(Config{
+		Mode:                 "desktop",
+		Role:                 "leaf",
+		DataDir:              t.TempDir(),
+		RunningVersion:       "v0.0.4",
+		UpdateRootPublicKeys: roots,
+		FallbackMirrors:      []string{mirror.URL + "/index"},
+		AutoApplyUpdate:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.executablePath = func() (string, error) { return exePath, nil }
+	d.startupUpdater.HTTPClient = mirror.Client()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = d.Close(context.Background())
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- d.RunListener(ctx, ln, nil) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("listener: %v", err)
+		}
+	}()
+
+	client := http.Client{Timeout: 2 * time.Second}
+	var applied UpdateStatus
+	for stop := time.Now().Add(5 * time.Second); time.Now().Before(stop); time.Sleep(25 * time.Millisecond) {
+		res, err := client.Get("http://" + ln.Addr().String() + "/api/update")
+		if err != nil {
+			continue
+		}
+		var cur UpdateStatus
+		_ = json.NewDecoder(res.Body).Decode(&cur)
+		_ = res.Body.Close()
+		applied = cur
+		if applied.AppliedVersion == "v0.0.5" && applied.NeedsRestart && applied.StagedVersion == "" {
+			break
+		}
+	}
+	if applied.AppliedVersion != "v0.0.5" || !applied.NeedsRestart || applied.StagedVersion != "" {
+		t.Fatalf("expected silent auto-apply of v0.0.5, got %+v", applied)
+	}
+	if got, err := os.ReadFile(exePath); err != nil || string(got) != string(newExeData) {
+		t.Fatalf("expected updated exe bytes on disk, err=%v got=%q", err, got)
+	}
+	if got, err := os.ReadFile(exePath + ".old"); err != nil || string(got) != string(oldExeData) {
+		t.Fatalf("expected backup exe bytes at %s.old, err=%v got=%q", exePath, err, got)
+	}
+}
+
+func TestRunListenerCleansUpOldBackupOnNewLaunch(t *testing.T) {
+	dir := t.TempDir()
+	exePath := filepath.Join(dir, "salp.exe")
+	oldPath := exePath + ".old"
+	if err := os.WriteFile(exePath, []byte("new-version"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldPath, []byte("old-version"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(Config{
+		Mode:                 "desktop",
+		Role:                 "leaf",
+		DataDir:              t.TempDir(),
+		RunningVersion:       "v0.0.6",
+		DisableStartupUpdate: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.executablePath = func() (string, error) { return exePath, nil }
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = d.Close(context.Background())
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- d.RunListener(ctx, ln, nil) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("listener: %v", err)
+		}
+	}()
+
+	client := http.Client{Timeout: 2 * time.Second}
+	res, err := client.Get("http://" + ln.Addr().String() + "/api/update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st UpdateStatus
+	if err := json.NewDecoder(res.Body).Decode(&st); err != nil {
+		_ = res.Body.Close()
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if st.BackupPath != "" {
+		t.Fatalf("expected backup_path cleared on clean launch, got %q", st.BackupPath)
+	}
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("expected %s deleted on clean launch, err=%v", oldPath, err)
+	}
+	if got, err := os.ReadFile(exePath); err != nil || string(got) != "new-version" {
+		t.Fatalf("expected current exe untouched, err=%v got=%q", err, got)
+	}
+}

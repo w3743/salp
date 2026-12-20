@@ -53,36 +53,38 @@ var DefaultFallbackMirrors = []string{
 
 // Config is the salpd JSON configuration file format.
 type Config struct {
-	SharedFabricIPv4      string   `json:"shared_fabric_ipv4,omitempty"`
-	SharedFabricListen    bool     `json:"shared_fabric_listen,omitempty"`
-	AutoPublicFabric      bool     `json:"auto_public_fabric,omitempty"`
-	SealerRequireHardware bool     `json:"sealer_require_hardware,omitempty"`
-	SealerPassphraseFile  string   `json:"sealer_passphrase_file,omitempty"`
-	DesktopStartupArgs    []string `json:"-"`
-	OfflineContactsFile   string   `json:"offline_contacts_file,omitempty"`
-	OfflineMailboxPeers   []string `json:"offline_mailbox_peers,omitempty"`
-	ServeOfflineMailbox   bool     `json:"serve_offline_mailbox,omitempty"`
-	Mode                  string   `json:"mode,omitempty"`
-	Listen                string   `json:"listen,omitempty"`
-	Role                  string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
-	NetworkName           string   `json:"network_name"`
-	NetworkSecret         string   `json:"network_secret"`
-	Peers                 []string `json:"peers"`
-	OverlayPort           uint16   `json:"overlay_port"`
-	APIPort               int      `json:"api_port"`
-	DataDir               string   `json:"data_dir"`
-	RootPublicKeys        []string `json:"root_public_keys"`
-	AdmissionCertFile     string   `json:"admission_cert_file,omitempty"`
-	AllowEdgeRelay        bool     `json:"allow_edge_relay,omitempty"`
-	AllowLAN              bool     `json:"allow_lan"`
-	MaxRelayRatio         float64  `json:"max_relay_ratio"`
-	UpdateRootPublicKeys  []string `json:"update_root_public_keys,omitempty"`
-	DisableStartupUpdate  bool     `json:"disable_startup_update,omitempty"`
-	RunningVersion        string   `json:"-"`
-	CoreSequence          uint64   `json:"core_sequence"`
-	FallbackMirrors       []string `json:"fallback_mirrors"`
-	SyncPeers             []string `json:"sync_peers,omitempty"`
-	SyncIntervalSec       int      `json:"sync_interval_sec,omitempty"`
+	SharedFabricIPv4       string   `json:"shared_fabric_ipv4,omitempty"`
+	SharedFabricListen     bool     `json:"shared_fabric_listen,omitempty"`
+	AutoPublicFabric       bool     `json:"auto_public_fabric,omitempty"`
+	SealerRequireHardware  bool     `json:"sealer_require_hardware,omitempty"`
+	SealerPassphraseFile   string   `json:"sealer_passphrase_file,omitempty"`
+	DesktopStartupArgs     []string `json:"-"`
+	OfflineContactsFile    string   `json:"offline_contacts_file,omitempty"`
+	OfflineMailboxPeers    []string `json:"offline_mailbox_peers,omitempty"`
+	ServeOfflineMailbox    bool     `json:"serve_offline_mailbox,omitempty"`
+	Mode                   string   `json:"mode,omitempty"`
+	Listen                 string   `json:"listen,omitempty"`
+	Role                   string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
+	NetworkName            string   `json:"network_name"`
+	NetworkSecret          string   `json:"network_secret"`
+	Peers                  []string `json:"peers"`
+	OverlayPort            uint16   `json:"overlay_port"`
+	APIPort                int      `json:"api_port"`
+	DataDir                string   `json:"data_dir"`
+	RootPublicKeys         []string `json:"root_public_keys"`
+	AdmissionCertFile      string   `json:"admission_cert_file,omitempty"`
+	AllowEdgeRelay         bool     `json:"allow_edge_relay,omitempty"`
+	AllowLAN               bool     `json:"allow_lan"`
+	MaxRelayRatio          float64  `json:"max_relay_ratio"`
+	UpdateRootPublicKeys   []string `json:"update_root_public_keys,omitempty"`
+	DisableStartupUpdate   bool     `json:"disable_startup_update,omitempty"`
+	AutoApplyUpdate        bool     `json:"auto_apply_update,omitempty"`
+	DisableAutoApplyUpdate bool     `json:"disable_auto_apply_update,omitempty"`
+	RunningVersion         string   `json:"-"`
+	CoreSequence           uint64   `json:"core_sequence"`
+	FallbackMirrors        []string `json:"fallback_mirrors"`
+	SyncPeers              []string `json:"sync_peers,omitempty"`
+	SyncIntervalSec        int      `json:"sync_interval_sec,omitempty"`
 	// BridgeDestinations opts an edge relay in to exact public IPv6 host:port targets.
 	BridgeDestinations []string `json:"bridge_destinations,omitempty"`
 }
@@ -484,6 +486,7 @@ func (d *Node) RunListener(ctx context.Context, ln net.Listener, wrap func(http.
 	d.startSyncLoop(ctx)
 	d.startPublicGroupGossipLoop(ctx)
 	d.startOfflineLoop(ctx)
+	d.cleanupPreviousExecutableBackup()
 	d.startUpdateCheck(ctx)
 	err := srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
