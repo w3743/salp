@@ -175,7 +175,7 @@ func localHost(s string) bool {
 }
 func methodScope(method, p string) string {
 	switch {
-	case method == "GET" && (p == "/api/status" || p == "/api/account" || p == "/api/netgrade" || p == "/api/traffic" || p == "/api/plugins" || p == "/api/community-index" || p == "/api/official-index" || p == "/api/plugin-revocations" || p == "/api/capabilities" || p == "/api/fallback/check"):
+	case method == "GET" && (p == "/api/status" || p == "/api/account" || p == "/api/netgrade" || p == "/api/traffic" || p == "/api/plugins" || p == "/api/community-index" || p == "/api/official-index" || p == "/api/plugin-revocations" || p == "/api/capabilities" || p == "/api/fallback/check" || p == "/api/update"):
 		return "readonly"
 	case method == "POST" && (p == "/api/traffic" || p == "/api/join"):
 		return "network"
@@ -185,7 +185,7 @@ func methodScope(method, p string) string {
 		return "plugin:manage"
 	case method == "POST" && p == "/api/plugins/invoke":
 		return "plugin:invoke"
-	case method == "POST" && p == "/api/fallback/recover":
+	case method == "POST" && (p == "/api/fallback/recover" || p == "/api/update/check"):
 		return "recovery"
 	default:
 		return "admin"

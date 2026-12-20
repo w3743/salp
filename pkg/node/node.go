@@ -89,6 +89,9 @@ type Config struct {
 
 type Node struct {
 	startupUpdater *updater.FallbackClient
+	updateMu       sync.Mutex
+	updateStatus   UpdateStatus
+	executablePath func() (string, error)
 
 	fabric              transport.OverlayBackend
 	stopFabric          func()
@@ -306,6 +309,7 @@ func New(cfg Config) (*Node, error) {
 	m := &Node{
 		desktopPlugins: bundle.API,
 		startupUpdater: configureStartupUpdater(cfg, mirrors, chunkStore),
+		executablePath: os.Executable,
 		account:        openAccountStore(context.Background(), cfg.DataDir, seal, ident),
 		agentCAS:       agentCAS,
 		auth:           auth, csrf: csrf,
@@ -424,6 +428,7 @@ func New(cfg Config) (*Node, error) {
 		CASStore:       m.casStore,
 		CASSwarm:       m.casSwarm,
 	})
+	m.initUpdateStatus()
 	return m, nil
 }
 
@@ -602,6 +607,10 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/traffic", d.handleTraffic)
 	mux.HandleFunc("/api/fallback/recover", d.handleFallbackRecover)
 	mux.HandleFunc("/api/fallback/check", d.handleFallbackCheck)
+	mux.HandleFunc("/api/update", d.handleUpdateStatus)
+	mux.HandleFunc("/api/update/check", d.handleUpdateCheck)
+	mux.HandleFunc("/api/update/apply", d.handleUpdateApply)
+	mux.HandleFunc("/api/update/rollback", d.handleUpdateRollback)
 	mux.HandleFunc("/api/plugins", d.handlePlugins)
 	mux.HandleFunc("/api/plugins/install", d.handlePluginInstall)
 	mux.HandleFunc("/api/plugins/grant", d.handlePluginGrant)
@@ -677,6 +686,8 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]any{
 		"role":                  d.cfg.Role,
+		"version":               d.cfg.RunningVersion,
+		"update":                d.updateStatusSnapshot(),
 		"peer_id":               d.ident.PeerID,
 		"account_id":            accountID,
 		"device_name":           deviceName,
