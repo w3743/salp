@@ -30,7 +30,7 @@ func TestAccountRecoveryCodeRoundTrip(t *testing.T) {
 		t.Fatalf("recovered account mismatch: got %s want %s", recovered.AccountID, acc.AccountID)
 	}
 
-	// Corrupt one character to verify checksum rejection.
+	// Corrupt one character to verify checksum and canonical encoding rejection.
 	last := code[len(code)-1]
 	replacement := "A"
 	if last == 'A' {
@@ -39,6 +39,15 @@ func TestAccountRecoveryCodeRoundTrip(t *testing.T) {
 	tampered := code[:len(code)-1] + replacement
 	if _, err := RecoverAccountFromCode(tampered, ""); err == nil {
 		t.Fatal("expected tampered recovery code to fail checksum")
+	}
+	idx := len(recoveryCodePrefix) + 2
+	midReplacement := "A"
+	if code[idx] == 'A' {
+		midReplacement = "B"
+	}
+	tamperedMid := code[:idx] + midReplacement + code[idx+1:]
+	if _, err := RecoverAccountFromCode(tamperedMid, ""); err == nil {
+		t.Fatal("expected tampered middle character to fail checksum")
 	}
 }
 

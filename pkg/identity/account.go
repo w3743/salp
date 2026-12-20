@@ -109,7 +109,7 @@ func RecoverAccountFromCode(code, displayName string) (*AccountIdentity, error) 
 	body := strings.ReplaceAll(strings.TrimPrefix(cleaned, recoveryCodePrefix), "-", "")
 	body = strings.ReplaceAll(body, " ", "")
 	payload, err := recoveryBase32.DecodeString(body)
-	if err != nil || len(payload) != ed25519.SeedSize+4 {
+	if err != nil || len(payload) != ed25519.SeedSize+4 || recoveryBase32.EncodeToString(payload) != body {
 		return nil, errors.New("identity: invalid recovery code encoding")
 	}
 	defer clear(payload)
