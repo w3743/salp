@@ -554,6 +554,9 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 	if !ok {
 		return "", fmt.Errorf("im: unknown group %q", groupID)
 	}
+	if groupID != PublicGroupID && len(g.Members) > 0 && !g.Members[sender] {
+		return "", fmt.Errorf("im: sender %q is not an active member of %q", sender, groupID)
+	}
 	if epoch != g.Epoch {
 		return "", fmt.Errorf("im: epoch mismatch got %d want %d", epoch, g.Epoch)
 	}
@@ -569,6 +572,46 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 	}
 	s.notifyLocked()
 	return string(pt), nil
+}
+
+// RevokeGroupMember removes memberID from a private group, zeroes the old
+// epoch key, rotates to a fresh 32-byte epoch key, and advances Epoch/Seq so
+// revoked members can no longer decrypt or send messages in subsequent epochs.
+func (s *Service) RevokeGroupMember(groupID, memberID string) (uint64, error) {
+	groupID = strings.TrimSpace(groupID)
+	memberID = strings.TrimSpace(memberID)
+	if groupID == "" || groupID == PublicGroupID {
+		return 0, errors.New("im: cannot revoke members from public group")
+	}
+	if memberID == "" {
+		return 0, errors.New("im: member_id required")
+	}
+	newKey := make([]byte, 32)
+	if _, err := rand.Read(newKey); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, ok := s.groups[groupID]
+	if !ok {
+		clear(newKey)
+		return 0, fmt.Errorf("im: unknown group %q", groupID)
+	}
+	if memberID == g.OwnerID {
+		clear(newKey)
+		return 0, errors.New("im: cannot revoke group owner")
+	}
+	if !g.Members[memberID] {
+		clear(newKey)
+		return 0, fmt.Errorf("im: member %q not in group %q", memberID, groupID)
+	}
+	delete(g.Members, memberID)
+	clear(g.EpochKey)
+	g.EpochKey = newKey
+	g.Epoch++
+	g.Seq++
+	s.notifyLocked()
+	return g.Epoch, nil
 }
 
 // Serve handles one inbound /salp/official/im/1.0 or /salp/official/group/1.0
