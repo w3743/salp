@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -425,6 +426,36 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	case path == "/api/revoke_replica" && r.Method == http.MethodPost:
+		var req struct {
+			FileID string `json:"file_id"`
+			PeerID string `json:"peer_id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+			http.Error(w, "invalid revoke json", http.StatusBadRequest)
+			return
+		}
+		if err := s.RevokeReplicaPeer(req.FileID, req.PeerID); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	case path == "/api/health" && r.Method == http.MethodGet:
+		target := 2
+		if raw := strings.TrimSpace(r.URL.Query().Get("target")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+				target = n
+			}
+		}
+		used, maxBytes := s.StorageUsage()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":          true,
+			"used_bytes":  used,
+			"quota_bytes": maxBytes,
+			"files":       s.CheckReplicaHealth(target),
+		})
 	case path == "/api/delete" && r.Method == http.MethodPost:
 		var req struct {
 			FileID string `json:"file_id"`

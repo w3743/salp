@@ -1,6 +1,12 @@
 package drive
 
-import "testing"
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
 
 func TestDriveReplicaHealthAndRevocation(t *testing.T) {
 	dir := t.TempDir()
@@ -46,5 +52,50 @@ func TestDriveReplicaHealthAndRevocation(t *testing.T) {
 	h := restarted.CheckReplicaHealth(2)
 	if len(h) != 1 || !h[0].UnderReplicated || h[0].ConfirmedCount != 1 || h[0].ConfirmedPeers[0] != "peer-C" {
 		t.Fatalf("expected revocation persisted across restart: %+v", h)
+	}
+}
+
+func TestDriveReplicaHealthAndRevokeHTTP(t *testing.T) {
+	svc := NewService(nil)
+	if err := svc.ConfigureStore(t.TempDir()); err != nil {
+		t.Fatalf("ConfigureStore: %v", err)
+	}
+	svc.SetStorageQuota(1024)
+	rec, err := svc.StoreGroupFile("team-h", "report.bin", make([]byte, 128), 2)
+	if err != nil {
+		t.Fatalf("StoreGroupFile: %v", err)
+	}
+	if err := svc.MarkReplicaConfirmed(rec.FileID, "peer-B"); err != nil {
+		t.Fatalf("MarkReplicaConfirmed: %v", err)
+	}
+
+	// GET /api/health reports quota usage and under-replicated state for target=2.
+	rr := httptest.NewRecorder()
+	svc.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/p/drive/api/health?target=2", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 on health, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		OK         bool            `json:"ok"`
+		UsedBytes  int64           `json:"used_bytes"`
+		QuotaBytes int64           `json:"quota_bytes"`
+		Files      []ReplicaHealth `json:"files"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode health: %v", err)
+	}
+	if !resp.OK || resp.UsedBytes != 128 || resp.QuotaBytes != 1024 || len(resp.Files) != 1 || !resp.Files[0].UnderReplicated {
+		t.Fatalf("unexpected health response: %+v", resp)
+	}
+
+	// POST /api/revoke_replica removes peer-B.
+	body, _ := json.Marshal(map[string]string{"file_id": rec.FileID, "peer_id": "peer-B"})
+	rr = httptest.NewRecorder()
+	svc.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/p/drive/api/revoke_replica", bytes.NewReader(body)))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 on revoke_replica, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	if h := svc.CheckReplicaHealth(2); h[0].ConfirmedCount != 0 {
+		t.Fatalf("expected 0 confirmed replicas after revoke, got %+v", h)
 	}
 }

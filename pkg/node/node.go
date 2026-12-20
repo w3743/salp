@@ -668,6 +668,7 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	startFailure := d.privateStartFailure
 	fabricReady := d.fabric != nil
 	fabricIPv4 := d.fabricIPv4
+	fabricListenPort := d.fabricListenPort
 	var pubMembers []string
 	var pubPeers []publicPeerSnapshot
 	if fabricReady {
@@ -719,6 +720,7 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"network_start_failure": startFailure,
 		"fabric_ready":          fabricReady,
 		"fabric_ipv4":           fabricIPv4,
+		"fabric_listen_port":    fabricListenPort,
 		"listen_addr":           listenAddr,
 		"api_port":              d.cfg.APIPort,
 		"has_global_ipv6":       d.netProf.HasGlobalIPv6,
