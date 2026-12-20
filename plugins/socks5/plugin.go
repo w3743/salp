@@ -2,7 +2,10 @@
 // proxy plugin.
 package socks5
 
-import "github.com/w3743/salp/pkg/pluginhost/pb"
+import (
+	"github.com/w3743/salp/pkg/pluginhost"
+	"github.com/w3743/salp/pkg/pluginhost/pb"
+)
 
 const ProtocolSocks5 = "/salp/official/socks5/1.0"
 
@@ -18,6 +21,6 @@ func Manifest() *pb.PluginManifest {
 			{Type: "kv:rw", Scope: "/salp/official/socks5/"},
 			{Type: "ui:mount", Scope: "/salp/official/socks5/"},
 		},
-		MinCoreVersion: "2.0.0",
+		MinCoreVersion: pluginhost.DefaultMinCoreVersion,
 	}
 }

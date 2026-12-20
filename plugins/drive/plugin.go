@@ -2,7 +2,10 @@
 // transfer plugin.
 package drive
 
-import "github.com/w3743/salp/pkg/pluginhost/pb"
+import (
+	"github.com/w3743/salp/pkg/pluginhost"
+	"github.com/w3743/salp/pkg/pluginhost/pb"
+)
 
 const ProtocolDrive = "/salp/official/drive/1.0"
 
@@ -20,6 +23,6 @@ func Manifest() *pb.PluginManifest {
 			{Type: "kv:rw", Scope: "/salp/official/drive/"},
 			{Type: "ui:mount", Scope: "/salp/official/drive/"},
 		},
-		MinCoreVersion: "2.0.0",
+		MinCoreVersion: pluginhost.DefaultMinCoreVersion,
 	}
 }

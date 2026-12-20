@@ -1,6 +1,8 @@
 # Salp 2.0 Architecture Implementation Status
 
-> Historical implementation snapshot. For the current terminal-only desktop entry point, see the [README](../README.md).
+> 历史快照。文件路径、功能与测试记录仅适用于当时的实现。当前版本请查阅[项目状态](../STATUS.md)。
+
+> Historical implementation snapshot. For the current terminal-only desktop entry point, see the [README](../../README.md).
 
 This document tracks the implementation state of the plan in
 `salp_infrastructure_execution_plan.md`. It is updated as work progresses.

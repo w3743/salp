@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Salp 2.0 cross-platform verification & regression check.
+# Salp cross-platform verification & regression check.
 # Usage (from repository root): ./scripts/regression.sh
 set -eu
 

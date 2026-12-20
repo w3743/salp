@@ -1,4 +1,4 @@
-# Salp 2.0 cross-platform verification & regression check.
+# Salp cross-platform verification & regression check.
 # Usage (from repository root): pwsh ./scripts/regression.ps1
 $ErrorActionPreference = "Stop"
 Push-Location (Split-Path -Parent $PSScriptRoot)

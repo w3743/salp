@@ -76,7 +76,7 @@ Existing JSON config and default data directories are preserved. If you
 installed the old systemd service, stop and disable it before enabling
 `salp.service`; do not run two services on the same data directory.
 
-Install from source with `go build -o salp ./cmd/salp`. With a native Linux
+Build with the bundled plugins using `go build -tags builtin_official_plugins -o salp ./cmd/salp`. With a native Linux
 binary, `python3 scripts/agent-smoke.py ./salp` runs an isolated node and real
 CLI/MCP subprocesses. The smoke test does not verify an IDE integration, remote
 peer transfer, or recovery of a device over a public mirror.

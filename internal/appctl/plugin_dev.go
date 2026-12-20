@@ -418,7 +418,7 @@ func pluginPack(args []string) error {
 	manifest := &pb.PluginManifest{
 		PluginId: id, Name: name, Version: version, RuntimeType: runtime,
 		ProtocolIds: []string{protocol}, Capabilities: caps,
-		MinCoreVersion: "2.0.0", ArtifactSha256: artifactHash, ArtifactSize: uint64(len(raw)),
+		MinCoreVersion: pluginhost.DefaultMinCoreVersion, ArtifactSha256: artifactHash, ArtifactSize: uint64(len(raw)),
 		PublisherPubkey: pub,
 	}
 	if certPath == "" {

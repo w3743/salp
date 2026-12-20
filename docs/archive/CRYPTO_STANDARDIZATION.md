@@ -1,5 +1,7 @@
 # Salp Cryptography Standardization Plan
 
+> 历史快照。文件路径、功能与测试记录仅适用于当时的实现。当前版本请查阅[项目状态](../STATUS.md)。
+
 Status: evaluation / migration planning. This document tracks the concrete
 standardization work requested by the Salp 2.0 plan (step 11).
 

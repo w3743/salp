@@ -1,73 +1,26 @@
-# 樽海鞘（Salp）
+# 樽海鞘 Salp · v0.0.6
 
-[项目管理](docs/PROJECT_MANAGEMENT.md) · [贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全策略](SECURITY.md) · [发布与外部托管](docs/RELEASE_AND_HOSTING.md) · [许可证（AGPL-3.0）](LICENSE)
+Salp 把多台设备连进同一个私人网络，提供终端协作界面、命令行和 MCP 接口。当前适合用测试设备体验组网。完整文件同步、无公网首次组网和长期稳定性仍需验证。
 
-樽海鞘（Salp）是一个基于 Go 与 `wazero` 的跨平台、无中心网络基础设施与插件平台。节点可配置接入同一共享网络，支持官方与社区插件、IPv6 终端流量卸载、多终端 CAS 分片分发、WASM 去中心化建站（`*.salp.localhost`）以及基于免费公开托管的带外应急更新。
+**[执行路线图](docs/ROADMAP.md)** · [版本状态](docs/STATUS.md) · [全部文档](docs/README.md) · [安全边界](SECURITY.md)
 
-> 历史说明：早期 v1 Windows 单体实现（`pioneer-hub` 及 W8/W9 验收脚本）已归档在 Git 历史（标签 `v2.0.1` / 提交 `094ef26`），主分支当前仅保留精简后的 Salp 2.0 跨平台模块化源码。
+## 开始使用
 
-## 仓库结构
+从 [v0.0.6 发布页](https://github.com/w3743/salp/releases/tag/v0.0.6) 选择对应的压缩包，核对 `SHA256SUMS` 后解压。Windows 使用 `salp.exe`，Linux 和 macOS 使用 `salp`。也可以从本仓库根目录运行安装脚本，指定本次基线版本。
 
-| 目录 | 说明 |
-|---|---|
-| [`cmd/salp`](cmd/salp) | 唯一入口：`salp serve` 运行节点，`salp` 或 `salp tui` 打开终端界面，`salp mcp` 提供 Agent 接口 |
-| [`pkg/node`](pkg/node) | 桌面和服务端共享内核、配置与本地 API |
-| [`pkg/`](pkg/) | 核心底座库（身份准入、IPv6/EasyTier 传输、五级选路与流控、CAS 分片、盲存信箱、HTTP-over-Salp 网关、WASM 插件宿主、带外应急更新） |
-| [`plugins/`](plugins/) | 官方插件实现（`im`、`voice`、`drive`、`ledger`、`socks5`、`tunnel`） |
-| [`proto/`](proto/) | Protobuf 协议定义 |
-| [`specs/`](specs/) | Salp 2.0 协议规格与测试向量 |
-| [`examples/salp-site-wasm`](examples/salp-site-wasm) | WASM 去中心化网站示范工程 |
-| [`scripts/`](scripts/) | 跨平台构建与回归检查脚本 |
-| [`deploy/`](deploy/) | Docker 与 systemd 部署模板 |
-| [`docs/`](docs/) | 架构状态、路由策略、发布与外部托管说明 |
+| 系统 | 构建目标 | 从源码目录安装发布包 |
+| --- | --- | --- |
+| Windows | amd64、arm64 | `pwsh ./scripts/install.ps1 -Version v0.0.6` |
+| Linux | amd64、arm64 | `SALP_VERSION=v0.0.6 sh ./scripts/install.sh` |
+| macOS | arm64 | `SALP_VERSION=v0.0.6 sh ./scripts/install.sh` |
 
-## 快速安装
+重新打开终端。用 `salp version --json` 核对版本，运行 `salp` 打开终端界面。首次运行桌面入口会尝试安装到当前用户目录。手动安装或移除全局命令可用 `salp install` 和 `salp uninstall`。
 
-### 一行命令行安装（推荐，自动校验 SHA-256 并注册全局命令）
+## 选择下一步
 
-- **Windows（PowerShell）**：
+- **连接两台电脑**　默认桌面配置会尝试公共中继。只在局域网测试时，先按[私网指南](docs/PRIVATE_NETWORK_SETUP.md)设置独立目录和本地引导。加入后执行认证探测。
+- **使用协作功能**　从[消息、网盘与语音](docs/IM_WORKSPACE.md)了解哪些操作需要真实对端。重要文件请保留原件。
+- **运行服务或接入 Agent**　使用 `salp serve` 或 `salp mcp`。参阅[开发与部署](docs/DEVELOPMENT.md)和 [Agent 指南](docs/AGENT_SKILL.md)。
+- **参与开发**　从[双机基线](docs/ROADMAP.md)开始。发布包与开发构建的版本规则见[发布说明](docs/RELEASE_AND_HOSTING.md)。
 
-```powershell
-irm https://w3743.github.io/salp/install.ps1 | iex
-```
-
-- **Linux / macOS**：
-
-```sh
-curl -fsSL https://w3743.github.io/salp/install.sh | sh
-```
-
-### 直接下载单文件（免管理员）
-
-从 [GitHub Releases](https://github.com/w3743/salp/releases/latest) 下载对应平台的可执行文件直接运行。首次启动会自动将其安装到用户目录并注册到用户 `PATH`（Windows：`%LOCALAPPDATA%\Salp\bin\salp.exe`；Linux/macOS：`~/.local/bin/salp`），之后在任意终端输入 `salp` 即可启动。
-
-- 手动安装/更新全局命令：`salp install`
-- 卸载全局命令：`salp uninstall`
-- 后续新版本会在后台自动校验并静默替换，**下次打开即为最新版**。
-
-## 使用
-
-运行 `salp`（或 `salp tui`）进入终端界面；`salp desktop` 和 `salp tui` 使用同一入口。桌面不再内置浏览器页面、托盘或单独的 GUI 可执行文件。`salp desktop --autostart` 只启动后台节点，`salp tui` 可以连接已运行的本地桌面节点。服务端继续用 `salp serve`，Agent 仍可用 CLI/MCP。
-
-## 本地开发与校验
-
-需要 Go 1.26.0+：
-
-```bash
-# 格式、静态检查与全量单元测试
-./scripts/regression.sh          # Linux / macOS
-pwsh ./scripts/regression.ps1    # Windows
-
-# 四平台交叉编译（产物输出到 dist/cross，不进入 Git）
-./scripts/build-cross.sh
-```
-
-## 源码与外部托管约定
-
-本仓库仅保留源代码、测试、文档与构建脚本，不提交编译产物。正式制品与应急镜像全部由 GitHub Actions 自动构建并分发：
-
-- **CI 校验**：[`.github/workflows/ci.yml`](.github/workflows/ci.yml)
-- **GitHub Releases 制品**：[`.github/workflows/release.yml`](.github/workflows/release.yml)（推送 `v*` 标签自动发布各平台二进制与 `SHA256SUMS`）
-- **外部应急更新镜像**：[`.github/workflows/release-mirrors.yml`](.github/workflows/release-mirrors.yml)（同步 GitHub Pages、Cloudflare Pages 与 GitLab 镜像，详见 [docs/RELEASE_AND_HOSTING.md](docs/RELEASE_AND_HOSTING.md)）
-
-从旧版本迁移：见 [Agent 接入与部署迁移](docs/AGENT_SKILL.md)。
+[贡献指南](CONTRIBUTING.md) · [项目管理](docs/PROJECT_MANAGEMENT.md) · [行为准则](CODE_OF_CONDUCT.md) · [获取支持](SUPPORT.md) · [许可证](LICENSE)
