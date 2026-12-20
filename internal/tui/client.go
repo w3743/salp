@@ -239,9 +239,30 @@ type NodeStatus struct {
 	NetworkOwner        bool          `json:"network_owner"`
 	FabricReady         bool          `json:"fabric_ready"`
 	FabricIPv4          string        `json:"fabric_ipv4"`
+	FabricListenPort    uint16        `json:"fabric_listen_port,omitempty"`
 	PrivateNetwork      bool          `json:"private_network"`
 	NetworkStartFailed  bool          `json:"network_start_failed"`
 	NetworkStartFailure string        `json:"network_start_failure"`
+}
+
+type NearbyCandidate struct {
+	Iface       string `json:"iface"`
+	CandidateID string `json:"candidate_id"`
+	Label       string `json:"label,omitempty"`
+	Addr        string `json:"addr"`
+	Port        uint16 `json:"port"`
+	LastSeen    int64  `json:"last_seen"`
+}
+
+type NearbyResponse struct {
+	ListenPort uint16            `json:"listen_port"`
+	Candidates []NearbyCandidate `json:"candidates"`
+}
+
+func (c *Client) NearbyCandidates(ctx context.Context) (NearbyResponse, error) {
+	var out NearbyResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/network/nearby", nil, &out)
+	return out, err
 }
 
 func (c *Client) Status(ctx context.Context) (NodeStatus, error) {
@@ -315,13 +336,15 @@ func (c *Client) CreateGroup(ctx context.Context, name string) (string, error) {
 }
 
 type DriveFile struct {
-	FileID      string   `json:"file_id"`
-	GroupID     string   `json:"group_id,omitempty"`
-	Name        string   `json:"name"`
-	Size        int64    `json:"size"`
-	SHA256      string   `json:"sha256,omitempty"`
-	ChunkHashes []string `json:"chunk_hashes"`
-	CreatedAt   int64    `json:"created_at,omitempty"`
+	FileID         string   `json:"file_id"`
+	GroupID        string   `json:"group_id,omitempty"`
+	Name           string   `json:"name"`
+	Size           int64    `json:"size"`
+	SHA256         string   `json:"sha256,omitempty"`
+	ChunkHashes    []string `json:"chunk_hashes"`
+	LocalSaved     bool     `json:"local_saved,omitempty"`
+	ConfirmedPeers []string `json:"confirmed_peers,omitempty"`
+	CreatedAt      int64    `json:"created_at,omitempty"`
 }
 
 func (c *Client) DriveFiles(ctx context.Context) ([]DriveFile, error) {
@@ -350,11 +373,19 @@ func (c *Client) DriveUpload(ctx context.Context, groupID, localPath string) (Dr
 }
 
 func (c *Client) DriveDownload(ctx context.Context, fileID, destPath string) (DriveFile, error) {
+	return c.DriveDownloadInGroup(ctx, "", fileID, destPath)
+}
+
+func (c *Client) DriveDownloadInGroup(ctx context.Context, groupID, fileID, destPath string) (DriveFile, error) {
 	var out struct {
 		File       DriveFile `json:"file"`
 		DataBase64 string    `json:"data_base64"`
 	}
-	err := c.doJSON(ctx, http.MethodGet, "/api/desktop/drive/api/download?file_id="+url.QueryEscape(fileID), nil, &out)
+	q := "/api/desktop/drive/api/download?file_id=" + url.QueryEscape(fileID)
+	if strings.TrimSpace(groupID) != "" {
+		q += "&group_id=" + url.QueryEscape(strings.TrimSpace(groupID))
+	}
+	err := c.doJSON(ctx, http.MethodGet, q, nil, &out)
 	if err != nil {
 		return DriveFile{}, err
 	}
@@ -371,6 +402,20 @@ func (c *Client) DriveDownload(ctx context.Context, fileID, destPath string) (Dr
 		return DriveFile{}, err
 	}
 	return out.File, nil
+}
+
+func (c *Client) DriveConfirmReplica(ctx context.Context, fileID, peerID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/desktop/drive/api/confirm_replica", map[string]string{
+		"file_id": fileID,
+		"peer_id": peerID,
+	}, nil)
+}
+
+func (c *Client) DriveRevokeReplica(ctx context.Context, fileID, peerID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/desktop/drive/api/revoke_replica", map[string]string{
+		"file_id": fileID,
+		"peer_id": peerID,
+	}, nil)
 }
 
 func (c *Client) DriveDelete(ctx context.Context, fileID string) error {
