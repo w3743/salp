@@ -24,14 +24,16 @@ import (
 // FileRecord describes a stored content-addressed file and its multi-relay
 // replica placement plan.
 type FileRecord struct {
-	FileID      string              `json:"file_id"`
-	GroupID     string              `json:"group_id,omitempty"`
-	Name        string              `json:"name"`
-	Size        int64               `json:"size"`
-	SHA256      string              `json:"sha256"`
-	ChunkHashes []string            `json:"chunk_hashes"`
-	Replicas    map[string][]string `json:"replicas,omitempty"`
-	CreatedAt   int64               `json:"created_at"`
+	FileID         string              `json:"file_id"`
+	GroupID        string              `json:"group_id,omitempty"`
+	Name           string              `json:"name"`
+	Size           int64               `json:"size"`
+	SHA256         string              `json:"sha256"`
+	ChunkHashes    []string            `json:"chunk_hashes"`
+	Replicas       map[string][]string `json:"replicas,omitempty"`
+	LocalSaved     bool                `json:"local_saved"`
+	ConfirmedPeers []string            `json:"confirmed_peers,omitempty"`
+	CreatedAt      int64               `json:"created_at"`
 }
 
 type driveWireRequest struct {
@@ -43,10 +45,11 @@ type driveWireRequest struct {
 // Service implements the official Salp encrypted drive and multi-relay chunk
 // distribution plugin (BuiltinPlugin + HTTP UI/API).
 type Service struct {
-	mu     sync.RWMutex
-	chunks map[string][]byte
-	files  map[string]FileRecord
-	relays []string
+	mu       sync.RWMutex
+	storeDir string
+	chunks   map[string][]byte
+	files    map[string]FileRecord
+	relays   []string
 }
 
 // NewService creates a drive plugin service.
@@ -89,6 +92,9 @@ func (s *Service) StoreGroupFile(groupID, rawName string, data []byte, replicasP
 	for _, c := range chunks {
 		cp := make([]byte, len(c.Data))
 		copy(cp, c.Data)
+		if err := s.persistChunkLocked(c.SHA256, cp); err != nil {
+			return FileRecord{}, err
+		}
 		s.chunks[c.SHA256] = cp
 		hashes = append(hashes, c.SHA256)
 	}
@@ -104,9 +110,14 @@ func (s *Service) StoreGroupFile(groupID, rawName string, data []byte, replicasP
 		SHA256:      fileID,
 		ChunkHashes: hashes,
 		Replicas:    plan,
+		LocalSaved:  true,
 		CreatedAt:   time.Now().Unix(),
 	}
 	s.files[fileID] = rec
+	if err := s.persistManifestLocked(); err != nil {
+		delete(s.files, fileID)
+		return FileRecord{}, err
+	}
 	return rec, nil
 }
 
@@ -121,7 +132,11 @@ func (s *Service) ReadFile(fileID string) (FileRecord, []byte, error) {
 	chunks := make([]Chunk, 0, len(rec.ChunkHashes))
 	var off int64
 	for i, h := range rec.ChunkHashes {
-		data, exists := s.chunks[h]
+		data, exists, err := s.loadChunkLocked(h)
+		if err != nil {
+			s.mu.RUnlock()
+			return FileRecord{}, nil, err
+		}
 		if !exists {
 			s.mu.RUnlock()
 			return FileRecord{}, nil, fmt.Errorf("drive: missing chunk %s", h)
@@ -167,7 +182,12 @@ func (s *Service) DeleteFile(fileID string) bool {
 	if _, ok := s.files[fileID]; !ok {
 		return false
 	}
+	prev := s.files[fileID]
 	delete(s.files, fileID)
+	if err := s.persistManifestLocked(); err != nil {
+		s.files[fileID] = prev
+		return false
+	}
 	return true
 }
 
@@ -226,13 +246,20 @@ func (s *Service) handleWire(req driveWireRequest) map[string]any {
 			return map[string]any{"ok": false, "error": "chunk hash mismatch"}
 		}
 		s.mu.Lock()
+		if err := s.persistChunkLocked(got, data); err != nil {
+			s.mu.Unlock()
+			return map[string]any{"ok": false, "error": err.Error()}
+		}
 		s.chunks[got] = data
 		s.mu.Unlock()
 		return map[string]any{"ok": true, "hash": got}
 	case "get_chunk":
 		s.mu.RLock()
-		data, ok := s.chunks[strings.ToLower(req.Hash)]
+		data, ok, err := s.loadChunkLocked(req.Hash)
 		s.mu.RUnlock()
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}
+		}
 		if !ok {
 			return map[string]any{"ok": false, "error": "chunk not found"}
 		}
