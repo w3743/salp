@@ -84,6 +84,11 @@ type App struct {
 	sentLocal        map[string][]IMMessage
 	msgScroll        int
 	chatFocus        chatPane
+	driveSel         int
+	driveSort        int // 0=Name, 1=Size desc, 2=Time desc
+	deleteConfirmID  string
+	deleteConfirmAt  time.Time
+	voiceSel         int
 	accountScroll    int
 	driveFiles       []DriveFile
 	voiceRooms       []VoiceRoom
@@ -668,7 +673,20 @@ func (a *App) handleMouse(ctx context.Context, ev KeyEvent) {
 				a.moveConversation(delta)
 			} else {
 				a.chatFocus = chatContent
-				a.scrollChat(3 * delta)
+				switch a.groupTab {
+				case 1:
+					old := a.driveSel
+					a.driveSel = moveIndex(a.driveSel, delta, len(activeDriveFiles(a)))
+					if a.driveSel != old {
+						a.deleteConfirmID = ""
+					}
+				case 2:
+					if rm := activeVoiceRoom(a); rm != nil {
+						a.voiceSel = moveIndex(a.voiceSel, delta, len(rm.Participants))
+					}
+				default:
+					a.scrollChat(3 * delta)
+				}
 			}
 			return
 		}
@@ -735,7 +753,7 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 	if mod != nil && mod.ID() == "account" && len(a.input) == 0 && a.handleAccountNavigation(ctx, ev) {
 		return
 	}
-	if isChat && len(matches) == 0 && a.handleChatNavigation(ev) {
+	if isChat && len(matches) == 0 && a.handleChatNavigation(ctx, ev) {
 		return
 	}
 
@@ -911,7 +929,11 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 				}
 			}
 			if mod != nil {
-				for _, act := range mod.Actions(a) {
+				acts := mod.Actions(a)
+				if isChat && a.groupTab != 0 {
+					acts = a.visibleBarActions(mod)
+				}
+				for _, act := range acts {
 					if act.Key != 0 && act.Key == ev.Rune {
 						a.triggerAction(ctx, act)
 						return
@@ -1261,7 +1283,16 @@ func (a *App) Render() {
 	if inputStr == "" {
 		ph := m.CmdPlaceholder
 		if isChat && a.groupTab == 0 {
-			ph = m.ChatPlaceholder
+			c := a.activeConv()
+			if c != nil && c.Kind == "dm" && c.Online {
+				ph = pickStr(m, "发送给 "+truncate(c.Name, 16)+"… (Enter 发送，/ 命令)", "Message "+truncate(c.Name, 16)+"… (Enter to send, / for commands)")
+			} else if c != nil && c.Kind == "dm" && !c.Online {
+				ph = pickStr(m, "对方离线，等待上线后可发私聊，或输入 / 命令…", "Peer offline — wait until online to DM, or type / for commands…")
+			} else if c != nil && c.Kind != "dm" {
+				ph = pickStr(m, "群聊暂支持查看、网盘与语音；选左侧在线设备可私聊，或输入 / 命令…", "Group text is view-only (use Drive/Voice or select an online peer to DM; / for commands)…")
+			} else {
+				ph = m.ChatPlaceholder
+			}
 		}
 		buf.WriteString(promptStyle + prompt + ansiReset + ansiMuted + truncate(ph, w-3) + ansiReset + ansiClearLine + "\r\n")
 	} else {
@@ -1407,7 +1438,7 @@ func (a *App) renderActionBar(buf *bytes.Buffer, row, w int, m Messages) {
 			actCopy := act
 			actIdx := i
 			keyTxt := " " + string(act.Key) + " "
-			if isChat && act.Slash != "" {
+			if isChat && a.groupTab == 0 && act.Slash != "" {
 				keyTxt = " " + act.Slash + " "
 			}
 			lbl := " " + act.Label(m) + "  "
@@ -1524,6 +1555,12 @@ func (a *App) buildFormLines(w, h int, m Messages) []string {
 			display = field.Placeholder(m)
 		}
 		if i == f.focused {
+			if val == "" && field.Placeholder != nil {
+				ph := truncate(field.Placeholder(m), maxInt(4, boxW-8))
+				inner := " ▌ " + ph
+				lines = append(lines, padL+ansiAccent+"│"+ansiReset+" "+ansiSelBg+ansiMuted+padRight(inner, boxW-4)+ansiReset+" "+ansiAccent+"│"+ansiReset)
+				continue
+			}
 			style = ansiSelBg
 			display = val + "▌"
 		}
@@ -1552,7 +1589,7 @@ func (a *App) buildFormLines(w, h int, m Messages) []string {
 	return lines
 }
 
-func (a *App) buildHelpLines(_, _ int, m Messages) []string {
+func (a *App) buildHelpLines(w, _ int, m Messages) []string {
 	mouseLine := pickStr(m,
 		"    鼠标点击         点击顶部页签、会话、列表行、操作栏或弹窗按钮",
 		"    Mouse Click      Click tabs, chats, rows, action bar, or modal buttons",
@@ -1572,7 +1609,27 @@ func (a *App) buildHelpLines(_, _ int, m Messages) []string {
 		"",
 		ansiBold + "  " + m.HelpCmdsSection + ansiReset,
 	}
-	for _, c := range a.allSlashCommands() {
+	cmds := a.allSlashCommands()
+	if w >= 76 {
+		colW := (w - 6) / 2
+		usageW := min(18, maxInt(12, colW/2-1))
+		descW := maxInt(8, colW-usageW-1)
+		formatCell := func(c SlashCmd) string {
+			u := padRight(c.Usage, usageW)
+			d := truncate(c.Desc(m), descW)
+			return ansiAccent + u + ansiReset + " " + d + strings.Repeat(" ", maxInt(0, colW-displayWidth(u)-1-displayWidth(d)))
+		}
+		half := (len(cmds) + 1) / 2
+		for i := 0; i < half; i++ {
+			row := "    " + formatCell(cmds[i])
+			if i+half < len(cmds) {
+				row += "  " + formatCell(cmds[i+half])
+			}
+			lines = append(lines, row)
+		}
+		return lines
+	}
+	for _, c := range cmds {
 		lines = append(lines, fmt.Sprintf("    %s%s%s  %s", ansiAccent, padRight(c.Usage, 24), ansiReset, c.Desc(m)))
 	}
 	return lines

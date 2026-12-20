@@ -156,6 +156,21 @@ func (s *Service) ListGroupFiles(groupID string) []FileRecord {
 	return out
 }
 
+// DeleteFile removes a file record from the drive index.
+func (s *Service) DeleteFile(fileID string) bool {
+	fileID = strings.TrimSpace(fileID)
+	if fileID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.files[fileID]; !ok {
+		return false
+	}
+	delete(s.files, fileID)
+	return true
+}
+
 // Serve handles /salp/official/drive/1.0 chunk/list requests over net.Conn.
 func (s *Service) Serve(ctx context.Context, conn net.Conn) error {
 	defer conn.Close()
@@ -298,6 +313,37 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "file": rec})
+	case path == "/api/download" && r.Method == http.MethodGet:
+		fileID := strings.TrimSpace(r.URL.Query().Get("file_id"))
+		if fileID == "" {
+			http.Error(w, "missing file_id", http.StatusBadRequest)
+			return
+		}
+		rec, data, err := s.ReadFile(fileID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":          true,
+			"file":        rec,
+			"data_base64": base64.StdEncoding.EncodeToString(data),
+		})
+	case path == "/api/delete" && r.Method == http.MethodPost:
+		var req struct {
+			FileID string `json:"file_id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil || strings.TrimSpace(req.FileID) == "" {
+			http.Error(w, "invalid delete json", http.StatusBadRequest)
+			return
+		}
+		if !s.DeleteFile(req.FileID) {
+			http.Error(w, "file not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	default:
 		http.NotFound(w, r)
 	}

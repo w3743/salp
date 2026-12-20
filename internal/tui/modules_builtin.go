@@ -39,6 +39,10 @@ func (*chatModule) Refresh(ctx context.Context, app *App) {
 }
 func (*chatModule) ItemCount(app *App) int { return len(app.convs) }
 func (*chatModule) Actions(app *App) []Action {
+	selectedFileName := ""
+	if files := activeDriveFiles(app); len(files) > 0 && app.driveSel >= 0 && app.driveSel < len(files) {
+		selectedFileName = files[app.driveSel].Name
+	}
 	return []Action{
 		{
 			ID: "chat.newgroup", Key: 'n',
@@ -89,13 +93,76 @@ func (*chatModule) Actions(app *App) []Action {
 			},
 		},
 		{
+			ID: "group.download", Key: 'd',
+			Label: func(m Messages) string { return pickStr(m, "下载文件", "Download") },
+			Desc: func(m Messages) string {
+				return pickStr(m, "下载选中的网盘文件到本地", "Download selected drive file")
+			},
+			Fields: []FormField{
+				{Key: "dest", Label: func(m Messages) string { return pickStr(m, "保存路径", "Save Path") }, Placeholder: func(m Messages) string { return `C:\path\to\file` }, Default: selectedFileName, Required: true},
+			},
+			Run: func(ctx context.Context, app *App, v map[string]string) error {
+				files := activeDriveFiles(app)
+				if len(files) == 0 || app.driveSel < 0 || app.driveSel >= len(files) {
+					return errors.New("no file selected")
+				}
+				sel := files[app.driveSel]
+				dest := strings.Trim(v["dest"], `"'`)
+				if _, err := app.client.DriveDownload(ctx, sel.FileID, dest); err != nil {
+					return err
+				}
+				app.setToast(pickStr(app.lang.Catalog(), "已下载："+dest, "Downloaded: "+dest), false)
+				return nil
+			},
+		},
+		{
+			ID: "group.delete", Key: 'x',
+			Label: func(m Messages) string { return pickStr(m, "删除文件", "Delete") },
+			Desc: func(m Messages) string {
+				return pickStr(m, "从当前群网盘移除选中文件", "Delete selected file from group drive")
+			},
+			Run: func(ctx context.Context, app *App, _ map[string]string) error {
+				files := activeDriveFiles(app)
+				if len(files) == 0 || app.driveSel < 0 || app.driveSel >= len(files) {
+					return errors.New("no file selected")
+				}
+				sel := files[app.driveSel]
+				if app.deleteConfirmID != sel.FileID || time.Since(app.deleteConfirmAt) > 5*time.Second {
+					app.deleteConfirmID = sel.FileID
+					app.deleteConfirmAt = time.Now()
+					m := app.lang.Catalog()
+					app.setToast(pickStr(m, "再次按 x 或点击删除以确认删除："+sel.Name, "Press x or click Delete again to confirm: "+sel.Name), false)
+					return nil
+				}
+				app.deleteConfirmID = ""
+				if err := app.client.DriveDelete(ctx, sel.FileID); err != nil {
+					return err
+				}
+				app.Refresh(ctx)
+				app.driveSel = moveIndex(app.driveSel, 0, len(activeDriveFiles(app)))
+				app.setToast(pickStr(app.lang.Catalog(), "已删除："+sel.Name, "Deleted: "+sel.Name), false)
+				return nil
+			},
+		},
+		{
+			ID: "group.sort", Key: 'o',
+			Label: func(m Messages) string { return pickStr(m, "切换排序", "Sort") },
+			Desc: func(m Messages) string {
+				return pickStr(m, "按名称/大小/时间排序", "Cycle sort order (name/size/time)")
+			},
+			Run: func(_ context.Context, app *App, _ map[string]string) error {
+				app.driveSort = (app.driveSort + 1) % 3
+				app.driveSel = 0
+				m := app.lang.Catalog()
+				app.setToast(pickStr(m, "排序方式："+driveSortLabel(app.driveSort, m), "Sort: "+driveSortLabel(app.driveSort, m)), false)
+				return nil
+			},
+		},
+		{
 			ID: "group.voice", Key: 'v',
 			Label: func(m Messages) string { return m.ActVoiceJoin },
 			Desc:  func(m Messages) string { return m.CmdDescVJoin },
 			Slash: "/vjoin", Usage: "/vjoin [alias]",
-			Fields: []FormField{
-				{Key: "alias", Label: func(m Messages) string { return m.FieldAlias }, Placeholder: func(m Messages) string { return "me" }},
-			},
 			Run: func(ctx context.Context, app *App, v map[string]string) error {
 				gid := "public"
 				if c := app.activeConv(); c != nil && c.ID != "" {
@@ -107,6 +174,59 @@ func (*chatModule) Actions(app *App) []Action {
 				app.selectChatTab(2)
 				app.Refresh(ctx)
 				app.setToast(fmt.Sprintf(app.lang.Catalog().VoiceJoinedFmt, gid), false)
+				return nil
+			},
+		},
+		{
+			ID: "group.voice.mute", Key: 'm',
+			Label: func(m Messages) string {
+				if joined, muted, _ := selfInVoice(app, activeVoiceRoom(app)); joined && muted {
+					return pickStr(m, "开麦", "Unmute")
+				}
+				return pickStr(m, "闭麦", "Mute")
+			},
+			Desc: func(m Messages) string {
+				return pickStr(m, "切换当前语音频道麦克风静音", "Toggle microphone mute in current voice channel")
+			},
+			Run: func(ctx context.Context, app *App, _ map[string]string) error {
+				gid := "public"
+				if c := app.activeConv(); c != nil && c.ID != "" {
+					gid = c.ID
+				}
+				joined, muted, selfID := selfInVoice(app, activeVoiceRoom(app))
+				if !joined {
+					return errors.New("not in voice channel")
+				}
+				next := !muted
+				if err := app.client.VoiceSetMute(ctx, gid, selfID, next); err != nil {
+					return err
+				}
+				app.Refresh(ctx)
+				if next {
+					app.setToast(pickStr(app.lang.Catalog(), "已闭麦", "Muted"), false)
+				} else {
+					app.setToast(pickStr(app.lang.Catalog(), "已开麦", "Unmuted"), false)
+				}
+				return nil
+			},
+		},
+		{
+			ID: "group.voice.leave", Key: 'l',
+			Label: func(m Messages) string { return pickStr(m, "离开语音", "Leave Voice") },
+			Desc: func(m Messages) string {
+				return pickStr(m, "退出当前群语音频道", "Leave current voice channel")
+			},
+			Run: func(ctx context.Context, app *App, _ map[string]string) error {
+				gid := "public"
+				if c := app.activeConv(); c != nil && c.ID != "" {
+					gid = c.ID
+				}
+				_, _, selfID := selfInVoice(app, activeVoiceRoom(app))
+				if err := app.client.VoiceLeave(ctx, gid, selfID); err != nil {
+					return err
+				}
+				app.Refresh(ctx)
+				app.setToast(pickStr(app.lang.Catalog(), "已离开语音频道", "Left voice channel"), false)
 				return nil
 			},
 		},
@@ -161,219 +281,41 @@ func (*chatModule) Actions(app *App) []Action {
 	}
 }
 
-func (*chatModule) Render(app *App, w, h int) []string {
-	m := app.lang.Catalog()
-	sideW := app.chatSidebarWidth()
-	mainW := w - sideW - 3
-	if mainW < 18 {
-		mainW = 18
-	}
-
-	sel := app.selectedIndex("chat")
-	side := make([]string, 0, h)
-	sideStyle := ansiBold
-	if app.chatFocus == chatConversations {
-		sideStyle = ansiAccentBg
-	}
-	side = append(side, sideStyle+padRight(" "+m.Conversations, sideW)+ansiReset)
-	if len(app.convs) == 0 {
-		side = append(side, ansiMuted+padRight(" "+m.NoConversations, sideW)+ansiReset)
-	} else {
-		start := viewportStart(sel, h-1, len(app.convs))
-		for i := start; i < min(start+h-1, len(app.convs)); i++ {
-			c := app.convs[i]
-			idx := i
-			app.addBodyHit(len(side), 1, sideW, func(_ context.Context) {
-				app.chatFocus = chatConversations
-				app.moveConversation(idx - app.selectedIndex("chat"))
-			})
-			dot, dotColor := "○", ansiMuted
-			if c.Online {
-				dot, dotColor = "●", ansiGreen
-			}
-			prefix := ""
-			if c.Key == "group:public" {
-				prefix = "★ "
-			} else if c.Kind == "group" {
-				prefix = "[" + m.GroupTag + "] "
-			}
-			label := padRight(prefix+c.Name, sideW-3)
-			if i == sel {
-				side = append(side, ansiSelBg+" "+dot+" "+label+ansiReset)
-			} else {
-				side = append(side, " "+dotColor+dot+ansiReset+" "+label)
-			}
+func (cm *chatModule) BarActions(app *App) []Action {
+	all := cm.Actions(app)
+	keep := map[string]bool{}
+	switch app.groupTab {
+	case 1: // Drive
+		keep["group.upload"] = true
+		if len(activeDriveFiles(app)) > 0 {
+			keep["group.download"] = true
+			keep["group.delete"] = true
 		}
-	}
-	for len(side) < h {
-		side = append(side, strings.Repeat(" ", sideW))
-	}
-
-	var right []string
-	c := app.activeConv()
-	if c == nil {
-		right = append(right, "", ansiMuted+"  "+m.NoConversations+ansiReset)
-	} else {
-		headerStyle := ansiBold
-		if app.chatFocus == chatContent {
-			headerStyle = ansiAccentBg
-		}
-		header := headerStyle + " " + truncate(c.Name, mainW/2) + " " + ansiReset
-		if c.Key == "group:public" {
-			if len(c.Members) > 0 {
-				header += ansiMuted + fmt.Sprintf("  (%d · Epoch %d)", len(c.Members), c.Epoch) + ansiReset
-			}
-		} else if c.Kind == "group" {
-			header += ansiMuted + fmt.Sprintf("  (%s · %d · Epoch %d)", m.GroupTag, len(c.Members), c.Epoch) + ansiReset
-		} else if c.Online {
-			header += ansiMuted + "  (" + m.Online + ")" + ansiReset
+		keep["group.sort"] = true
+	case 2: // Voice
+		if joined, _, _ := selfInVoice(app, activeVoiceRoom(app)); joined {
+			keep["group.voice.mute"] = true
+			keep["group.voice.leave"] = true
 		} else {
-			header += ansiMuted + "  (" + m.DMNotReady + ")" + ansiReset
+			keep["group.voice"] = true
 		}
-		right = append(right, header)
-
-		// Sub-tabs: [消息] [网盘] [语音] (clickable or [ / ])
-		subLabels := []string{m.SubTabMsg, m.SubTabDrive, m.SubTabVoice}
-		if mainW < 31 && !isZH(m) {
-			subLabels = []string{"Msg", "Disk", "Call"}
-		}
-		var subBar strings.Builder
-		subBar.WriteString(" ")
-		col := sideW + 5
-		for ti, lbl := range subLabels {
-			tabIdx := ti
-			tw := displayWidth(lbl) + 2
-			if col+tw-1 > w {
-				break
-			}
-			app.addBodyHit(1, col, col+tw-1, func(_ context.Context) {
-				app.selectChatTab(tabIdx)
-			})
-			if ti == app.groupTab {
-				subBar.WriteString(ansiSelBg + " " + lbl + " " + ansiReset)
-			} else {
-				subBar.WriteString(ansiMuted + "[" + lbl + "]" + ansiReset)
-			}
-			subBar.WriteString(" ")
-			col += tw + 1
-		}
-		right = append(right, subBar.String())
-		right = append(right, ansiMuted+strings.Repeat("─", mainW)+ansiReset)
-
-		for row := 3; row < h; row++ {
-			app.addBodyHit(row, sideW+4, w, func(_ context.Context) {
-				app.chatFocus = chatContent
-			})
-		}
-		avail := h - 3
-		if avail < 1 {
-			avail = 1
-		}
-
-		switch app.groupTab {
-		case 1: // Group Drive
-			var files []DriveFile
-			for _, f := range app.driveFiles {
-				if c.ID == "public" {
-					if f.GroupID == "" || f.GroupID == "public" {
-						files = append(files, f)
-					}
-				} else if f.GroupID == c.ID {
-					files = append(files, f)
-				}
-			}
-			if len(files) == 0 {
-				right = append(right, "", ansiMuted+"  "+m.DriveEmpty+ansiReset)
-			} else {
-				right = append(right, ansiBold+fmt.Sprintf("  %s  %s  %s  %s",
-					padRight(m.ColName, 22), padRight(m.ColSize, 10), padRight(m.ColChunks, 6), m.ColID)+ansiReset)
-				for _, f := range files {
-					right = append(right, fmt.Sprintf("  %s  %s  %s  %s",
-						padRight(f.Name, 22), padRight(formatBytes(f.Size), 10), padRight(strconv.Itoa(len(f.ChunkHashes)), 6), truncate(f.FileID, 16)))
-				}
-			}
-		case 2: // Group Voice
-			var rooms []VoiceRoom
-			for _, rm := range app.voiceRooms {
-				if rm.GroupID == c.ID {
-					rooms = append(rooms, rm)
-				}
-			}
-			if len(rooms) == 0 {
-				right = append(right, "", ansiMuted+"  "+m.VoiceEmpty+ansiReset)
-			} else {
-				for _, rm := range rooms {
-					right = append(right, "  "+ansiGreen+fmt.Sprintf("● %s  (%s: %d, seq=%d)", rm.GroupID, m.VoiceParticipants, len(rm.Participants), rm.LatestSeq)+ansiReset)
-					for _, p := range rm.Participants {
-						name := p.Alias
-						if name == "" {
-							name = p.SignPub
-						}
-						mute := ""
-						if p.Muted {
-							mute = " [muted]"
-						}
-						right = append(right, ansiMuted+fmt.Sprintf("      - %s (%s)%s", name, p.Role, mute)+ansiReset)
-					}
-				}
-			}
-		default: // Messages
-			var msgLines []string
-			if len(c.Messages) == 0 {
-				msgLines = append(msgLines, "", ansiMuted+"  "+m.NoMessages+ansiReset)
-			} else {
-				prevDay := ""
-				for _, msg := range c.Messages {
-					d := formatDay(msg.SentAt, m)
-					if d != prevDay {
-						msgLines = append(msgLines, ansiMuted+"  ── "+d+" ──"+ansiReset)
-						prevDay = d
-					}
-					ts := time.Unix(msg.SentAt, 0).Format("15:04")
-					out := msg.Author() == app.imState.Self
-					who := msg.Author()
-					if out {
-						who = m.SelfLabel
-					} else if len(who) > 12 {
-						who = who[:12]
-					}
-					hdrColor := ansiGreen
-					if out {
-						hdrColor = ansiAccent
-					}
-					suffix := ""
-					if out && msg.Deposited {
-						suffix = " " + ansiMuted + m.Delivered + ansiReset
-					}
-					msgLines = append(msgLines, fmt.Sprintf("  %s%s%s %s%s%s%s", hdrColor+ansiBold, who, ansiReset, ansiMuted, ts, ansiReset, suffix))
-					for _, wl := range wrapText(msg.Text, mainW-4) {
-						msgLines = append(msgLines, "    "+wl)
-					}
-				}
-			}
-			app.msgScroll = min(app.msgScroll, max(0, len(msgLines)-avail))
-			end := len(msgLines) - app.msgScroll
-			start := end - avail
-			if start < 0 {
-				start = 0
-			}
-			right = append(right, msgLines[start:end]...)
-		}
-		if app.groupTab != 0 {
-			app.msgScroll = min(app.msgScroll, max(0, len(right)-3-avail))
-			right = append(right[:3], right[3+app.msgScroll:]...)
-		}
+	default: // Messages
+		keep["chat.newgroup"] = true
+		keep["chat.sync"] = true
+		keep["chat.copy"] = true
+		keep["chat.copyid"] = true
 	}
-
-	out := make([]string, h)
-	for i := 0; i < h; i++ {
-		rLine := ""
-		if i < len(right) {
-			rLine = right[i]
+	var out []Action
+	for _, a := range all {
+		if keep[a.ID] {
+			out = append(out, a)
 		}
-		out[i] = side[i] + ansiMuted + " │ " + ansiReset + truncate(rLine, mainW)
 	}
 	return out
+}
+
+func (*chatModule) Render(app *App, w, h int) []string {
+	return renderModernChat(app, w, h)
 }
 
 // 1. Network Home Module (unified node/network details + direct onboarding & join entry)
@@ -392,7 +334,7 @@ func (*networkModule) Refresh(ctx context.Context, app *App) {
 }
 
 func (nm *networkModule) menuActions(app *App) []Action {
-	netRun := func(endpoint string, build func(map[string]string) map[string]string, okLabel string) func(context.Context, *App, map[string]string) error {
+	netRun := func(endpoint string, build func(map[string]string) map[string]string, okZH, okEN string) func(context.Context, *App, map[string]string) error {
 		return func(ctx context.Context, app *App, v map[string]string) error {
 			res, err := app.client.NetworkPost(ctx, endpoint, build(v))
 			if err != nil {
@@ -406,7 +348,7 @@ func (nm *networkModule) menuActions(app *App) []Action {
 				app.lastOutput = fmt.Sprintf("%v", res)
 			}
 			app.Refresh(ctx)
-			app.setToast(okLabel, false)
+			app.setToast(pickStr(app.lang.Catalog(), okZH, okEN), false)
 			return nil
 		}
 	}
@@ -420,7 +362,7 @@ func (nm *networkModule) menuActions(app *App) []Action {
 		},
 		Run: netRun("/api/join", func(v map[string]string) map[string]string {
 			return map[string]string{"invite": v["invite"]}
-		}, "Joined private network"),
+		}, "已加入私有网络", "Joined private network"),
 	}
 	actCreate := Action{
 		ID: "net.create", Key: 'c',
@@ -431,13 +373,13 @@ func (nm *networkModule) menuActions(app *App) []Action {
 		},
 		Run: netRun("/api/network/create", func(v map[string]string) map[string]string {
 			return map[string]string{"network_name": v["network_name"]}
-		}, "Private network created"),
+		}, "已创建私有网络", "Private network created"),
 	}
 	actDevice := Action{
 		ID: "net.device", Key: 'd',
 		Label: func(m Messages) string { return m.ActNetDevice },
 		Desc:  func(m Messages) string { return m.ActNetDevice },
-		Run:   netRun("/api/network/device", func(map[string]string) map[string]string { return map[string]string{} }, "Device code generated"),
+		Run:   netRun("/api/network/device", func(map[string]string) map[string]string { return map[string]string{} }, "已生成设备码", "Device code generated"),
 	}
 	actInvite := Action{
 		ID: "net.invite", Key: 'i',
@@ -448,13 +390,13 @@ func (nm *networkModule) menuActions(app *App) []Action {
 		},
 		Run: netRun("/api/invite/create", func(v map[string]string) map[string]string {
 			return map[string]string{"device_code": v["device_code"]}
-		}, "Invite generated"),
+		}, "已生成邀请码", "Invite generated"),
 	}
 	actProbe := Action{
 		ID: "net.probe", Key: 'p',
 		Label: func(m Messages) string { return m.ActNetProbe },
 		Desc:  func(m Messages) string { return m.ActNetProbe },
-		Run:   netRun("/api/network/probe", func(map[string]string) map[string]string { return map[string]string{} }, "Probe completed"),
+		Run:   netRun("/api/network/probe", func(map[string]string) map[string]string { return map[string]string{} }, "网络探测完成", "Probe completed"),
 	}
 	if app != nil && app.status.Joined {
 		return []Action{actInvite, actJoin, actProbe, actDevice}
@@ -514,7 +456,7 @@ func (nm *networkModule) Actions(app *App) []Action {
 	return acts
 }
 
-func (nm *networkModule) Render(app *App, w, _ int) []string {
+func (nm *networkModule) Render(app *App, w, h int) []string {
 	m := app.lang.Catalog()
 	peer := app.status.PeerID
 	if peer == "" {
@@ -640,11 +582,36 @@ func (nm *networkModule) Render(app *App, w, _ int) []string {
 			}
 		}
 	}
+	acts := nm.menuActions(app)
+	outLines := []string(nil)
+	if app.lastOutput != "" {
+		outLines = wrapText(app.lastOutput, max(10, w-4))
+		if len(outLines) > 2 && h > 0 && h <= 22 {
+			outLines = []string{outLines[0], truncate(strings.Join(outLines[1:], " "), max(10, w-4))}
+		}
+	}
+	reserveForOut := 0
+	if len(outLines) > 0 {
+		reserveForOut = 2 + len(outLines) // blank + title + lines
+	}
+	reserveForActs := 2 + len(acts) // blank + sectionTitle + acts
+
 	lines = append(lines, "", ansiBold+"  "+fmt.Sprintf(m.DevicesTitleFmt, len(devices))+ansiReset)
 	if len(devices) == 0 {
 		lines = append(lines, ansiMuted+"  "+m.NoDevices+ansiReset)
 	} else {
-		for _, dev := range devices {
+		maxDevRows := len(devices)
+		if h > 0 {
+			budget := h - len(lines) - reserveForOut - reserveForActs
+			if budget < len(devices) {
+				maxDevRows = max(2, budget-1) // keep room for "… and N more" line
+				if maxDevRows > len(devices) {
+					maxDevRows = len(devices)
+				}
+			}
+		}
+		for i := 0; i < maxDevRows; i++ {
+			dev := devices[i]
 			devID := dev.id
 			app.addBodyHit(len(lines), 1, w, func(_ context.Context) {
 				app.copyText(devID)
@@ -656,6 +623,24 @@ func (nm *networkModule) Render(app *App, w, _ int) []string {
 			maxIDW := max(12, w-displayWidth(dev.tag)-9)
 			lines = append(lines, fmt.Sprintf("  %s %s  %s[%s]%s", dot, ansiAccent+truncate(dev.id, maxIDW)+ansiReset, ansiMuted, dev.tag, ansiReset))
 		}
+		if hidden := len(devices) - maxDevRows; hidden > 0 {
+			lines = append(lines, ansiMuted+pickStr(m, fmt.Sprintf("  … 还有 %d 台设备", hidden), fmt.Sprintf("  … and %d more devices", hidden))+ansiReset)
+		}
+	}
+
+	if len(outLines) > 0 {
+		outText := app.lastOutput
+		lines = append(lines, "")
+		app.addBodyHit(len(lines), 1, w, func(_ context.Context) {
+			app.copyText(outText)
+		})
+		lines = append(lines, ansiBold+"  "+m.LastOutput+":"+ansiReset)
+		for _, wl := range outLines {
+			app.addBodyHit(len(lines), 1, w, func(_ context.Context) {
+				app.copyText(outText)
+			})
+			lines = append(lines, ansiGreen+"  "+wl+ansiReset)
+		}
 	}
 
 	// Direct interactive onboarding / network actions list (↑/↓ + Enter or click)
@@ -664,7 +649,6 @@ func (nm *networkModule) Render(app *App, w, _ int) []string {
 		sectionTitle = m.NetworkGuide
 	}
 	lines = append(lines, "", ansiBold+"  "+sectionTitle+ansiReset)
-	acts := nm.menuActions(app)
 	sel := app.selectedIndex("network")
 	if sel >= len(acts) {
 		sel = 0
@@ -678,16 +662,9 @@ func (nm *networkModule) Render(app *App, w, _ int) []string {
 		})
 		row := fmt.Sprintf("[%c] %s", act.Key, act.Label(m))
 		if i == sel {
-			lines = append(lines, "  "+ansiSelBg+" ▸ "+padRight(row, 28)+ansiReset)
+			lines = append(lines, "  "+ansiSelBg+" ▸ "+padRight(row, max(10, w-5))+ansiReset)
 		} else {
 			lines = append(lines, "     "+ansiAccent+fmt.Sprintf("[%c]", act.Key)+ansiReset+" "+act.Label(m))
-		}
-	}
-
-	if app.lastOutput != "" {
-		lines = append(lines, "", ansiBold+"  "+m.LastOutput+":"+ansiReset)
-		for _, wl := range wrapText(app.lastOutput, w-4) {
-			lines = append(lines, ansiGreen+"  "+wl+ansiReset)
 		}
 	}
 	return lines
@@ -893,7 +870,7 @@ func (*ledgerModule) Render(app *App, w, h int) []string {
 		}
 		row := fmt.Sprintf("  %s  %d", padRight(truncate(displayPeer, 36), 36), app.balances[k])
 		if i == sel {
-			lines = append(lines, ansiSelBg+"▸ "+row+ansiReset)
+			lines = append(lines, ansiSelBg+"▸ "+padRight(row, max(10, w-2))+ansiReset)
 		} else {
 			lines = append(lines, "  "+row)
 		}
@@ -988,7 +965,7 @@ func (*pluginsModule) Actions(app *App) []Action {
 				}
 				raw, _ := json.Marshal(res)
 				app.lastOutput = string(raw)
-				app.setToast("Tool invoked: "+v["tool"], false)
+				app.setToast(pickStr(app.lang.Catalog(), "已调用工具："+v["tool"], "Tool invoked: "+v["tool"]), false)
 				return nil
 			},
 		},
@@ -1004,7 +981,7 @@ func (*pluginsModule) Actions(app *App) []Action {
 					return err
 				}
 				app.Refresh(ctx)
-				app.setToast("Plugin installed", false)
+				app.setToast(pickStr(app.lang.Catalog(), "插件已安装", "Plugin installed"), false)
 				return nil
 			},
 		},
@@ -1103,7 +1080,7 @@ func (*pluginsModule) Render(app *App, w, h int) []string {
 		if i == sel {
 			row := fmt.Sprintf("  %s  %s  %s  %s",
 				padRight(p.ID, 14), padRight(p.Name, 20), stateCell, p.TrustTier)
-			lines = append(lines, ansiSelBg+"▸ "+row+ansiReset)
+			lines = append(lines, ansiSelBg+"▸ "+padRight(row, max(10, w-2))+ansiReset)
 		} else {
 			row := fmt.Sprintf("  %s  %s  %s%s%s  %s",
 				padRight(p.ID, 14), padRight(p.Name, 20), dotColor, stateCell, ansiReset, p.TrustTier)
@@ -1252,7 +1229,9 @@ func (*opsModule) Actions(app *App) []Action {
 					return err
 				}
 				app.Refresh(ctx)
-				app.setToast(fmt.Sprintf("Relay ratio set to %.2f", r), false)
+				app.setToast(pickStr(app.lang.Catalog(),
+					fmt.Sprintf("中继上限已设为 %.2f", r),
+					fmt.Sprintf("Relay ratio set to %.2f", r)), false)
 				return nil
 			},
 		},
@@ -1283,7 +1262,7 @@ func (*opsModule) Actions(app *App) []Action {
 					app.lastOutput = "Token: " + tok
 				}
 				app.Refresh(ctx)
-				app.setToast("Token created", false)
+				app.setToast(pickStr(app.lang.Catalog(), "令牌已创建", "Token created"), false)
 				return nil
 			},
 		},
@@ -1300,7 +1279,7 @@ func (*opsModule) Actions(app *App) []Action {
 					return err
 				}
 				app.Refresh(ctx)
-				app.setToast("Token revoked", false)
+				app.setToast(pickStr(app.lang.Catalog(), "令牌已吊销", "Token revoked"), false)
 				return nil
 			},
 		},
@@ -1417,7 +1396,7 @@ func (*opsModule) Render(app *App, w, h int) []string {
 			})
 			row := fmt.Sprintf("  %s  %s  %s", padRight(tk.Name, 18), padRight(strings.Join(tk.Scopes, ","), 24), tk.ExpiresAt)
 			if i == sel {
-				lines = append(lines, ansiSelBg+"▸ "+row+ansiReset)
+				lines = append(lines, ansiSelBg+"▸ "+padRight(row, max(10, w-2))+ansiReset)
 			} else {
 				lines = append(lines, "  "+row)
 			}
