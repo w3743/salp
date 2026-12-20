@@ -199,21 +199,31 @@ func (c *Client) FetchCSRF(ctx context.Context) error {
 	return nil
 }
 
+type PublicPeer struct {
+	PeerID     string `json:"peer_id"`
+	FabricIPv4 string `json:"fabric_ipv4,omitempty"`
+	LANAddr    string `json:"lan_addr,omitempty"`
+	AccountID  string `json:"account_id,omitempty"`
+	Online     bool   `json:"online"`
+	SeenAt     int64  `json:"seen_at,omitempty"`
+}
+
 type NodeStatus struct {
-	PeerID              string   `json:"peer_id"`
-	AccountID           string   `json:"account_id"`
-	DeviceName          string   `json:"device_name"`
-	PublicNetwork       bool     `json:"public_network"`
-	PublicGroup         string   `json:"public_group"`
-	PublicGroupMembers  []string `json:"public_group_members"`
-	Joined              bool     `json:"joined"`
-	Network             string   `json:"network"`
-	NetworkOwner        bool     `json:"network_owner"`
-	FabricReady         bool     `json:"fabric_ready"`
-	FabricIPv4          string   `json:"fabric_ipv4"`
-	PrivateNetwork      bool     `json:"private_network"`
-	NetworkStartFailed  bool     `json:"network_start_failed"`
-	NetworkStartFailure string   `json:"network_start_failure"`
+	PeerID              string       `json:"peer_id"`
+	AccountID           string       `json:"account_id"`
+	DeviceName          string       `json:"device_name"`
+	PublicNetwork       bool         `json:"public_network"`
+	PublicGroup         string       `json:"public_group"`
+	PublicGroupMembers  []string     `json:"public_group_members"`
+	PublicPeers         []PublicPeer `json:"public_peers,omitempty"`
+	Joined              bool         `json:"joined"`
+	Network             string       `json:"network"`
+	NetworkOwner        bool         `json:"network_owner"`
+	FabricReady         bool         `json:"fabric_ready"`
+	FabricIPv4          string       `json:"fabric_ipv4"`
+	PrivateNetwork      bool         `json:"private_network"`
+	NetworkStartFailed  bool         `json:"network_start_failed"`
+	NetworkStartFailure string       `json:"network_start_failure"`
 }
 
 func (c *Client) Status(ctx context.Context) (NodeStatus, error) {

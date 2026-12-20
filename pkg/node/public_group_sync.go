@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/w3743/salp/pkg/identity"
+	"github.com/w3743/salp/pkg/transport"
 )
 
 const (
@@ -24,21 +26,49 @@ const (
 	// to private overlay networks.
 	PublicGroupGossipPort uint16 = 8810
 
+	// PublicGroupLANPort is the UDP port used for zero-config same-subnet LAN
+	// presence discovery so peers on the same LAN find each other immediately.
+	PublicGroupLANPort uint16 = 17913
+
 	publicGroupGossipKind    = "salp-public-group-v1"
+	publicGroupLANKind       = "salp-public-lan-v1"
 	publicGroupMaxPeers      = 512
 	publicGroupMaxFrameBytes = 64 * 1024
+	publicGroupLANMaxBytes   = 2048
 	publicGroupPeerTTL       = 10 * time.Minute
+	publicGroupOnlineWindow  = 2 * time.Minute
 	publicGroupMaxSkew       = 2 * time.Minute
 	publicGroupGossipFanout  = 4
+	publicGroupRouteFanout   = 16
 	publicGroupSyncInterval  = 15 * time.Second
+	publicGroupLANInterval   = 3 * time.Second
 )
 
 type publicPeerEntry struct {
 	PeerID     string               `json:"peer_id"`
 	FabricIPv4 string               `json:"fabric_ipv4"`
+	LANAddr    string               `json:"-"`
 	AccountID  string               `json:"account_id,omitempty"`
 	DeviceCert *identity.DeviceCert `json:"device_cert,omitempty"`
 	SeenAt     int64                `json:"seen_at"`
+}
+
+type publicPeerSnapshot struct {
+	PeerID     string `json:"peer_id"`
+	FabricIPv4 string `json:"fabric_ipv4,omitempty"`
+	LANAddr    string `json:"lan_addr,omitempty"`
+	AccountID  string `json:"account_id,omitempty"`
+	Online     bool   `json:"online"`
+	SeenAt     int64  `json:"seen_at,omitempty"`
+}
+
+type publicLANBeacon struct {
+	Kind       string               `json:"kind"`
+	PeerID     string               `json:"peer_id"`
+	FabricIPv4 string               `json:"fabric_ipv4,omitempty"`
+	AccountID  string               `json:"account_id,omitempty"`
+	DeviceCert *identity.DeviceCert `json:"device_cert,omitempty"`
+	SentAt     int64                `json:"sent_at"`
 }
 
 type publicGroupFrame struct {
@@ -99,11 +129,17 @@ func verifiedAccountID(peerID string, cert *identity.DeviceCert, now time.Time) 
 }
 
 func (r *publicRoster) merge(now time.Time, entries ...publicPeerEntry) bool {
+	changed, _ := r.mergeEntries(now, entries...)
+	return changed
+}
+
+func (r *publicRoster) mergeEntries(now time.Time, entries ...publicPeerEntry) (bool, bool) {
 	if r == nil {
-		return false
+		return false, false
 	}
 	nowUnix := now.Unix()
 	changed := false
+	added := false
 	var snapshot []string
 	var cb func([]string)
 
@@ -133,25 +169,44 @@ func (r *publicRoster) merge(now time.Time, entries ...publicPeerEntry) bool {
 				ipStr = addr.String()
 			}
 		}
+		lanStr := strings.TrimSpace(e.LANAddr)
 		accID, cert := verifiedAccountID(id, e.DeviceCert, now)
 		prev, exists := r.peers[id]
 		if !exists {
 			if len(r.peers) >= publicGroupMaxPeers {
 				continue
 			}
-			r.peers[id] = publicPeerEntry{PeerID: id, FabricIPv4: ipStr, AccountID: accID, DeviceCert: cert, SeenAt: e.SeenAt}
+			r.peers[id] = publicPeerEntry{
+				PeerID:     id,
+				FabricIPv4: ipStr,
+				LANAddr:    lanStr,
+				AccountID:  accID,
+				DeviceCert: cert,
+				SeenAt:     e.SeenAt,
+			}
 			changed = true
+			added = true
 			continue
 		}
-		if e.SeenAt > prev.SeenAt || (prev.FabricIPv4 == "" && ipStr != "") || (prev.AccountID == "" && accID != "") {
+		if e.SeenAt > prev.SeenAt || (prev.FabricIPv4 == "" && ipStr != "") || (prev.LANAddr == "" && lanStr != "") || (prev.AccountID == "" && accID != "") {
 			if ipStr == "" {
 				ipStr = prev.FabricIPv4
+			}
+			if lanStr == "" {
+				lanStr = prev.LANAddr
 			}
 			if accID == "" {
 				accID, cert = prev.AccountID, prev.DeviceCert
 			}
-			r.peers[id] = publicPeerEntry{PeerID: id, FabricIPv4: ipStr, AccountID: accID, DeviceCert: cert, SeenAt: max(e.SeenAt, prev.SeenAt)}
-			if prev.FabricIPv4 != ipStr || prev.AccountID != accID {
+			r.peers[id] = publicPeerEntry{
+				PeerID:     id,
+				FabricIPv4: ipStr,
+				LANAddr:    lanStr,
+				AccountID:  accID,
+				DeviceCert: cert,
+				SeenAt:     max(e.SeenAt, prev.SeenAt),
+			}
+			if prev.FabricIPv4 != ipStr || prev.LANAddr != lanStr || prev.AccountID != accID {
 				changed = true
 			}
 		}
@@ -165,7 +220,48 @@ func (r *publicRoster) merge(now time.Time, entries ...publicPeerEntry) bool {
 	if cb != nil {
 		cb(snapshot)
 	}
-	return changed
+	return changed, added
+}
+
+func (r *publicRoster) snapshot(now time.Time) []publicPeerSnapshot {
+	if r == nil {
+		return nil
+	}
+	nowUnix := now.Unix()
+	ttlSec := int64(publicGroupPeerTTL.Seconds())
+	onlineSec := int64(publicGroupOnlineWindow.Seconds())
+	r.mu.Lock()
+	out := make([]publicPeerSnapshot, 0, len(r.peers))
+	for _, e := range r.peers {
+		if nowUnix-e.SeenAt > ttlSec {
+			continue
+		}
+		out = append(out, publicPeerSnapshot{
+			PeerID:     e.PeerID,
+			FabricIPv4: e.FabricIPv4,
+			LANAddr:    e.LANAddr,
+			AccountID:  e.AccountID,
+			Online:     nowUnix-e.SeenAt <= onlineSec,
+			SeenAt:     e.SeenAt,
+		})
+	}
+	r.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].PeerID < out[j].PeerID })
+	return out
+}
+
+func (r *publicRoster) buildLANBeacon(now time.Time) publicLANBeacon {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	accID, cert := verifiedAccountID(r.selfID, r.selfCert, now)
+	return publicLANBeacon{
+		Kind:       publicGroupLANKind,
+		PeerID:     r.selfID,
+		FabricIPv4: r.selfIPv4,
+		AccountID:  accID,
+		DeviceCert: cert,
+		SentAt:     now.Unix(),
+	}
 }
 
 func (r *publicRoster) memberIDsLocked() []string {
@@ -341,6 +437,230 @@ func parsePublicGroupSeeds(raw string, defaultPort uint16) []string {
 	return out
 }
 
+func lanBroadcastTargets(port uint16) []string {
+	portStr := strconv.Itoa(int(port))
+	seen := make(map[string]bool)
+	var out []string
+	add := func(host string) {
+		ep := net.JoinHostPort(host, portStr)
+		if !seen[ep] {
+			seen[ep] = true
+			out = append(out, ep)
+		}
+	}
+	ifaces, err := net.Interfaces()
+	if err == nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagBroadcast == 0 {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, a := range addrs {
+				ipNet, ok := a.(*net.IPNet)
+				if !ok || ipNet.IP == nil {
+					continue
+				}
+				ip4 := ipNet.IP.To4()
+				if ip4 == nil || ip4.IsLoopback() || ip4.IsUnspecified() {
+					continue
+				}
+				mask := ipNet.Mask
+				if len(mask) == net.IPv6len {
+					mask = mask[12:16]
+				}
+				ones, bits := net.IPMask(mask).Size()
+				if bits != 32 || ones <= 0 || ones >= 31 {
+					continue
+				}
+				bcast := make(net.IP, 4)
+				for i := 0; i < 4; i++ {
+					bcast[i] = ip4[i] | ^mask[i]
+				}
+				add(bcast.String())
+			}
+		}
+	}
+	add("255.255.255.255")
+	return out
+}
+
+func startPublicLANPresenceLoop(
+	ctx context.Context,
+	conn net.PacketConn,
+	targetsFn func() []string,
+	interval time.Duration,
+	roster *publicRoster,
+	onNewPeer func(fabricIPv4 string),
+) {
+	if conn == nil || roster == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = publicGroupLANInterval
+	}
+	localPort := 0
+	if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+		localPort = ua.Port
+	}
+	go func() {
+		<-ctx.Done()
+		_ = conn.Close()
+	}()
+	go func() {
+		buf := make([]byte, publicGroupLANMaxBytes+1)
+		lastReply := make(map[string]time.Time)
+		for {
+			n, from, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if n <= 0 || n > publicGroupLANMaxBytes {
+				continue
+			}
+			var b publicLANBeacon
+			if err := json.Unmarshal(buf[:n], &b); err != nil {
+				continue
+			}
+			id := strings.TrimSpace(b.PeerID)
+			if b.Kind != publicGroupLANKind || id == "" || id == roster.selfID || len(id) > 128 {
+				continue
+			}
+			now := time.Now()
+			diff := now.Unix() - b.SentAt
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff > int64((5 * time.Minute).Seconds()) {
+				continue
+			}
+			lanIP := ""
+			fromPort := 0
+			if ua, ok := from.(*net.UDPAddr); ok && ua.IP != nil {
+				fromPort = ua.Port
+				if !ua.IP.IsUnspecified() && !ua.IP.IsMulticast() {
+					lanIP = ua.IP.String()
+				}
+			}
+			_, added := roster.mergeEntries(now, publicPeerEntry{
+				PeerID:     id,
+				FabricIPv4: b.FabricIPv4,
+				LANAddr:    lanIP,
+				AccountID:  b.AccountID,
+				DeviceCert: b.DeviceCert,
+				SeenAt:     now.Unix(),
+			})
+			if added || fromPort != localPort {
+				key := from.String()
+				if last, ok := lastReply[key]; !ok || now.Sub(last) >= 2*time.Second {
+					if len(lastReply) >= publicGroupMaxPeers {
+						for k, t := range lastReply {
+							if now.Sub(t) >= 2*time.Second {
+								delete(lastReply, k)
+							}
+						}
+					}
+					if len(lastReply) < publicGroupMaxPeers {
+						lastReply[key] = now
+					}
+					if raw, err := json.Marshal(roster.buildLANBeacon(now)); err == nil && len(raw) <= publicGroupLANMaxBytes {
+						_, _ = conn.WriteTo(raw, from)
+					}
+				}
+			}
+			if added && onNewPeer != nil {
+				if addr, err := fabricAddr(strings.TrimSpace(b.FabricIPv4)); err == nil {
+					go onNewPeer(addr.String())
+				}
+			}
+		}
+	}()
+	go func() {
+		sendOnce := func() {
+			raw, err := json.Marshal(roster.buildLANBeacon(time.Now()))
+			if err != nil || len(raw) > publicGroupLANMaxBytes {
+				return
+			}
+			var targets []string
+			if targetsFn != nil {
+				targets = targetsFn()
+			}
+			for _, t := range targets {
+				ua, err := net.ResolveUDPAddr("udp4", t)
+				if err != nil {
+					continue
+				}
+				_, _ = conn.WriteTo(raw, ua)
+			}
+		}
+		sendOnce()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				sendOnce()
+			}
+		}
+	}()
+}
+
+func (r *publicRoster) collectFabricTargets(ctx context.Context, fabric transport.OverlayBackend, seeds []string) []string {
+	targets := make([]string, 0, len(seeds)+publicGroupRouteFanout+publicGroupGossipFanout)
+	seen := make(map[string]bool)
+	add := func(ep string) {
+		if ep != "" && !seen[ep] {
+			seen[ep] = true
+			targets = append(targets, ep)
+		}
+	}
+	for _, s := range seeds {
+		add(s)
+	}
+	r.mu.Lock()
+	selfIP := r.selfIPv4
+	port := r.port
+	r.mu.Unlock()
+	if port == 0 {
+		port = PublicGroupGossipPort
+	}
+	portStr := strconv.Itoa(int(port))
+	if rl, ok := fabric.(fabricRouteLister); ok {
+		rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		routeIPs, err := rl.RouteIPv4s(rctx)
+		cancel()
+		if err == nil && len(routeIPs) > 0 {
+			valid := make([]string, 0, len(routeIPs))
+			for _, ip := range routeIPs {
+				addr, err := fabricAddr(strings.TrimSpace(ip))
+				if err != nil {
+					continue
+				}
+				s := addr.String()
+				if s == selfIP {
+					continue
+				}
+				valid = append(valid, s)
+			}
+			if len(valid) > publicGroupRouteFanout {
+				rand.Shuffle(len(valid), func(i, j int) { valid[i], valid[j] = valid[j], valid[i] })
+				valid = valid[:publicGroupRouteFanout]
+			}
+			for _, ip := range valid {
+				add(net.JoinHostPort(ip, portStr))
+			}
+		}
+	}
+	for _, t := range r.pickTargets(publicGroupGossipFanout) {
+		add(t)
+	}
+	return targets
+}
+
 func (d *Node) startPublicGroupGossipLoop(ctx context.Context) {
 	d.privateMu.Lock()
 	fabric := d.fabric
@@ -349,6 +669,12 @@ func (d *Node) startPublicGroupGossipLoop(ctx context.Context) {
 	d.privateMu.Unlock()
 	if fabric == nil || roster == nil {
 		return
+	}
+	currentFabric := func() transport.OverlayBackend {
+		d.privateMu.Lock()
+		f := d.fabric
+		d.privateMu.Unlock()
+		return f
 	}
 	if d.ensurePublicGroup != nil {
 		d.ensurePublicGroup(roster.memberIDs()...)
@@ -372,28 +698,56 @@ func (d *Node) startPublicGroupGossipLoop(ctx context.Context) {
 			}
 		}()
 	}
+	if os.Getenv("SALP_DISABLE_LAN_DISCOVERY") != "1" {
+		lc := lanUDPListenConfig()
+		conn, err := lc.ListenPacket(ctx, "udp4", fmt.Sprintf("0.0.0.0:%d", PublicGroupLANPort))
+		if err != nil {
+			conn, err = lc.ListenPacket(ctx, "udp4", "0.0.0.0:0")
+		}
+		if err == nil && conn != nil {
+			d.privateMu.Lock()
+			d.publicLANConn = conn
+			d.privateMu.Unlock()
+			startPublicLANPresenceLoop(
+				ctx,
+				conn,
+				func() []string { return lanBroadcastTargets(PublicGroupLANPort) },
+				publicGroupLANInterval,
+				roster,
+				func(fabricIPv4 string) {
+					if cur := currentFabric(); cur != nil && ctx.Err() == nil {
+						_ = roster.exchangeWith(ctx, cur.Dial, net.JoinHostPort(fabricIPv4, strconv.Itoa(int(PublicGroupGossipPort))))
+					}
+				},
+			)
+		}
+	}
 	seeds := parsePublicGroupSeeds(os.Getenv("SALP_PUBLIC_GROUP_SEEDS"), PublicGroupGossipPort)
 	go func() {
 		round := func() {
-			targets := append([]string(nil), seeds...)
-			seen := make(map[string]bool, len(targets))
-			for _, t := range targets {
-				seen[t] = true
+			cur := currentFabric()
+			if cur == nil {
+				return
 			}
-			for _, t := range roster.pickTargets(publicGroupGossipFanout) {
-				if !seen[t] {
-					seen[t] = true
-					targets = append(targets, t)
-				}
-			}
+			targets := roster.collectFabricTargets(ctx, cur, seeds)
 			for _, addr := range targets {
 				if ctx.Err() != nil {
 					return
 				}
-				_ = roster.exchangeWith(ctx, fabric.Dial, addr)
+				_ = roster.exchangeWith(ctx, cur.Dial, addr)
 			}
 		}
 		round()
+		for _, delay := range []time.Duration{2 * time.Second, 5 * time.Second} {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				round()
+			}
+		}
 		ticker := time.NewTicker(jitteredSync(publicGroupSyncInterval))
 		defer ticker.Stop()
 		for {

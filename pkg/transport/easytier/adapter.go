@@ -7,10 +7,12 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 
@@ -122,6 +124,37 @@ func (a *Adapter) Peers() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]string(nil), a.peers...)
+}
+
+// RouteIPv4s returns deduplicated virtual IPv4 addresses visible in the EasyTier routing table.
+func (a *Adapter) RouteIPv4s(ctx context.Context) ([]string, error) {
+	a.mu.Lock()
+	instance := a.instance
+	a.mu.Unlock()
+	if instance == nil {
+		return nil, errors.New("easytier: adapter not started")
+	}
+	routes, err := instance.ListRoute(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(routes))
+	out := make([]string, 0, len(routes))
+	for _, route := range routes {
+		addr := route.GetIpv4Addr().GetAddress().GetAddr()
+		if addr == 0 {
+			continue
+		}
+		var octets [4]byte
+		binary.BigEndian.PutUint32(octets[:], addr)
+		ip := netip.AddrFrom4(octets).String()
+		if _, ok := seen[ip]; ok {
+			continue
+		}
+		seen[ip] = struct{}{}
+		out = append(out, ip)
+	}
+	return out, nil
 }
 
 // Close stops the instance and host.

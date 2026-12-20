@@ -43,6 +43,15 @@ type Module interface {
 	Render(app *App, w, h int) []string
 }
 
+// Optional module hooks for keeping action bars and footer hints focused and non-redundant.
+type barActionsProvider interface {
+	BarActions(app *App) []Action
+}
+
+type footerHintProvider interface {
+	FooterHint(app *App, m Messages) string
+}
+
 // Registry manages all registered TUI modules in display order.
 type Registry struct {
 	modules []Module
@@ -98,11 +107,29 @@ func newModalForm(title string, act Action) *modalForm {
 			vals[i] = []rune(f.Default)
 		}
 	}
+	focused := 0
+	foundEmptyReq := false
+	for i, f := range act.Fields {
+		if f.Required && len(vals[i]) == 0 {
+			focused = i
+			foundEmptyReq = true
+			break
+		}
+	}
+	if !foundEmptyReq {
+		for i := range act.Fields {
+			if len(vals[i]) == 0 {
+				focused = i
+				break
+			}
+		}
+	}
 	return &modalForm{
-		title:  title,
-		action: act,
-		fields: act.Fields,
-		values: vals,
+		title:   title,
+		action:  act,
+		fields:  act.Fields,
+		values:  vals,
+		focused: focused,
 	}
 }
 
