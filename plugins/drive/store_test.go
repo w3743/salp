@@ -186,3 +186,38 @@ func TestDriveStorageQuotaGuard(t *testing.T) {
 		t.Fatalf("store after delete should succeed: %v", err)
 	}
 }
+
+func TestDriveWireAuthorizerAndGroupList(t *testing.T) {
+	svc := NewService(nil)
+	if err := svc.ConfigureStore(t.TempDir()); err != nil {
+		t.Fatalf("ConfigureStore: %v", err)
+	}
+	rec, err := svc.StoreGroupFile("team-auth", "priv.bin", []byte("authorized-data"), 1)
+	if err != nil {
+		t.Fatalf("StoreGroupFile: %v", err)
+	}
+	_, _ = svc.StoreGroupFile("team-other", "other.bin", []byte("other-data"), 1)
+
+	svc.SetWireAuthorizer(func(groupID, peerID string) bool {
+		return groupID == "team-auth" && peerID == "peer-ok"
+	})
+
+	// Unauthorized peer rejected for list, get_chunk, and put_chunk.
+	for _, op := range []string{"list", "get_chunk", "put_chunk"} {
+		resp := svc.handleWire(driveWireRequest{Op: op, GroupID: "team-auth", PeerID: "peer-bad", Hash: rec.ChunkHashes[0], Data64: "eA=="})
+		if resp["ok"] != false || resp["error"] != "unauthorized" {
+			t.Fatalf("expected unauthorized for op=%s, got %+v", op, resp)
+		}
+	}
+
+	// Authorized peer sees only team-auth files and can fetch chunk.
+	listResp := svc.handleWire(driveWireRequest{Op: "list", GroupID: "team-auth", PeerID: "peer-ok"})
+	files, ok := listResp["files"].([]FileRecord)
+	if listResp["ok"] != true || !ok || len(files) != 1 || files[0].FileID != rec.FileID {
+		t.Fatalf("unexpected authorized list response: %+v", listResp)
+	}
+	getResp := svc.handleWire(driveWireRequest{Op: "get_chunk", GroupID: "team-auth", PeerID: "peer-ok", Hash: rec.ChunkHashes[0]})
+	if getResp["ok"] != true {
+		t.Fatalf("expected authorized get_chunk to succeed, got %+v", getResp)
+	}
+}

@@ -38,9 +38,11 @@ type FileRecord struct {
 }
 
 type driveWireRequest struct {
-	Op     string `json:"op"` // "put_chunk" | "get_chunk" | "list"
-	Hash   string `json:"hash,omitempty"`
-	Data64 string `json:"data_b64,omitempty"`
+	Op      string `json:"op"` // "put_chunk" | "get_chunk" | "list"
+	GroupID string `json:"group_id,omitempty"`
+	PeerID  string `json:"peer_id,omitempty"`
+	Hash    string `json:"hash,omitempty"`
+	Data64  string `json:"data_b64,omitempty"`
 }
 
 // ErrQuotaExceeded is returned when storing a file would exceed the configured
@@ -53,6 +55,7 @@ type Service struct {
 	mu       sync.RWMutex
 	storeDir string
 	maxBytes int64
+	wireAuth func(groupID, peerID string) bool
 	chunks   map[string][]byte
 	files    map[string]FileRecord
 	relays   []string
@@ -68,6 +71,14 @@ func NewService(relays []string) *Service {
 }
 
 func (s *Service) Manifest() *pb.PluginManifest { return Manifest() }
+
+// SetWireAuthorizer installs an optional authorization predicate checked for
+// every inbound wire "list", "get_chunk", and "put_chunk" request.
+func (s *Service) SetWireAuthorizer(fn func(groupID, peerID string) bool) {
+	s.mu.Lock()
+	s.wireAuth = fn
+	s.mu.Unlock()
+}
 
 // SetStorageQuota sets the maximum cumulative file bytes allowed on this node.
 // A non-positive value disables the limit.
@@ -283,6 +294,14 @@ func (s *Service) Serve(ctx context.Context, conn net.Conn) error {
 }
 
 func (s *Service) handleWire(req driveWireRequest) map[string]any {
+	s.mu.RLock()
+	auth := s.wireAuth
+	s.mu.RUnlock()
+	if auth != nil && (req.Op == "list" || req.Op == "get_chunk" || req.Op == "put_chunk") {
+		if !auth(strings.TrimSpace(req.GroupID), strings.TrimSpace(req.PeerID)) {
+			return map[string]any{"ok": false, "error": "unauthorized"}
+		}
+	}
 	switch req.Op {
 	case "put_chunk":
 		data, err := base64.StdEncoding.DecodeString(req.Data64)
@@ -314,7 +333,7 @@ func (s *Service) handleWire(req driveWireRequest) map[string]any {
 		}
 		return map[string]any{"ok": true, "hash": strings.ToLower(req.Hash), "data_b64": base64.StdEncoding.EncodeToString(data)}
 	case "list":
-		return map[string]any{"ok": true, "files": s.ListFiles()}
+		return map[string]any{"ok": true, "files": s.ListGroupFiles(req.GroupID)}
 	default:
 		return map[string]any{"ok": false, "error": "unknown op"}
 	}
