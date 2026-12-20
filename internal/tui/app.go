@@ -378,27 +378,33 @@ func (a *App) rebuildConversations() {
 	convs := make([]Conversation, 0, len(dmMap)+len(a.imState.Groups)+2)
 	hasPublic := false
 	hasNetGroup := false
+	mergePublicMembers := func(base []string) []string {
+		seen := make(map[string]bool, len(base)+len(a.status.PublicGroupMembers)+len(a.status.PublicPeers))
+		merged := make([]string, 0, len(base)+len(a.status.PublicGroupMembers)+len(a.status.PublicPeers))
+		add := func(id string) {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				merged = append(merged, id)
+			}
+		}
+		for _, id := range base {
+			add(id)
+		}
+		for _, id := range a.status.PublicGroupMembers {
+			add(id)
+		}
+		for _, pp := range a.status.PublicPeers {
+			add(pp.PeerID)
+		}
+		sort.Strings(merged)
+		return merged
+	}
 	for _, g := range a.imState.Groups {
 		members := g.Members
 		if g.GroupID == "public" {
 			hasPublic = true
-			if len(a.status.PublicGroupMembers) > 0 {
-				seen := make(map[string]bool, len(members)+len(a.status.PublicGroupMembers))
-				merged := make([]string, 0, len(members)+len(a.status.PublicGroupMembers))
-				for _, id := range members {
-					if id != "" && !seen[id] {
-						seen[id] = true
-						merged = append(merged, id)
-					}
-				}
-				for _, id := range a.status.PublicGroupMembers {
-					if id != "" && !seen[id] {
-						seen[id] = true
-						merged = append(merged, id)
-					}
-				}
-				sort.Strings(merged)
-				members = merged
+			if len(a.status.PublicGroupMembers) > 0 || len(a.status.PublicPeers) > 0 {
+				members = mergePublicMembers(members)
 			}
 		}
 		if a.status.Network != "" && (g.GroupID == a.status.Network || g.Name == a.status.Network) {
@@ -414,7 +420,7 @@ func (a *App) rebuildConversations() {
 	if !hasPublic {
 		convs = append(convs, Conversation{
 			Key: "group:public", ID: "public", Kind: "group",
-			Name: "Public", Epoch: 1, Members: append([]string(nil), a.status.PublicGroupMembers...), Online: a.connected,
+			Name: "Public", Epoch: 1, Members: mergePublicMembers(nil), Online: a.connected,
 		})
 	}
 	if a.status.Joined && a.status.Network != "" && !hasNetGroup {
@@ -1244,6 +1250,10 @@ func (a *App) Render() {
 	footer := m.FooterDefault
 	if isChat {
 		footer = a.chatHint(m)
+	} else if p, ok := mod.(footerHintProvider); ok {
+		if hint := p.FooterHint(a, m); hint != "" {
+			footer = hint
+		}
 	}
 	footerStyle := ansiBarBg
 	if a.toast != "" && time.Since(a.toastAt) < 4*time.Second {
@@ -1364,9 +1374,9 @@ func (a *App) renderActionBar(buf *bytes.Buffer, row, w int, m Messages) {
 	b.WriteString(ansiKeyBadge + menuTxt + ansiReset + menuLabel)
 	col += menuW
 
-	if mod := a.activeModule(); mod != nil && mod.ID() != "account" {
+	if mod := a.activeModule(); mod != nil {
 		isChat := mod.ID() == "chat"
-		highlightBar := mod.ItemCount(a) == 0
+		highlightBar := mod.ItemCount(a) == 0 && mod.ID() != "account"
 		acts := a.visibleBarActions(mod)
 		if a.actSel >= len(acts) {
 			a.actSel = 0
@@ -1401,6 +1411,9 @@ func (a *App) renderActionBar(buf *bytes.Buffer, row, w int, m Messages) {
 func (a *App) visibleBarActions(mod Module) []Action {
 	if mod == nil {
 		return nil
+	}
+	if p, ok := mod.(barActionsProvider); ok {
+		return p.BarActions(a)
 	}
 	var out []Action
 	for _, act := range mod.Actions(a) {
@@ -1518,16 +1531,21 @@ func (a *App) buildFormLines(w, h int, m Messages) []string {
 }
 
 func (a *App) buildHelpLines(_, _ int, m Messages) []string {
+	mouseLine := pickStr(m,
+		"    鼠标点击         点击顶部页签、会话、列表行、操作栏或弹窗按钮",
+		"    Mouse Click      Click tabs, chats, rows, action bar, or modal buttons",
+	)
+	tabNames := m.TabNetwork + " / " + m.TabChat + " / " + m.TabLedger + " / " + m.TabPlugins + " / " + m.TabOps + " / " + pickStr(m, "账户", "Account")
 	lines := []string{
 		"",
 		ansiBold + ansiAccent + "  " + m.HelpTitle + ansiReset + ansiMuted + "  (" + m.HelpClose + ")" + ansiReset,
 		"",
 		ansiBold + "  " + m.HelpKeysSection + ansiReset,
-		"    Mouse Click      Click tabs, chats, rows, action bar, or modal buttons",
+		mouseLine,
 		"    Ctrl+K / Enter   " + m.PaletteTitle,
-		"    Alt+1..8 / Tab   " + m.TabChat + " / " + m.TabOverview + " / " + m.TabNetwork + " / " + m.TabDrive + " / " + m.TabVoice + " / " + m.TabLedger + " / " + m.TabPlugins + " / " + m.TabOps,
-		"    F2               " + m.ActSwitchLang,
-		"    ↑ / ↓ / Wheel    " + m.Conversations,
+		"    Alt+1..6 / Tab   " + tabNames,
+		"    F2 / F3          " + m.ActSwitchLang + " / " + m.ActToggleMouse,
+		"    ↑ / ↓ / Wheel    " + pickStr(m, "选择列表项 / 滚动内容", "Select items / scroll content"),
 		"    Ctrl+R / Ctrl+C  " + m.ActRefresh + " / " + m.CmdDescQuit,
 		"",
 		ansiBold + "  " + m.HelpCmdsSection + ansiReset,

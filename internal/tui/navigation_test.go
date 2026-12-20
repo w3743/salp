@@ -25,7 +25,7 @@ func TestAccountButtonsAtNarrowTerminal(t *testing.T) {
 		t.Fatal("missing visible create button")
 	}
 	// Click the second account button, then a pinned Cancel button.
-	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseLeft, X: 5, Y: 7})
+	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseLeft, X: 5, Y: 6})
 	if app.form == nil || app.form.action.ID != "account.recover" {
 		t.Fatal("expected click on the recovery button to open its form")
 	}
@@ -50,8 +50,9 @@ func TestAccountButtonsAtNarrowTerminal(t *testing.T) {
 	}
 	out.Reset()
 	app.Render()
-	if !strings.Contains(out.String(), "[ 隐藏恢复码 ]") || app.selectedIndex("account") != 7 {
-		t.Fatal("account buttons must scroll with focus without wrapping")
+	wantIdx := len(app.activeModule().Actions(app)) - 1
+	if !strings.Contains(out.String(), "[ 隐藏恢复码 ]") || app.selectedIndex("account") != wantIdx {
+		t.Fatalf("account buttons must scroll with focus without wrapping: sel=%d want=%d", app.selectedIndex("account"), wantIdx)
 	}
 	press(app, KeyEnter)
 	if app.lastRecoveryCode != "" {

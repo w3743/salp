@@ -270,6 +270,10 @@ func (d *Node) bootSharedFabric(cfg transport.GlobalMeshConfig) error {
 
 // A private mux owns its listener and TLS, but not the already-running fabric.
 // A failed join must not stop connectivity for the public transport.
+type fabricRouteLister interface {
+	RouteIPv4s(ctx context.Context) ([]string, error)
+}
+
 type borrowedFabric struct {
 	transport.OverlayBackend
 	ctx context.Context
@@ -279,6 +283,13 @@ func (b borrowedFabric) Start(context.Context, transport.GlobalMeshConfig) error
 	return b.ctx.Err()
 }
 func (b borrowedFabric) Close() error { return nil }
+
+func (b borrowedFabric) RouteIPv4s(ctx context.Context) ([]string, error) {
+	if rl, ok := b.OverlayBackend.(fabricRouteLister); ok {
+		return rl.RouteIPv4s(ctx)
+	}
+	return nil, nil
+}
 
 func (d *Node) validatePrivateTransport(p privateNetwork) error {
 	if d.fabric == nil || p.FabricRealm != sharedFabricName || p.FabricAddress == "" {

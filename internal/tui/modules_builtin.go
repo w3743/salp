@@ -464,6 +464,22 @@ func (nm *networkModule) menuActions(app *App) []Action {
 
 func (nm *networkModule) ItemCount(app *App) int { return len(nm.menuActions(app)) }
 
+func (nm *networkModule) BarActions(app *App) []Action {
+	if app.lastOutput == "" && app.status.PeerID == "" && app.imState.Self == "" {
+		return nil
+	}
+	for _, act := range nm.Actions(app) {
+		if act.ID == "net.copy" {
+			return []Action{act}
+		}
+	}
+	return nil
+}
+
+func (*networkModule) FooterHint(_ *App, m Messages) string {
+	return pickStr(m, "←/→ 切页 · ↑/↓ 选操作 · Enter 执行 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select · Enter Run · ? Help · Ctrl+C Quit")
+}
+
 func (nm *networkModule) Actions(app *App) []Action {
 	acts := nm.menuActions(app)
 	acts = append(acts,
@@ -545,18 +561,18 @@ func (nm *networkModule) Render(app *App, w, _ int) []string {
 	}
 	lines = append(lines,
 		"",
-		ansiMuted+fmt.Sprintf("  %s %d  ·  %s %d  ·  %s %d  ·  %s %d  ·  %s %d",
+		ansiMuted+truncate(fmt.Sprintf("  %s %d (%s %d · %s %d)  ·  %s %d  ·  %s %d",
 			m.TabChat, len(app.convs),
-			m.TabDrive, len(app.driveFiles),
-			m.TabVoice, len(app.voiceRooms),
+			m.SubTabDrive, len(app.driveFiles),
+			m.SubTabVoice, len(app.voiceRooms),
 			m.TabPlugins, len(app.plugins),
-			m.TokensLabel, len(app.tokens))+ansiReset,
+			m.TokensLabel, len(app.tokens)), w)+ansiReset,
 	)
 	if app.status.NetworkStartFailed && app.status.NetworkStartFailure != "" {
 		lines = append(lines, "", ansiRed+"  "+app.status.NetworkStartFailure+ansiReset)
 	}
 
-	// Joined devices list (local node + discovered peers / group members)
+	// Joined devices list (local node + discovered public peers + group members)
 	type deviceEntry struct {
 		id     string
 		tag    string
@@ -572,6 +588,25 @@ func (nm *networkModule) Render(app *App, w, _ int) []string {
 		devices = append(devices, deviceEntry{id: peer, tag: tag, online: true})
 		seenDev[peer] = true
 	}
+	for _, pp := range app.status.PublicPeers {
+		if pp.PeerID == "" || seenDev[pp.PeerID] {
+			continue
+		}
+		seenDev[pp.PeerID] = true
+		tag := m.DevicePeerTag
+		if pp.FabricIPv4 != "" {
+			tag += " · " + pp.FabricIPv4
+		} else if pp.LANAddr != "" {
+			tag += " · " + pp.LANAddr
+		}
+		devices = append(devices, deviceEntry{id: pp.PeerID, tag: tag, online: pp.Online})
+	}
+	for _, id := range app.status.PublicGroupMembers {
+		if id != "" && !seenDev[id] {
+			seenDev[id] = true
+			devices = append(devices, deviceEntry{id: id, tag: m.DevicePeerTag, online: true})
+		}
+	}
 	peerSet := map[string]bool{}
 	for _, p := range app.imState.Peers {
 		peerSet[p] = true
@@ -584,7 +619,11 @@ func (nm *networkModule) Render(app *App, w, _ int) []string {
 		for _, mem := range g.Members {
 			if mem != "" && !seenDev[mem] {
 				seenDev[mem] = true
-				devices = append(devices, deviceEntry{id: mem, tag: m.DevicePeerTag, online: peerSet[mem]})
+				online := peerSet[mem]
+				if g.GroupID == "public" {
+					online = true
+				}
+				devices = append(devices, deviceEntry{id: mem, tag: m.DevicePeerTag, online: online})
 			}
 		}
 	}
@@ -601,7 +640,8 @@ func (nm *networkModule) Render(app *App, w, _ int) []string {
 			if dev.online {
 				dot = ansiGreen + "●" + ansiReset
 			}
-			lines = append(lines, fmt.Sprintf("  %s %s  %s[%s]%s", dot, ansiAccent+truncate(dev.id, w-26)+ansiReset, ansiMuted, dev.tag, ansiReset))
+			maxIDW := max(12, w-displayWidth(dev.tag)-9)
+			lines = append(lines, fmt.Sprintf("  %s %s  %s[%s]%s", dot, ansiAccent+truncate(dev.id, maxIDW)+ansiReset, ansiMuted, dev.tag, ansiReset))
 		}
 	}
 
@@ -646,36 +686,71 @@ type ledgerModule struct{}
 func (*ledgerModule) ID() string              { return "ledger" }
 func (*ledgerModule) Title(m Messages) string { return m.TabLedger }
 func (*ledgerModule) SlashName() string       { return "/ledger" }
-func (*ledgerModule) Refresh(context.Context, *App) {
+
+func ledgerKeys(app *App) []string {
+	self := app.status.PeerID
+	keys := make([]string, 0, len(app.balances))
+	hasSelf := false
+	for k := range app.balances {
+		if self != "" && k == self {
+			hasSelf = true
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if hasSelf {
+		keys = append([]string{self}, keys...)
+	}
+	return keys
 }
+
+func selectedLedgerPeer(app *App) string {
+	keys := ledgerKeys(app)
+	sel := app.selectedIndex("ledger")
+	if sel >= 0 && sel < len(keys) {
+		return keys[sel]
+	}
+	if app.status.PeerID != "" {
+		return app.status.PeerID
+	}
+	return app.imState.Self
+}
+
+func (*ledgerModule) Refresh(ctx context.Context, app *App) {
+	if app.client == nil || !app.connected || app.status.PeerID == "" {
+		return
+	}
+	if bal, err := app.client.LedgerBalance(ctx, app.status.PeerID); err == nil {
+		app.balances[app.status.PeerID] = bal
+	}
+	others := 0
+	for _, k := range ledgerKeys(app) {
+		if k == app.status.PeerID {
+			continue
+		}
+		if others >= 8 {
+			break
+		}
+		if bal, err := app.client.LedgerBalance(ctx, k); err == nil {
+			app.balances[k] = bal
+		}
+		others++
+	}
+}
+
 func (*ledgerModule) ItemCount(app *App) int { return len(app.balances) }
-func (*ledgerModule) Actions(*App) []Action {
+
+func (*ledgerModule) Actions(app *App) []Action {
+	defPeer := selectedLedgerPeer(app)
 	return []Action{
-		{
-			ID: "ledger.balance", Key: 'b',
-			Label: func(m Messages) string { return m.ActBalance },
-			Desc:  func(m Messages) string { return m.CmdDescBalance },
-			Slash: "/balance", Usage: "/balance <peer_id>",
-			Fields: []FormField{
-				{Key: "peer", Label: func(m Messages) string { return m.ColPeer }, Placeholder: func(m Messages) string { return "peer-id" }, Required: true},
-			},
-			Run: func(ctx context.Context, app *App, v map[string]string) error {
-				bal, err := app.client.LedgerBalance(ctx, v["peer"])
-				if err != nil {
-					return err
-				}
-				app.balances[v["peer"]] = bal
-				app.setToast(fmt.Sprintf(app.lang.Catalog().BalanceFmt, v["peer"], bal), false)
-				return nil
-			},
-		},
 		{
 			ID: "ledger.credit", Key: 'c',
 			Label: func(m Messages) string { return m.ActCredit },
 			Desc:  func(m Messages) string { return m.CmdDescCredit },
 			Slash: "/credit", Usage: "/credit <peer_id> <amount>",
 			Fields: []FormField{
-				{Key: "peer", Label: func(m Messages) string { return m.ColPeer }, Placeholder: func(m Messages) string { return "peer-id" }, Required: true},
+				{Key: "peer", Label: func(m Messages) string { return m.ColPeer }, Placeholder: func(m Messages) string { return "peer-id" }, Default: defPeer, Required: true},
 				{Key: "amount", Label: func(m Messages) string { return m.FieldAmount }, Placeholder: func(m Messages) string { return "100" }, Required: true},
 			},
 			Run: func(ctx context.Context, app *App, v map[string]string) error {
@@ -692,28 +767,118 @@ func (*ledgerModule) Actions(*App) []Action {
 				return nil
 			},
 		},
+		{
+			ID: "ledger.balance", Key: 'b',
+			Label: func(m Messages) string { return m.ActBalance },
+			Desc:  func(m Messages) string { return m.CmdDescBalance },
+			Slash: "/balance", Usage: "/balance <peer_id>",
+			Fields: []FormField{
+				{Key: "peer", Label: func(m Messages) string { return m.ColPeer }, Placeholder: func(m Messages) string { return "peer-id" }, Default: defPeer, Required: true},
+			},
+			Run: func(ctx context.Context, app *App, v map[string]string) error {
+				bal, err := app.client.LedgerBalance(ctx, v["peer"])
+				if err != nil {
+					return err
+				}
+				app.balances[v["peer"]] = bal
+				app.setToast(fmt.Sprintf(app.lang.Catalog().BalanceFmt, v["peer"], bal), false)
+				return nil
+			},
+		},
+		{
+			ID: "ledger.refresh", Key: 'r',
+			Label: func(m Messages) string { return pickStr(m, "刷新余额", "Refresh Balance") },
+			Desc: func(m Messages) string {
+				return pickStr(m, "立即刷新选中或本机节点余额", "Refresh selected or self peer balance")
+			},
+			Run: func(ctx context.Context, app *App, _ map[string]string) error {
+				peer := selectedLedgerPeer(app)
+				if peer == "" {
+					return errors.New("no peer selected")
+				}
+				bal, err := app.client.LedgerBalance(ctx, peer)
+				if err != nil {
+					return err
+				}
+				app.balances[peer] = bal
+				app.setToast(fmt.Sprintf(app.lang.Catalog().BalanceFmt, shortID(peer), bal), false)
+				return nil
+			},
+		},
+		{
+			ID: "ledger.copy", Key: 'y',
+			Label: func(m Messages) string { return m.ActCopyID },
+			Desc:  func(m Messages) string { return pickStr(m, "复制选中节点的 PeerID", "Copy selected peer ID") },
+			Run: func(_ context.Context, app *App, _ map[string]string) error {
+				app.copyText(selectedLedgerPeer(app))
+				return nil
+			},
+		},
 	}
 }
-func (*ledgerModule) Render(app *App, _, _ int) []string {
+
+func (lm *ledgerModule) BarActions(app *App) []Action {
+	hasPeer := selectedLedgerPeer(app) != ""
+	var out []Action
+	for _, act := range lm.Actions(app) {
+		if act.ID == "ledger.copy" && !hasPeer {
+			continue
+		}
+		out = append(out, act)
+	}
+	return out
+}
+
+func (*ledgerModule) FooterHint(app *App, m Messages) string {
+	if len(app.balances) > 0 {
+		return pickStr(m, "←/→ 切页 · ↑/↓ 选节点 · Enter 菜单 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select peer · Enter Menu · ? Help · Ctrl+C Quit")
+	}
+	return pickStr(m, "←/→ 切页 · ↑/↓ 选操作 · Enter 执行 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select · Enter Run · ? Help · Ctrl+C Quit")
+}
+
+func (*ledgerModule) Render(app *App, w, h int) []string {
 	m := app.lang.Catalog()
-	lines := []string{"", ansiBold + "  " + m.LedgerTitle + ansiReset, ""}
-	if len(app.balances) == 0 {
-		lines = append(lines, ansiMuted+"  "+m.LedgerEmpty+ansiReset)
+	lines := []string{ansiBold + ansiAccent + " " + m.LedgerTitle + ansiReset}
+	keys := ledgerKeys(app)
+	self := app.status.PeerID
+	if bal, ok := app.balances[self]; ok && self != "" {
+		lines = append(lines, fmt.Sprintf(" %s%s%s  %s%d%s  %s(%s %d)%s",
+			ansiMuted, pickStr(m, "本机余额:", "Self Balance:"),
+			ansiReset,
+			ansiGreen+ansiBold, bal, ansiReset,
+			ansiMuted, pickStr(m, "已追踪节点", "Tracked peers"), len(keys), ansiReset,
+		))
+	} else {
+		lines = append(lines, "")
+	}
+	if len(keys) == 0 {
+		lines = append(lines, "", ansiMuted+"  "+m.LedgerEmpty+ansiReset)
 		return lines
 	}
+	lines = append(lines, "")
 	lines = append(lines, ansiBold+fmt.Sprintf("    %s  %s", padRight(m.ColPeer, 36), m.ColBalance)+ansiReset)
-	keys := make([]string, 0, len(app.balances))
-	for k := range app.balances {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	sel := app.selectedIndex("ledger")
-	for i, k := range keys {
+	if sel >= len(keys) {
+		sel = len(keys) - 1
+		app.selIdx["ledger"] = sel
+	}
+	listH := max(1, h-len(lines))
+	start := viewportStart(sel, listH, len(keys))
+	for i := start; i < min(start+listH, len(keys)); i++ {
+		k := keys[i]
 		idx := i
-		app.addBodyHit(len(lines), 1, app.width, func(_ context.Context) {
-			app.selIdx["ledger"] = idx
+		app.addBodyHit(len(lines), 1, w, func(_ context.Context) {
+			if app.selIdx["ledger"] == idx {
+				app.openPalette()
+			} else {
+				app.selIdx["ledger"] = idx
+			}
 		})
-		row := fmt.Sprintf("  %s  %d", padRight(k, 36), app.balances[k])
+		displayPeer := k
+		if self != "" && k == self {
+			displayPeer = k + " " + pickStr(m, "[本机]", "[Self]")
+		}
+		row := fmt.Sprintf("  %s  %d", padRight(truncate(displayPeer, 36), 36), app.balances[k])
 		if i == sel {
 			lines = append(lines, ansiSelBg+"▸ "+row+ansiReset)
 		} else {
@@ -730,19 +895,31 @@ func (*pluginsModule) ID() string              { return "plugins" }
 func (*pluginsModule) Title(m Messages) string { return m.TabPlugins }
 func (*pluginsModule) SlashName() string       { return "/plugins" }
 func (*pluginsModule) Refresh(ctx context.Context, app *App) {
+	if app.client == nil {
+		return
+	}
 	if pls, err := app.client.Plugins(ctx); err == nil {
 		app.plugins = pls
 	}
 }
 func (*pluginsModule) ItemCount(app *App) int { return len(app.plugins) }
+
+func selectedPlugin(app *App) *PluginInfo {
+	sel := app.selectedIndex("plugins")
+	if sel >= 0 && sel < len(app.plugins) {
+		return &app.plugins[sel]
+	}
+	return nil
+}
+
 func (*pluginsModule) Actions(app *App) []Action {
 	runSelected := func(act string) func(context.Context, *App, map[string]string) error {
 		return func(ctx context.Context, app *App, _ map[string]string) error {
-			sel := app.selectedIndex("plugins")
-			if sel < 0 || sel >= len(app.plugins) {
+			p := selectedPlugin(app)
+			if p == nil {
 				return errors.New("no plugin selected")
 			}
-			id := app.plugins[sel].ID
+			id := p.ID
 			if err := app.client.PluginAction(ctx, id, act); err != nil {
 				return err
 			}
@@ -751,11 +928,57 @@ func (*pluginsModule) Actions(app *App) []Action {
 			return nil
 		}
 	}
+	p := selectedPlugin(app)
+	isRunning := p != nil && strings.EqualFold(p.State, "running")
+	isDisabled := p != nil && strings.EqualFold(p.State, "disabled")
+	runAction, runZH, runEN := "start", "启动插件", "Start"
+	if isRunning {
+		runAction, runZH, runEN = "stop", "停止插件", "Stop"
+	}
+	enAction, enZH, enEN := "disable", "禁用插件", "Disable"
+	if isDisabled {
+		enAction, enZH, enEN = "enable", "启用插件", "Enable"
+	}
 	return []Action{
-		{ID: "plugin.start", Key: 's', NeedItem: true, Label: func(m Messages) string { return m.ActStart }, Desc: func(m Messages) string { return m.ActStart }, Run: runSelected("start")},
-		{ID: "plugin.stop", Key: 'x', NeedItem: true, Label: func(m Messages) string { return m.ActStop }, Desc: func(m Messages) string { return m.ActStop }, Run: runSelected("stop")},
-		{ID: "plugin.enable", Key: 'e', NeedItem: true, Label: func(m Messages) string { return m.ActEnable }, Desc: func(m Messages) string { return m.ActEnable }, Run: runSelected("enable")},
-		{ID: "plugin.disable", Key: 'd', NeedItem: true, Label: func(m Messages) string { return m.ActDisable }, Desc: func(m Messages) string { return m.ActDisable }, Run: runSelected("disable")},
+		{
+			ID: "plugin.toggle_run", Key: 's', NeedItem: true,
+			Label: func(m Messages) string { return pickStr(m, runZH, runEN) },
+			Desc:  func(m Messages) string { return pickStr(m, runZH, runEN) },
+			Run:   runSelected(runAction),
+		},
+		{
+			ID: "plugin.toggle_enable", Key: 'e', NeedItem: true,
+			Label: func(m Messages) string { return pickStr(m, enZH, enEN) },
+			Desc:  func(m Messages) string { return pickStr(m, enZH, enEN) },
+			Run:   runSelected(enAction),
+		},
+		{
+			ID: "plugin.invoke", Key: 'v', NeedItem: true,
+			Label: func(m Messages) string { return m.ActInvoke },
+			Desc:  func(m Messages) string { return m.ActInvoke },
+			Fields: []FormField{
+				{Key: "tool", Label: func(m Messages) string { return m.FieldToolName }, Placeholder: func(m Messages) string { return "status" }, Required: true},
+				{Key: "args", Label: func(m Messages) string { return m.FieldToolArgs }, Placeholder: func(m Messages) string { return "{}" }, Default: "{}"},
+			},
+			Run: func(ctx context.Context, app *App, v map[string]string) error {
+				sel := selectedPlugin(app)
+				if sel == nil {
+					return errors.New("no plugin selected")
+				}
+				var parsed map[string]any
+				if err := json.Unmarshal([]byte(v["args"]), &parsed); err != nil {
+					return errors.New("invalid JSON object")
+				}
+				res, err := app.client.PluginInvoke(ctx, sel.ID, v["tool"], parsed)
+				if err != nil {
+					return err
+				}
+				raw, _ := json.Marshal(res)
+				app.lastOutput = string(raw)
+				app.setToast("Tool invoked: "+v["tool"], false)
+				return nil
+			},
+		},
 		{
 			ID: "plugin.install", Key: 'i',
 			Label: func(m Messages) string { return m.ActInstall },
@@ -773,63 +996,114 @@ func (*pluginsModule) Actions(app *App) []Action {
 			},
 		},
 		{
-			ID: "plugin.invoke", Key: 'v', NeedItem: true,
-			Label: func(m Messages) string { return m.ActInvoke },
-			Desc:  func(m Messages) string { return m.ActInvoke },
-			Fields: []FormField{
-				{Key: "tool", Label: func(m Messages) string { return m.FieldToolName }, Placeholder: func(m Messages) string { return "status" }, Required: true},
-				{Key: "args", Label: func(m Messages) string { return m.FieldToolArgs }, Placeholder: func(m Messages) string { return "{}" }, Default: "{}"},
-			},
-			Run: func(ctx context.Context, app *App, v map[string]string) error {
-				sel := app.selectedIndex("plugins")
-				if sel < 0 || sel >= len(app.plugins) {
-					return errors.New("no plugin selected")
-				}
-				var parsed map[string]any
-				if err := json.Unmarshal([]byte(v["args"]), &parsed); err != nil {
-					return errors.New("invalid JSON object")
-				}
-				res, err := app.client.PluginInvoke(ctx, app.plugins[sel].ID, v["tool"], parsed)
-				if err != nil {
-					return err
-				}
-				raw, _ := json.Marshal(res)
-				app.lastOutput = string(raw)
-				app.setToast("Tool invoked: "+v["tool"], false)
+			ID: "plugin.copy", Key: 'y',
+			Label: func(m Messages) string { return m.ActCopyOutput },
+			Desc:  func(m Messages) string { return m.ActCopyOutput },
+			Run: func(_ context.Context, app *App, _ map[string]string) error {
+				app.copyText(app.lastOutput)
 				return nil
 			},
 		},
 	}
 }
-func (*pluginsModule) Render(app *App, w, _ int) []string {
+
+func (pm *pluginsModule) BarActions(app *App) []Action {
+	var out []Action
+	for _, act := range pm.Actions(app) {
+		if len(app.plugins) == 0 && act.NeedItem {
+			continue
+		}
+		if act.ID == "plugin.copy" && app.lastOutput == "" {
+			continue
+		}
+		out = append(out, act)
+	}
+	return out
+}
+
+func (*pluginsModule) FooterHint(app *App, m Messages) string {
+	if len(app.plugins) > 0 {
+		return pickStr(m, "←/→ 切页 · ↑/↓ 选插件 · Enter 菜单 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select plugin · Enter Menu · ? Help · Ctrl+C Quit")
+	}
+	return pickStr(m, "←/→ 切页 · Enter 安装插件 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · Enter Install · ? Help · Ctrl+C Quit")
+}
+
+func pluginStateBadge(state string) string {
+	switch strings.ToLower(state) {
+	case "running":
+		return ansiGreen + "● " + state + ansiReset
+	case "disabled", "starting":
+		return ansiYellow + "▲ " + state + ansiReset
+	case "error", "failed":
+		return ansiRed + "✗ " + state + ansiReset
+	default:
+		return ansiMuted + "○ " + state + ansiReset
+	}
+}
+
+func (*pluginsModule) Render(app *App, w, h int) []string {
 	m := app.lang.Catalog()
-	lines := []string{"", ansiBold + "  " + m.PluginsTitle + ansiReset, ""}
+	lines := []string{ansiBold + ansiAccent + " " + m.PluginsTitle + ansiReset}
 	if len(app.plugins) == 0 {
-		lines = append(lines, ansiMuted+"  "+m.PluginsEmpty+ansiReset)
+		lines = append(lines, "", ansiMuted+"  "+m.PluginsEmpty+ansiReset)
 		return lines
 	}
 	sel := app.selectedIndex("plugins")
+	if sel >= len(app.plugins) {
+		sel = len(app.plugins) - 1
+		app.selIdx["plugins"] = sel
+	}
+	cur := app.plugins[sel]
+	lines = append(lines, fmt.Sprintf(" %s%s%s  %s  %s(%s)%s",
+		ansiBold, cur.Name, ansiReset, pluginStateBadge(cur.State), ansiMuted, cur.ID, ansiReset))
+	lines = append(lines, "")
 	lines = append(lines, ansiBold+fmt.Sprintf("    %s  %s  %s  %s",
-		padRight(m.ColID, 14), padRight(m.ColName, 20), padRight(m.ColStatus, 12), m.ColTrust)+ansiReset)
-	for i, p := range app.plugins {
+		padRight(m.ColID, 14), padRight(m.ColName, 20), padRight(m.ColStatus, 14), m.ColTrust)+ansiReset)
+
+	reserve := 0
+	if app.lastOutput != "" {
+		reserve = 2
+	}
+	listH := max(1, h-len(lines)-reserve)
+	start := viewportStart(sel, listH, len(app.plugins))
+	for i := start; i < min(start+listH, len(app.plugins)); i++ {
+		p := app.plugins[i]
 		idx := i
-		app.addBodyHit(len(lines), 1, app.width, func(_ context.Context) {
+		app.addBodyHit(len(lines), 1, w, func(_ context.Context) {
 			if app.selIdx["plugins"] == idx {
 				app.openPalette()
 			} else {
 				app.selIdx["plugins"] = idx
 			}
 		})
-		row := fmt.Sprintf("  %s  %s  %s  %s",
-			padRight(p.ID, 14), padRight(p.Name, 20), padRight(p.State, 12), p.TrustTier)
+		dot := "○"
+		dotColor := ansiMuted
+		switch strings.ToLower(p.State) {
+		case "running":
+			dot, dotColor = "●", ansiGreen
+		case "disabled", "starting":
+			dot, dotColor = "▲", ansiYellow
+		case "error", "failed":
+			dot, dotColor = "✗", ansiRed
+		}
+		stateCell := padRight(dot+" "+p.State, 14)
 		if i == sel {
+			row := fmt.Sprintf("  %s  %s  %s  %s",
+				padRight(p.ID, 14), padRight(p.Name, 20), stateCell, p.TrustTier)
 			lines = append(lines, ansiSelBg+"▸ "+row+ansiReset)
 		} else {
+			row := fmt.Sprintf("  %s  %s  %s%s%s  %s",
+				padRight(p.ID, 14), padRight(p.Name, 20), dotColor, stateCell, ansiReset, p.TrustTier)
 			lines = append(lines, "  "+row)
 		}
 	}
 	if app.lastOutput != "" {
-		lines = append(lines, "", ansiMuted+"  "+truncate(app.lastOutput, w-4)+ansiReset)
+		outStr := app.lastOutput
+		lines = append(lines, "")
+		app.addBodyHit(len(lines), 1, w, func(_ context.Context) {
+			app.copyText(outStr)
+		})
+		lines = append(lines, ansiMuted+"  "+truncate(outStr, max(10, w-4))+ansiReset)
 	}
 	return lines
 }
@@ -841,6 +1115,9 @@ func (*opsModule) ID() string              { return "ops" }
 func (*opsModule) Title(m Messages) string { return m.TabOps }
 func (*opsModule) SlashName() string       { return "/ops" }
 func (*opsModule) Refresh(ctx context.Context, app *App) {
+	if app.client == nil {
+		return
+	}
 	if tr, err := app.client.Traffic(ctx); err == nil {
 		app.traffic = tr
 	}
@@ -852,7 +1129,17 @@ func (*opsModule) Refresh(ctx context.Context, app *App) {
 	}
 }
 func (*opsModule) ItemCount(app *App) int { return len(app.tokens) }
-func (*opsModule) Actions(*App) []Action {
+
+func currentRelayRatioDefault(app *App) string {
+	if shaper, ok := app.traffic["shaper"].(map[string]any); ok {
+		if r, ok := shaper["max_relay_ratio"].(float64); ok && r >= 0.05 && r <= 0.80 {
+			return fmt.Sprintf("%.2f", r)
+		}
+	}
+	return ""
+}
+
+func (*opsModule) Actions(app *App) []Action {
 	return []Action{
 		{
 			ID: "ops.public_net", Key: 'f',
@@ -860,7 +1147,7 @@ func (*opsModule) Actions(*App) []Action {
 			Desc:  func(m Messages) string { return m.ActNetRelay },
 			Fields: []FormField{
 				{Key: "relays", Label: func(m Messages) string { return m.FieldRelayURI }, Placeholder: func(m Messages) string { return "tcp://relay.example:11010" }, Required: true},
-				{Key: "ipv4", Label: func(m Messages) string { return m.FieldIPv4Opt }, Placeholder: func(m Messages) string { return "10.144.0.1" }},
+				{Key: "ipv4", Label: func(m Messages) string { return m.FieldIPv4Opt }, Placeholder: func(m Messages) string { return "10.144.0.1" }, Default: app.status.FabricIPv4},
 			},
 			Run: func(ctx context.Context, app *App, v map[string]string) error {
 				res, err := app.client.NetworkPost(ctx, "/api/network/fabric", map[string]string{"relays": v["relays"], "ipv4": v["ipv4"]})
@@ -878,7 +1165,7 @@ func (*opsModule) Actions(*App) []Action {
 			Label: func(m Messages) string { return m.ActSetRatio },
 			Desc:  func(m Messages) string { return m.ActSetRatio },
 			Fields: []FormField{
-				{Key: "ratio", Label: func(m Messages) string { return m.FieldRatio }, Placeholder: func(m Messages) string { return "0.25" }, Required: true},
+				{Key: "ratio", Label: func(m Messages) string { return m.FieldRatio }, Placeholder: func(m Messages) string { return "0.25" }, Default: currentRelayRatioDefault(app), Required: true},
 			},
 			Run: func(ctx context.Context, app *App, v map[string]string) error {
 				r, err := strconv.ParseFloat(v["ratio"], 64)
@@ -960,23 +1247,86 @@ func (*opsModule) Actions(*App) []Action {
 		},
 	}
 }
-func (*opsModule) Render(app *App, w, _ int) []string {
+
+func (om *opsModule) BarActions(app *App) []Action {
+	var out []Action
+	for _, act := range om.Actions(app) {
+		if act.ID == "ops.token.revoke" && len(app.tokens) == 0 {
+			continue
+		}
+		if act.ID == "ops.copy" && app.lastOutput == "" && len(app.tokens) == 0 {
+			continue
+		}
+		out = append(out, act)
+	}
+	return out
+}
+
+func (*opsModule) FooterHint(app *App, m Messages) string {
+	if len(app.tokens) > 0 {
+		return pickStr(m, "←/→ 切页 · ↑/↓ 选令牌 · Enter 菜单 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select token · Enter Menu · ? Help · Ctrl+C Quit")
+	}
+	return pickStr(m, "←/→ 切页 · ↑/↓ 选操作 · Enter 执行 · ? 帮助 · Ctrl+C 退出", "←/→ Tabs · ↑/↓ Select · Enter Run · ? Help · Ctrl+C Quit")
+}
+
+func ratioBar(ratio float64) string {
+	if ratio < 0 {
+		ratio = 0
+	}
+	if ratio > 1 {
+		ratio = 1
+	}
+	filled := int(ratio*10 + 0.5)
+	if filled > 10 {
+		filled = 10
+	}
+	return "[" + strings.Repeat("█", filled) + strings.Repeat("░", 10-filled) + "]"
+}
+
+func (*opsModule) Render(app *App, w, h int) []string {
 	m := app.lang.Catalog()
-	lines := []string{"", ansiBold + "  " + m.OpsTitle + ansiReset}
+	lines := []string{ansiBold + ansiAccent + " " + m.OpsTitle + ansiReset}
+	pubState := ansiYellow + m.NotReady + ansiReset
+	if app.status.FabricReady {
+		pubState = ansiGreen + m.Ready + ansiReset
+	}
+	if app.status.FabricIPv4 != "" {
+		pubState += ansiMuted + " · " + app.status.FabricIPv4 + ansiReset
+	}
+	lines = append(lines, "  "+padRight(m.PublicNetLabel, 14)+pubState)
 	if summary := formatNetgradeSummary(app.netgrade, app.lang); summary != "" {
 		lines = append(lines, "  "+padRight(m.NetgradeLabel, 14)+ansiAccent+truncate(summary, w-18)+ansiReset)
 	}
 	if summary := formatTrafficSummary(app.traffic, app.lang); summary != "" {
-		lines = append(lines, "  "+padRight(m.TrafficLabel, 14)+ansiMuted+truncate(summary, w-18)+ansiReset)
+		bar := ""
+		if shaper, ok := app.traffic["shaper"].(map[string]any); ok {
+			if ratio, ok := shaper["max_relay_ratio"].(float64); ok {
+				bar = ansiAccent + ratioBar(ratio) + ansiReset + " "
+			}
+		}
+		lines = append(lines, "  "+padRight(m.TrafficLabel, 14)+bar+ansiMuted+truncate(summary, max(10, w-30))+ansiReset)
 	}
-	lines = append(lines, "", ansiBold+"  "+m.TokensLabel+ansiReset)
+	lines = append(lines, "", ansiBold+fmt.Sprintf("  %s (%d)", m.TokensLabel, len(app.tokens))+ansiReset)
 	if len(app.tokens) == 0 {
 		lines = append(lines, ansiMuted+"  "+m.TokensEmpty+ansiReset)
 	} else {
 		sel := app.selectedIndex("ops")
-		for i, tk := range app.tokens {
+		if sel >= len(app.tokens) {
+			sel = len(app.tokens) - 1
+			app.selIdx["ops"] = sel
+		}
+		lines = append(lines, ansiBold+fmt.Sprintf("    %s  %s  %s",
+			padRight(m.ColName, 18), padRight(pickStr(m, "权限范围", "Scopes"), 24), pickStr(m, "到期时间", "Expires"))+ansiReset)
+		reserve := 0
+		if app.lastOutput != "" {
+			reserve = 2
+		}
+		listH := max(1, h-len(lines)-reserve)
+		start := viewportStart(sel, listH, len(app.tokens))
+		for i := start; i < min(start+listH, len(app.tokens)); i++ {
+			tk := app.tokens[i]
 			idx := i
-			app.addBodyHit(len(lines), 1, app.width, func(_ context.Context) {
+			app.addBodyHit(len(lines), 1, w, func(_ context.Context) {
 				if app.selIdx["ops"] == idx {
 					app.openPalette()
 				} else {
@@ -992,7 +1342,12 @@ func (*opsModule) Render(app *App, w, _ int) []string {
 		}
 	}
 	if app.lastOutput != "" {
-		lines = append(lines, "", ansiGreen+"  "+truncate(app.lastOutput, w-4)+ansiReset)
+		outStr := app.lastOutput
+		lines = append(lines, "")
+		app.addBodyHit(len(lines), 1, w, func(_ context.Context) {
+			app.copyText(outStr)
+		})
+		lines = append(lines, ansiGreen+"  "+truncate(outStr, max(10, w-4))+ansiReset)
 	}
 	return lines
 }

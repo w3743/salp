@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -106,6 +107,7 @@ type Node struct {
 	publicGroupMembers func() []string
 	publicRoster       *publicRoster
 	publicGossipLn     net.Listener
+	publicLANConn      net.PacketConn
 	account            *accountStore
 	offlineAPI         http.HandlerFunc
 	pollOffline        func(context.Context) (int, error)
@@ -497,9 +499,14 @@ func (d *Node) Close(ctx context.Context) error {
 	d.stopFabric = nil
 	publicGossipLn := d.publicGossipLn
 	d.publicGossipLn = nil
+	publicLANConn := d.publicLANConn
+	d.publicLANConn = nil
 	d.privateMu.Unlock()
 	if publicGossipLn != nil {
 		_ = publicGossipLn.Close()
+	}
+	if publicLANConn != nil {
+		_ = publicLANConn.Close()
 	}
 	crl.stopSync()
 	if privateMux != nil {
@@ -638,8 +645,28 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	fabricReady := d.fabric != nil
 	fabricIPv4 := d.fabricIPv4
 	var pubMembers []string
-	if fabricReady && d.publicGroupMembers != nil {
-		pubMembers = d.publicGroupMembers()
+	var pubPeers []publicPeerSnapshot
+	if fabricReady {
+		seen := make(map[string]bool)
+		addMember := func(id string) {
+			id = strings.TrimSpace(id)
+			if id != "" && !seen[id] {
+				seen[id] = true
+				pubMembers = append(pubMembers, id)
+			}
+		}
+		if d.publicGroupMembers != nil {
+			for _, id := range d.publicGroupMembers() {
+				addMember(id)
+			}
+		}
+		if d.publicRoster != nil {
+			for _, id := range d.publicRoster.memberIDs() {
+				addMember(id)
+			}
+			pubPeers = d.publicRoster.snapshot(time.Now())
+		}
+		sort.Strings(pubMembers)
 	}
 	accountID, deviceName, _ := d.account.identityHint()
 	d.privateMu.Unlock()
@@ -656,6 +683,7 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"public_network":        fabricReady,
 		"public_group":          "public",
 		"public_group_members":  pubMembers,
+		"public_peers":          pubPeers,
 		"network":               name,
 		"joined":                joined,
 		"network_owner":         owner,

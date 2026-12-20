@@ -142,6 +142,10 @@ func (a *App) chatHint(m Messages) string {
 
 func (a *App) handleAccountNavigation(ctx context.Context, ev KeyEvent) bool {
 	acts := a.activeModule().Actions(a)
+	rows := max(1, max(12, a.height)-8)
+	if len(acts) > 0 && a.selectedIndex("account") >= len(acts) {
+		a.selIdx["account"] = len(acts) - 1
+	}
 	switch ev.Kind {
 	case KeyUp, KeyDown:
 		delta := 1
@@ -149,10 +153,10 @@ func (a *App) handleAccountNavigation(ctx context.Context, ev KeyEvent) bool {
 			delta = -1
 		}
 		a.selIdx["account"] = moveIndex(a.selectedIndex("account"), delta, len(acts))
-		a.accountScroll = viewportStart(a.selectedIndex("account"), max(1, max(12, a.height)-9), len(acts))
+		a.accountScroll = viewportStart(a.selectedIndex("account"), rows, len(acts))
 		return true
 	case KeyPgUp, KeyPgDn:
-		delta := max(1, max(12, a.height)-9)
+		delta := rows
 		if ev.Kind == KeyPgUp {
 			delta = -delta
 		}
@@ -160,7 +164,6 @@ func (a *App) handleAccountNavigation(ctx context.Context, ev KeyEvent) bool {
 		return true
 	case KeyEnter:
 		i := a.selectedIndex("account")
-		rows := max(1, max(12, a.height)-9)
 		if i < a.accountScroll || i >= a.accountScroll+rows {
 			a.accountScroll = viewportStart(i, rows, len(acts))
 		} else if i >= 0 && i < len(acts) {
