@@ -34,7 +34,11 @@ func NewClient(apiURL, token string) (*Client, error) {
 		apiURL = strings.TrimSpace(os.Getenv("SALP_API"))
 	}
 	if apiURL == "" {
-		apiURL = "http://127.0.0.1:8848"
+		if addr := discoverDesktopAddr(); addr != "" {
+			apiURL = "http://" + addr
+		} else {
+			apiURL = "http://127.0.0.1:8848"
+		}
 	}
 	if !strings.Contains(apiURL, "://") {
 		apiURL = "http://" + apiURL
@@ -52,6 +56,29 @@ func NewClient(apiURL, token string) (*Client, error) {
 		token:   token,
 		http:    &http.Client{Timeout: 8 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}, nil
+}
+
+func discoverDesktopAddr() string {
+	dir, err := os.UserConfigDir()
+	if err != nil || dir == "" {
+		return ""
+	}
+	for _, rel := range []string{
+		filepath.Join(dir, "salp", "desktop", "desktop-instance.json"),
+		filepath.Join(dir, "Salp", "desktop", "desktop-instance.json"),
+	} {
+		raw, err := os.ReadFile(rel)
+		if err != nil {
+			continue
+		}
+		var doc struct {
+			Addr string `json:"Addr"`
+		}
+		if json.Unmarshal(raw, &doc) == nil && doc.Addr != "" {
+			return doc.Addr
+		}
+	}
+	return ""
 }
 
 func (c *Client) BaseURL() string { return c.baseURL.String() }
@@ -173,16 +200,20 @@ func (c *Client) FetchCSRF(ctx context.Context) error {
 }
 
 type NodeStatus struct {
-	PeerID              string `json:"peer_id"`
-	PublicNetwork       bool   `json:"public_network"`
-	Joined              bool   `json:"joined"`
-	Network             string `json:"network"`
-	NetworkOwner        bool   `json:"network_owner"`
-	FabricReady         bool   `json:"fabric_ready"`
-	FabricIPv4          string `json:"fabric_ipv4"`
-	PrivateNetwork      bool   `json:"private_network"`
-	NetworkStartFailed  bool   `json:"network_start_failed"`
-	NetworkStartFailure string `json:"network_start_failure"`
+	PeerID              string   `json:"peer_id"`
+	AccountID           string   `json:"account_id"`
+	DeviceName          string   `json:"device_name"`
+	PublicNetwork       bool     `json:"public_network"`
+	PublicGroup         string   `json:"public_group"`
+	PublicGroupMembers  []string `json:"public_group_members"`
+	Joined              bool     `json:"joined"`
+	Network             string   `json:"network"`
+	NetworkOwner        bool     `json:"network_owner"`
+	FabricReady         bool     `json:"fabric_ready"`
+	FabricIPv4          string   `json:"fabric_ipv4"`
+	PrivateNetwork      bool     `json:"private_network"`
+	NetworkStartFailed  bool     `json:"network_start_failed"`
+	NetworkStartFailure string   `json:"network_start_failure"`
 }
 
 func (c *Client) Status(ctx context.Context) (NodeStatus, error) {
@@ -257,6 +288,7 @@ func (c *Client) CreateGroup(ctx context.Context, name string) (string, error) {
 
 type DriveFile struct {
 	FileID      string   `json:"file_id"`
+	GroupID     string   `json:"group_id,omitempty"`
 	Name        string   `json:"name"`
 	Size        int64    `json:"size"`
 	ChunkHashes []string `json:"chunk_hashes"`
@@ -270,7 +302,7 @@ func (c *Client) DriveFiles(ctx context.Context) ([]DriveFile, error) {
 	return out.Files, err
 }
 
-func (c *Client) DriveUpload(ctx context.Context, localPath string) (DriveFile, error) {
+func (c *Client) DriveUpload(ctx context.Context, groupID, localPath string) (DriveFile, error) {
 	raw, err := os.ReadFile(localPath)
 	if err != nil {
 		return DriveFile{}, err
@@ -279,6 +311,7 @@ func (c *Client) DriveUpload(ctx context.Context, localPath string) (DriveFile, 
 		File DriveFile `json:"file"`
 	}
 	err = c.doJSON(ctx, http.MethodPost, "/api/desktop/drive/api/upload", map[string]any{
+		"group_id":    groupID,
 		"name":        filepath.Base(localPath),
 		"data_base64": base64.StdEncoding.EncodeToString(raw),
 		"replicas":    2,
@@ -456,4 +489,79 @@ func (c *Client) RevokeToken(ctx context.Context, id string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/api/tokens", map[string]string{
 		"id": id,
 	}, nil)
+}
+
+type AccountRevocationInfo struct {
+	PeerID    string `json:"peer_id"`
+	Seq       uint64 `json:"seq"`
+	Reason    string `json:"reason"`
+	RevokedAt int64  `json:"revoked_at"`
+}
+
+type AccountStatus struct {
+	HasAccount    bool                    `json:"has_account"`
+	Bound         bool                    `json:"bound"`
+	NextSeq       uint64                  `json:"next_seq"`
+	AccountID     string                  `json:"account_id"`
+	AccountPubKey string                  `json:"account_pubkey"`
+	DisplayName   string                  `json:"display_name"`
+	DevicePeerID  string                  `json:"device_peer_id"`
+	DevicePubKey  string                  `json:"device_pubkey"`
+	DeviceName    string                  `json:"device_name"`
+	CertExpiresAt int64                   `json:"cert_expires_at"`
+	Revocations   []AccountRevocationInfo `json:"revocations"`
+}
+
+func (c *Client) Account(ctx context.Context) (AccountStatus, error) {
+	var st AccountStatus
+	err := c.doJSON(ctx, http.MethodGet, "/api/account", nil, &st)
+	return st, err
+}
+
+func (c *Client) AccountCreate(ctx context.Context, displayName, deviceName string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/account/create", map[string]string{
+		"display_name": displayName,
+		"device_name":  deviceName,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) AccountRecover(ctx context.Context, recoveryCode, displayName, deviceName string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/account/recover", map[string]string{
+		"recovery_code": recoveryCode,
+		"display_name":  displayName,
+		"device_name":   deviceName,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) AccountIssueDevice(ctx context.Context, devicePubKey, deviceName string, validDays int) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/account/device/issue", map[string]any{
+		"device_pubkey": devicePubKey,
+		"device_name":   deviceName,
+		"valid_days":    validDays,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) AccountBindDevice(ctx context.Context, rawCertJSON string) (map[string]any, error) {
+	var cert json.RawMessage
+	if err := json.Unmarshal([]byte(rawCertJSON), &cert); err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/account/device/bind", cert, &out)
+	return out, err
+}
+
+func (c *Client) AccountRevokeDevice(ctx context.Context, peerID, reason string) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/account/device/revoke", map[string]string{
+		"peer_id": peerID,
+		"reason":  reason,
+	}, &out)
+	return out, err
 }

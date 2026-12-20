@@ -3,7 +3,7 @@
 $ErrorActionPreference = "Stop"
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
-    $files = gofmt -l .
+    $files = @(gofmt -l . | Where-Object { $_ -and $_ -notmatch '^\.git[\\/]' })
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if ($files) {
         Write-Error ("Unformatted Go files:`n" + ($files -join "`n"))

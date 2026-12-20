@@ -19,6 +19,7 @@ func RegisterBuiltinModules(reg *Registry) {
 	reg.Register(&ledgerModule{})
 	reg.Register(&pluginsModule{})
 	reg.Register(&opsModule{})
+	reg.Register(&accountModule{})
 }
 
 // 2. Unified Group Module (Messages + Group Drive + Group Voice)
@@ -73,7 +74,11 @@ func (*chatModule) Actions(app *App) []Action {
 			},
 			Run: func(ctx context.Context, app *App, v map[string]string) error {
 				p := strings.Trim(v["path"], `"'`)
-				rec, err := app.client.DriveUpload(ctx, p)
+				gid := "public"
+				if c := app.activeConv(); c != nil && c.ID != "" {
+					gid = c.ID
+				}
+				rec, err := app.client.DriveUpload(ctx, gid, p)
 				if err != nil {
 					return err
 				}
@@ -92,11 +97,10 @@ func (*chatModule) Actions(app *App) []Action {
 				{Key: "alias", Label: func(m Messages) string { return m.FieldAlias }, Placeholder: func(m Messages) string { return "me" }},
 			},
 			Run: func(ctx context.Context, app *App, v map[string]string) error {
-				c := app.activeConv()
-				if c == nil || c.Kind != "group" {
-					return errors.New("select an existing group first")
+				gid := "public"
+				if c := app.activeConv(); c != nil && c.ID != "" {
+					gid = c.ID
 				}
-				gid := c.ID
 				if err := app.client.VoiceJoin(ctx, gid, app.status.PeerID, v["alias"]); err != nil {
 					return err
 				}
@@ -253,8 +257,17 @@ func (*chatModule) Render(app *App, w, h int) []string {
 		}
 
 		switch app.groupTab {
-		case 1: // Local files
-			files := app.driveFiles
+		case 1: // Group Drive
+			var files []DriveFile
+			for _, f := range app.driveFiles {
+				if c.ID == "public" {
+					if f.GroupID == "" || f.GroupID == "public" {
+						files = append(files, f)
+					}
+				} else if f.GroupID == c.ID {
+					files = append(files, f)
+				}
+			}
 			if len(files) == 0 {
 				right = append(right, "", ansiMuted+"  "+m.DriveEmpty+ansiReset)
 			} else {
@@ -429,15 +442,7 @@ func (nm *networkModule) menuActions(app *App) []Action {
 		Run:   netRun("/api/network/probe", func(map[string]string) map[string]string { return map[string]string{} }, "Probe completed"),
 	}
 	if app != nil && app.status.Joined {
-		if !app.status.NetworkOwner {
-			return []Action{actProbe, actDevice}
-		}
-		return []Action{actInvite, actDevice, {
-			ID: "net.revoke", Key: 'r',
-			Label:  func(m Messages) string { return m.ActNetRevoke },
-			Fields: []FormField{{Key: "device_code", Label: func(m Messages) string { return m.FieldDeviceCode }, Required: true}},
-			Run:    netRun("/api/network/revoke", func(v map[string]string) map[string]string { return v }, "Device revoked"),
-		}}
+		return []Action{actInvite, actJoin, actProbe, actDevice}
 	}
 	return []Action{actJoin, actCreate, actDevice, actProbe}
 }
@@ -840,7 +845,7 @@ func (*opsModule) Actions(*App) []Action {
 			Desc:  func(m Messages) string { return m.ActNetRelay },
 			Fields: []FormField{
 				{Key: "relays", Label: func(m Messages) string { return m.FieldRelayURI }, Placeholder: func(m Messages) string { return "tcp://relay.example:11010" }, Required: true},
-				{Key: "ipv4", Label: func(m Messages) string { return m.FieldIPv4Opt }, Placeholder: func(m Messages) string { return "100.64.0.10" }},
+				{Key: "ipv4", Label: func(m Messages) string { return m.FieldIPv4Opt }, Placeholder: func(m Messages) string { return "10.144.0.1" }},
 			},
 			Run: func(ctx context.Context, app *App, v map[string]string) error {
 				res, err := app.client.NetworkPost(ctx, "/api/network/fabric", map[string]string{"relays": v["relays"], "ipv4": v["ipv4"]})
