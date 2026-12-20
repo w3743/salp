@@ -265,6 +265,68 @@ func (c *Client) NearbyCandidates(ctx context.Context) (NearbyResponse, error) {
 	return out, err
 }
 
+type NetworkPathStatus struct {
+	Mode         string `json:"mode"`
+	ActiveAddr   string `json:"active_addr,omitempty"`
+	IsPrimary    bool   `json:"is_primary,omitempty"`
+	LastSwitchAt int64  `json:"last_switch_at,omitempty"`
+	ListenPort   uint16 `json:"listen_port,omitempty"`
+}
+
+func (c *Client) NetworkPath(ctx context.Context) (NetworkPathStatus, error) {
+	var out NetworkPathStatus
+	err := c.doJSON(ctx, http.MethodGet, "/api/network/path", nil, &out)
+	return out, err
+}
+
+type PairingSessionView struct {
+	ID              string `json:"session_id"`
+	RequesterPeerID string `json:"requester_peer_id"`
+	SAS             string `json:"sas"`
+	State           string `json:"state"`
+	CreatedAt       int64  `json:"created_at"`
+	ExpiresAt       int64  `json:"expires_at"`
+}
+
+func (c *Client) PairingSessions(ctx context.Context) ([]PairingSessionView, error) {
+	var out struct {
+		Sessions []PairingSessionView `json:"sessions"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/pairing/sessions", nil, &out)
+	return out.Sessions, err
+}
+
+func (c *Client) PairingApprove(ctx context.Context, sessionID, sas string) (PairingSessionView, error) {
+	var out struct {
+		Session PairingSessionView `json:"session"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/pairing/approve", map[string]string{
+		"session_id": sessionID,
+		"sas":        sas,
+	}, &out)
+	return out.Session, err
+}
+
+func (c *Client) PairingReject(ctx context.Context, sessionID string) (PairingSessionView, error) {
+	var out struct {
+		Session PairingSessionView `json:"session"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/pairing/reject", map[string]string{
+		"session_id": sessionID,
+	}, &out)
+	return out.Session, err
+}
+
+func (c *Client) PairingCancel(ctx context.Context, sessionID string) (PairingSessionView, error) {
+	var out struct {
+		Session PairingSessionView `json:"session"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/pairing/cancel", map[string]string{
+		"session_id": sessionID,
+	}, &out)
+	return out.Session, err
+}
+
 func (c *Client) Status(ctx context.Context) (NodeStatus, error) {
 	var st NodeStatus
 	err := c.doJSON(ctx, http.MethodGet, "/api/status", nil, &st)

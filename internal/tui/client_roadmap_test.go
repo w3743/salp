@@ -37,6 +37,55 @@ func TestClientRoadmapEndpoints(t *testing.T) {
 			}},
 		})
 	})
+	mux.HandleFunc("/api/network/path", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(NetworkPathStatus{
+			Mode:       "relay",
+			ActiveAddr: "relay-backup:11010",
+			IsPrimary:  false,
+			ListenPort: 11011,
+		})
+	})
+	mux.HandleFunc("/api/pairing/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sessions": []PairingSessionView{{
+				ID:              "sess-1",
+				RequesterPeerID: "peer-new",
+				SAS:             "123456",
+				State:           "pending",
+			}},
+		})
+	})
+	mux.HandleFunc("/api/pairing/approve", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			SessionID string `json:"session_id"`
+			SAS       string `json:"sas"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":      true,
+			"session": PairingSessionView{ID: body.SessionID, SAS: body.SAS, State: "approved"},
+		})
+	})
+	mux.HandleFunc("/api/pairing/reject", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":      true,
+			"session": PairingSessionView{ID: body.SessionID, State: "rejected"},
+		})
+	})
+	mux.HandleFunc("/api/pairing/cancel", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":      true,
+			"session": PairingSessionView{ID: body.SessionID, State: "cancelled"},
+		})
+	})
 	mux.HandleFunc("/api/desktop/drive/api/files", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"files": []DriveFile{{
@@ -117,5 +166,23 @@ func TestClientRoadmapEndpoints(t *testing.T) {
 	}
 	if err := cli.DriveRevokeReplica(ctx, "f1", "peer-c"); err != nil || lastReplicaOp != "revoke" || lastReplicaPeer != "peer-c" {
 		t.Fatalf("DriveRevokeReplica failed: op=%s peer=%s err=%v", lastReplicaOp, lastReplicaPeer, err)
+	}
+
+	pathSt, err := cli.NetworkPath(ctx)
+	if err != nil || pathSt.Mode != "relay" || pathSt.ActiveAddr != "relay-backup:11010" || pathSt.IsPrimary || pathSt.ListenPort != 11011 {
+		t.Fatalf("unexpected NetworkPath: %+v err=%v", pathSt, err)
+	}
+	sessions, err := cli.PairingSessions(ctx)
+	if err != nil || len(sessions) != 1 || sessions[0].SAS != "123456" {
+		t.Fatalf("unexpected PairingSessions: %+v err=%v", sessions, err)
+	}
+	if s, err := cli.PairingApprove(ctx, "sess-1", "123456"); err != nil || s.State != "approved" {
+		t.Fatalf("PairingApprove failed: %+v err=%v", s, err)
+	}
+	if s, err := cli.PairingReject(ctx, "sess-1"); err != nil || s.State != "rejected" {
+		t.Fatalf("PairingReject failed: %+v err=%v", s, err)
+	}
+	if s, err := cli.PairingCancel(ctx, "sess-1"); err != nil || s.State != "cancelled" {
+		t.Fatalf("PairingCancel failed: %+v err=%v", s, err)
 	}
 }
