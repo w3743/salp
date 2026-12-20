@@ -568,6 +568,19 @@ func (nm *networkModule) Render(app *App, w, _ int) []string {
 			m.TabPlugins, len(app.plugins),
 			m.TokensLabel, len(app.tokens)), w)+ansiReset,
 	)
+	if u := app.status.Update; u != nil {
+		if u.NeedsRestart {
+			ver := u.AppliedVersion
+			if ver == "" {
+				ver = u.CurrentVersion
+			}
+			msg := pickStr(m, fmt.Sprintf("已应用更新 %s，请重启 Salp 生效", ver), fmt.Sprintf("Update %s applied — restart Salp to activate", ver))
+			lines = append(lines, ansiGreen+ansiBold+"  "+truncate(msg, max(10, w-4))+ansiReset)
+		} else if u.StagedVersion != "" {
+			msg := pickStr(m, fmt.Sprintf("发现已校验更新 %s，可在“运维”页按 [u] 应用", u.StagedVersion), fmt.Sprintf("Verified update %s staged — press [u] in Ops to apply", u.StagedVersion))
+			lines = append(lines, ansiYellow+ansiBold+"  "+truncate(msg, max(10, w-4))+ansiReset)
+		}
+	}
 	if app.status.NetworkStartFailed && app.status.NetworkStartFailure != "" {
 		lines = append(lines, "", ansiRed+"  "+app.status.NetworkStartFailure+ansiReset)
 	}
@@ -1140,6 +1153,69 @@ func currentRelayRatioDefault(app *App) string {
 }
 
 func (*opsModule) Actions(app *App) []Action {
+	u := app.status.Update
+	var updateAct Action
+	if u != nil && u.StagedVersion != "" {
+		updateAct = Action{
+			ID: "ops.update.apply", Key: 'u',
+			Label: func(m Messages) string { return pickStr(m, "应用更新", "Apply Update") },
+			Desc: func(m Messages) string {
+				return pickStr(m, "应用已校验的暂存更新（需重启生效）", "Apply verified staged update (restart required)")
+			},
+			Run: func(ctx context.Context, app *App, _ map[string]string) error {
+				res, err := app.client.ApplyUpdate(ctx)
+				if err != nil {
+					return err
+				}
+				app.lastOutput = pickStr(app.lang.Catalog(),
+					fmt.Sprintf("已应用更新 %s（旧版本备份于 %s），请重启 Salp 生效", res.AppliedVersion, res.BackupPath),
+					fmt.Sprintf("Applied update %s (backup: %s). Restart Salp to activate.", res.AppliedVersion, res.BackupPath))
+				app.Refresh(ctx)
+				app.setToast(pickStr(app.lang.Catalog(),
+					fmt.Sprintf("已应用更新 %s，请重启 Salp 生效", res.AppliedVersion),
+					fmt.Sprintf("Update %s applied — restart Salp", res.AppliedVersion)), false)
+				return nil
+			},
+		}
+	} else {
+		updateAct = Action{
+			ID: "ops.update.check", Key: 'u',
+			Label: func(m Messages) string { return pickStr(m, "检查更新", "Check Update") },
+			Desc: func(m Messages) string {
+				return pickStr(m, "检查签名更新镜像并暂存新版本", "Check signed update mirrors and stage newer release")
+			},
+			Run: func(ctx context.Context, app *App, _ map[string]string) error {
+				res, err := app.client.CheckUpdate(ctx)
+				if err != nil {
+					return err
+				}
+				app.Refresh(ctx)
+				if res.StagedVersion != "" {
+					app.setToast(pickStr(app.lang.Catalog(),
+						fmt.Sprintf("发现并暂存更新 %s，按 [u] 应用", res.StagedVersion),
+						fmt.Sprintf("Staged update %s — press [u] to apply", res.StagedVersion)), false)
+				} else {
+					app.setToast(pickStr(app.lang.Catalog(), "当前已是最新版本", "Already up to date"), false)
+				}
+				return nil
+			},
+		}
+	}
+	rollbackAct := Action{
+		ID: "ops.update.rollback", Key: 'r',
+		Label: func(m Messages) string { return pickStr(m, "回滚更新", "Rollback Update") },
+		Desc: func(m Messages) string {
+			return pickStr(m, "恢复上一版本备份可执行文件（需重启生效）", "Restore previous executable backup (restart required)")
+		},
+		Run: func(ctx context.Context, app *App, _ map[string]string) error {
+			if _, err := app.client.RollbackUpdate(ctx); err != nil {
+				return err
+			}
+			app.Refresh(ctx)
+			app.setToast(pickStr(app.lang.Catalog(), "已回滚到上一版本，请重启 Salp 生效", "Rolled back to previous version — restart Salp"), false)
+			return nil
+		},
+	}
 	return []Action{
 		{
 			ID: "ops.public_net", Key: 'f',
@@ -1180,6 +1256,8 @@ func (*opsModule) Actions(app *App) []Action {
 				return nil
 			},
 		},
+		updateAct,
+		rollbackAct,
 		{
 			ID: "ops.token.create", Key: 'c',
 			Label: func(m Messages) string { return m.ActCreateToken },
@@ -1251,6 +1329,9 @@ func (*opsModule) Actions(app *App) []Action {
 func (om *opsModule) BarActions(app *App) []Action {
 	var out []Action
 	for _, act := range om.Actions(app) {
+		if act.ID == "ops.update.rollback" && (app.status.Update == nil || app.status.Update.BackupPath == "") {
+			continue
+		}
 		if act.ID == "ops.token.revoke" && len(app.tokens) == 0 {
 			continue
 		}
@@ -1306,6 +1387,7 @@ func (*opsModule) Render(app *App, w, h int) []string {
 		}
 		lines = append(lines, "  "+padRight(m.TrafficLabel, 14)+bar+ansiMuted+truncate(summary, max(10, w-30))+ansiReset)
 	}
+	lines = append(lines, "  "+padRight(pickStr(m, "更新", "Update"), 14)+formatUpdateSummary(app.status.Version, app.status.Update, m, max(10, w-18)))
 	lines = append(lines, "", ansiBold+fmt.Sprintf("  %s (%d)", m.TokensLabel, len(app.tokens))+ansiReset)
 	if len(app.tokens) == 0 {
 		lines = append(lines, ansiMuted+"  "+m.TokensEmpty+ansiReset)
@@ -1438,4 +1520,38 @@ func formatTrafficSummary(tr map[string]any, lang Lang) string {
 		}
 	}
 	return strings.Join(parts, " · ")
+}
+
+func formatUpdateSummary(version string, u *UpdateStatus, m Messages, maxW int) string {
+	cur := strings.TrimSpace(version)
+	if u != nil && strings.TrimSpace(u.CurrentVersion) != "" {
+		cur = strings.TrimSpace(u.CurrentVersion)
+	}
+	if cur == "" {
+		cur = "dev"
+	}
+	if u == nil {
+		return ansiMuted + truncate(cur, maxW) + ansiReset
+	}
+	switch {
+	case u.NeedsRestart:
+		label := cur
+		if u.AppliedVersion != "" {
+			label = fmt.Sprintf("%s → %s (%s)", cur, u.AppliedVersion, pickStr(m, "需重启生效", "restart required"))
+		} else {
+			label = fmt.Sprintf("%s (%s)", cur, pickStr(m, "需重启生效", "restart required"))
+		}
+		return ansiGreen + truncate(label, maxW) + ansiReset
+	case u.StagedVersion != "":
+		label := fmt.Sprintf("%s → %s (%s)", cur, u.StagedVersion, pickStr(m, "已暂存，按 [u] 应用", "staged, press [u]"))
+		return ansiYellow + truncate(label, maxW) + ansiReset
+	case u.Checking:
+		return ansiAccent + truncate(fmt.Sprintf("%s · %s", cur, pickStr(m, "检查中…", "checking…")), maxW) + ansiReset
+	case !u.Enabled:
+		return ansiMuted + truncate(fmt.Sprintf("%s · %s", cur, pickStr(m, "未启用（缺少发行根公钥）", "disabled (no release roots)")), maxW) + ansiReset
+	case u.LastError != "":
+		return ansiYellow + truncate(fmt.Sprintf("%s · %s", cur, u.LastError), maxW) + ansiReset
+	default:
+		return ansiGreen + truncate(fmt.Sprintf("%s · %s", cur, pickStr(m, "已是最新", "up to date")), maxW) + ansiReset
+	}
 }

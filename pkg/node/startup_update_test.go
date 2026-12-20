@@ -101,3 +101,153 @@ func TestRunListenerStagesUpdateWithoutBlockingAPI(t *testing.T) {
 	}
 	t.Fatal("startup did not stage the verified update")
 }
+
+func TestUpdateCheckApplyAndRollbackAPI(t *testing.T) {
+	target := runtime.GOOS + "/" + runtime.GOARCH
+	if !updater.FallbackTargetSupported(target) {
+		t.Skip("outside release matrix")
+	}
+	oldExeData := []byte("salp-old-binary")
+	newExeData := []byte("salp-new-binary-v0.0.3")
+	exePath := filepath.Join(t.TempDir(), "salp.exe")
+	if err := os.WriteFile(exePath, oldExeData, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	digest := sha256.Sum256(newExeData)
+	hash := hex.EncodeToString(digest[:])
+	var roots []string
+	var keys []ed25519.PrivateKey
+	for range 3 {
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, base64.RawURLEncoding.EncodeToString(pub))
+		keys = append(keys, key)
+	}
+	mux := http.NewServeMux()
+	mirror := httptest.NewTLSServer(mux)
+	defer mirror.Close()
+
+	b := &updater.FallbackBundle{
+		Schema:        updater.FallbackSchemaV2,
+		CoreVersion:   "v0.0.3",
+		Sequence:      10,
+		IssuedAtUnix:  time.Now().Unix(),
+		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		Artifacts: map[string]updater.FallbackArtifact{
+			target: {SHA256: hash, Size: uint64(len(newExeData)), ArtifactURLs: []string{mirror.URL + "/bin"}},
+		},
+	}
+	if err := updater.SignFallbackBundle(b, keys[:2]...); err != nil {
+		t.Fatal(err)
+	}
+	mux.HandleFunc("/index", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(b)
+	})
+	mux.HandleFunc("/bin", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(newExeData)
+	})
+
+	d, err := New(Config{
+		Mode:                 "desktop",
+		Role:                 "leaf",
+		DataDir:              t.TempDir(),
+		RunningVersion:       "v0.0.2-alpha.1",
+		UpdateRootPublicKeys: roots,
+		FallbackMirrors:      []string{mirror.URL + "/index"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close(context.Background())
+	d.executablePath = func() (string, error) { return exePath, nil }
+	d.startupUpdater.HTTPClient = mirror.Client()
+
+	doReq := func(method, path, csrf string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://127.0.0.1"+path, nil)
+		r.RemoteAddr = "127.0.0.1:44444"
+		if csrf != "" {
+			r.Header.Set("X-Salp-CSRF", csrf)
+		}
+		w := httptest.NewRecorder()
+		d.Handler().ServeHTTP(w, r)
+		return w
+	}
+
+	// CSRF protection must reject unauthenticated apply/rollback.
+	if w := doReq(http.MethodPost, "/api/update/apply", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without CSRF on /api/update/apply, got %d", w.Code)
+	}
+	if w := doReq(http.MethodPost, "/api/update/rollback", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without CSRF on /api/update/rollback, got %d", w.Code)
+	}
+
+	// GET /api/status includes version & update status.
+	statusW := doReq(http.MethodGet, "/api/status", "")
+	if statusW.Code != http.StatusOK {
+		t.Fatalf("/api/status returned %d", statusW.Code)
+	}
+	var stDoc struct {
+		Version string       `json:"version"`
+		Update  UpdateStatus `json:"update"`
+	}
+	if err := json.Unmarshal(statusW.Body.Bytes(), &stDoc); err != nil {
+		t.Fatal(err)
+	}
+	if stDoc.Version != "v0.0.2-alpha.1" || !stDoc.Update.Enabled {
+		t.Fatalf("unexpected /api/status update fields: %+v", stDoc)
+	}
+
+	// POST /api/update/check stages v0.0.3.
+	chkW := doReq(http.MethodPost, "/api/update/check", d.csrf)
+	if chkW.Code != http.StatusOK {
+		t.Fatalf("/api/update/check returned %d: %s", chkW.Code, chkW.Body.String())
+	}
+	var chkSt UpdateStatus
+	if err := json.Unmarshal(chkW.Body.Bytes(), &chkSt); err != nil {
+		t.Fatal(err)
+	}
+	if chkSt.StagedVersion != "v0.0.3" || chkSt.StagedSequence != 10 {
+		t.Fatalf("unexpected staged status: %+v", chkSt)
+	}
+
+	// POST /api/update/apply swaps binary & marks NeedsRestart.
+	appW := doReq(http.MethodPost, "/api/update/apply", d.csrf)
+	if appW.Code != http.StatusOK {
+		t.Fatalf("/api/update/apply returned %d: %s", appW.Code, appW.Body.String())
+	}
+	var appSt UpdateStatus
+	if err := json.Unmarshal(appW.Body.Bytes(), &appSt); err != nil {
+		t.Fatal(err)
+	}
+	if !appSt.NeedsRestart || appSt.AppliedVersion != "v0.0.3" || appSt.BackupPath == "" || appSt.StagedVersion != "" {
+		t.Fatalf("unexpected applied status: %+v", appSt)
+	}
+	if got, _ := os.ReadFile(exePath); string(got) != string(newExeData) {
+		t.Fatalf("expected updated exe bytes, got %q", got)
+	}
+
+	// GET /api/update reflects applied state.
+	getW := doReq(http.MethodGet, "/api/update", "")
+	if getW.Code != http.StatusOK {
+		t.Fatalf("GET /api/update returned %d", getW.Code)
+	}
+
+	// POST /api/update/rollback restores old binary.
+	rbW := doReq(http.MethodPost, "/api/update/rollback", d.csrf)
+	if rbW.Code != http.StatusOK {
+		t.Fatalf("/api/update/rollback returned %d: %s", rbW.Code, rbW.Body.String())
+	}
+	var rbSt UpdateStatus
+	if err := json.Unmarshal(rbW.Body.Bytes(), &rbSt); err != nil {
+		t.Fatal(err)
+	}
+	if !rbSt.NeedsRestart || rbSt.AppliedVersion != "" || rbSt.BackupPath != "" {
+		t.Fatalf("unexpected rollback status: %+v", rbSt)
+	}
+	if got, _ := os.ReadFile(exePath); string(got) != string(oldExeData) {
+		t.Fatalf("expected rolled-back exe bytes, got %q", got)
+	}
+}

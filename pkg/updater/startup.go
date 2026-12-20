@@ -6,10 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -100,7 +98,7 @@ func (c *FallbackClient) StartupStage(ctx context.Context, currentVersion string
 	if err := os.MkdirAll(c.StageDir, 0o700); err != nil {
 		return nil, err
 	}
-	p := filepath.Join(c.StageDir, fmt.Sprintf("salp-core-%d-%s.bin", b.Sequence, selected.ArtifactSHA256))
+	p := stagedBinaryPath(c.StageDir, b.Sequence, selected.ArtifactSHA256)
 	if !verifyStagedFile(p, selected) {
 		data, err := c.downloadStartupArtifact(ctx, selected)
 		if err != nil {
@@ -113,6 +111,15 @@ func (c *FallbackClient) StartupStage(ctx context.Context, currentVersion string
 			return nil, err
 		}
 	}
+	_ = writeStagedMetadata(c.StageDir, StagedUpdate{
+		CoreVersion:    b.CoreVersion,
+		Sequence:       b.Sequence,
+		ArtifactSHA256: selected.ArtifactSHA256,
+		ArtifactSize:   selected.ArtifactSize,
+		StagedPath:     p,
+		MirrorUsed:     best.source,
+		StagedAtUnix:   now.Unix(),
+	})
 	return &FallbackResult{Action: FallbackActionArtifactStaged, MirrorUsed: best.source, CoreVersion: b.CoreVersion, Sequence: b.Sequence, StagedPath: p}, nil
 }
 

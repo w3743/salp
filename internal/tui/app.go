@@ -153,6 +153,18 @@ func Run(args []string) int {
 	return 0
 }
 
+var (
+	releaseVersion     string
+	releaseUpdateRoots string
+)
+
+// SetReleaseInfo configures the running version and embedded release update
+// root public keys used when `salp tui` starts an embedded local node.
+func SetReleaseInfo(version, updateRoots string) {
+	releaseVersion = strings.TrimSpace(version)
+	releaseUpdateRoots = strings.TrimSpace(updateRoots)
+}
+
 func startEmbeddedNode() (string, func(), error) {
 	cfg, err := node.LoadConfig("")
 	if err != nil {
@@ -162,6 +174,16 @@ func startEmbeddedNode() (string, func(), error) {
 	cfg.DataDir = filepath.Join(filepath.Dir(cfg.DataDir), "desktop")
 	cfg.Role = "leaf"
 	cfg.AutoPublicFabric = true
+	if releaseVersion != "" {
+		cfg.RunningVersion = releaseVersion
+	}
+	if len(cfg.UpdateRootPublicKeys) == 0 && releaseUpdateRoots != "" {
+		for _, part := range strings.Split(releaseUpdateRoots, ",") {
+			if k := strings.TrimSpace(part); k != "" {
+				cfg.UpdateRootPublicKeys = append(cfg.UpdateRootPublicKeys, k)
+			}
+		}
+	}
 	addr := cfg.Listen
 	if addr == "" {
 		addr = fmt.Sprintf("127.0.0.1:%d", cfg.APIPort)

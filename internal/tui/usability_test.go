@@ -271,3 +271,66 @@ func TestNetworkJoinedDevicesAndMergedGroupStats(t *testing.T) {
 		t.Fatalf("expected merged EN group stats, got:\n%s", en)
 	}
 }
+
+func TestTUIUpdateBannerAndOpsActions(t *testing.T) {
+	client, err := NewClient("http://127.0.0.1:8848", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp(client, &bytes.Buffer{}, LangZH)
+	app.connected = true
+	app.status = NodeStatus{
+		PeerID:  "peer-self",
+		Version: "v0.0.2-alpha.1",
+		Update: &UpdateStatus{
+			Enabled:        true,
+			CurrentVersion: "v0.0.2-alpha.1",
+		},
+	}
+
+	netMod := app.Registry().At(app.Registry().IndexByID("network"))
+	opsMod := app.Registry().At(app.Registry().IndexByID("ops"))
+
+	// Default state: ops offers check update, hides rollback from bar.
+	bar := app.visibleBarActions(opsMod)
+	if !containsID(bar, "ops.update.check") {
+		t.Fatalf("expected ops.update.check in bar, got %v", actionIDs(bar))
+	}
+	if containsID(bar, "ops.update.rollback") {
+		t.Fatalf("expected ops.update.rollback hidden without backup, got %v", actionIDs(bar))
+	}
+
+	// Staged update: banner shown on Network home, ops switches [u] to apply.
+	app.status.Update.StagedVersion = "v0.0.3"
+	zhNet := strings.Join(netMod.Render(app, 100, 30), "\n")
+	if !strings.Contains(zhNet, "发现已校验更新 v0.0.3") {
+		t.Fatalf("expected staged update banner in ZH network view, got:\n%s", zhNet)
+	}
+	zhOps := strings.Join(opsMod.Render(app, 100, 30), "\n")
+	if !strings.Contains(zhOps, "更新") || !strings.Contains(zhOps, "v0.0.3") {
+		t.Fatalf("expected staged update row in ZH ops view, got:\n%s", zhOps)
+	}
+	bar = app.visibleBarActions(opsMod)
+	if !containsID(bar, "ops.update.apply") || containsID(bar, "ops.update.check") {
+		t.Fatalf("expected ops.update.apply when staged, got %v", actionIDs(bar))
+	}
+
+	// Applied update with backup: restart banner shown & rollback visible in bar.
+	app.status.Update.StagedVersion = ""
+	app.status.Update.AppliedVersion = "v0.0.3"
+	app.status.Update.BackupPath = "C:\\salp.exe.old"
+	app.status.Update.NeedsRestart = true
+	bar = app.visibleBarActions(opsMod)
+	if !containsID(bar, "ops.update.rollback") {
+		t.Fatalf("expected ops.update.rollback visible with backup, got %v", actionIDs(bar))
+	}
+	app.lang = LangEN
+	enNet := strings.Join(netMod.Render(app, 100, 30), "\n")
+	if !strings.Contains(enNet, "Update v0.0.3 applied — restart Salp to activate") {
+		t.Fatalf("expected restart banner in EN network view, got:\n%s", enNet)
+	}
+	enOps := strings.Join(opsMod.Render(app, 100, 30), "\n")
+	if !strings.Contains(enOps, "Update") || !strings.Contains(enOps, "restart required") {
+		t.Fatalf("expected restart status in EN ops view, got:\n%s", enOps)
+	}
+}

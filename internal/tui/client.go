@@ -208,22 +208,40 @@ type PublicPeer struct {
 	SeenAt     int64  `json:"seen_at,omitempty"`
 }
 
+type UpdateStatus struct {
+	Enabled        bool   `json:"enabled"`
+	CurrentVersion string `json:"current_version"`
+	CoreSequence   uint64 `json:"core_sequence"`
+	Checking       bool   `json:"checking"`
+	StagedVersion  string `json:"staged_version,omitempty"`
+	StagedSequence uint64 `json:"staged_sequence,omitempty"`
+	StagedPath     string `json:"staged_path,omitempty"`
+	MirrorUsed     string `json:"mirror_used,omitempty"`
+	AppliedVersion string `json:"applied_version,omitempty"`
+	BackupPath     string `json:"backup_path,omitempty"`
+	NeedsRestart   bool   `json:"needs_restart"`
+	LastCheckedAt  int64  `json:"last_checked_at,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
+}
+
 type NodeStatus struct {
-	PeerID              string       `json:"peer_id"`
-	AccountID           string       `json:"account_id"`
-	DeviceName          string       `json:"device_name"`
-	PublicNetwork       bool         `json:"public_network"`
-	PublicGroup         string       `json:"public_group"`
-	PublicGroupMembers  []string     `json:"public_group_members"`
-	PublicPeers         []PublicPeer `json:"public_peers,omitempty"`
-	Joined              bool         `json:"joined"`
-	Network             string       `json:"network"`
-	NetworkOwner        bool         `json:"network_owner"`
-	FabricReady         bool         `json:"fabric_ready"`
-	FabricIPv4          string       `json:"fabric_ipv4"`
-	PrivateNetwork      bool         `json:"private_network"`
-	NetworkStartFailed  bool         `json:"network_start_failed"`
-	NetworkStartFailure string       `json:"network_start_failure"`
+	Version             string        `json:"version,omitempty"`
+	Update              *UpdateStatus `json:"update,omitempty"`
+	PeerID              string        `json:"peer_id"`
+	AccountID           string        `json:"account_id"`
+	DeviceName          string        `json:"device_name"`
+	PublicNetwork       bool          `json:"public_network"`
+	PublicGroup         string        `json:"public_group"`
+	PublicGroupMembers  []string      `json:"public_group_members"`
+	PublicPeers         []PublicPeer  `json:"public_peers,omitempty"`
+	Joined              bool          `json:"joined"`
+	Network             string        `json:"network"`
+	NetworkOwner        bool          `json:"network_owner"`
+	FabricReady         bool          `json:"fabric_ready"`
+	FabricIPv4          string        `json:"fabric_ipv4"`
+	PrivateNetwork      bool          `json:"private_network"`
+	NetworkStartFailed  bool          `json:"network_start_failed"`
+	NetworkStartFailure string        `json:"network_start_failure"`
 }
 
 func (c *Client) Status(ctx context.Context) (NodeStatus, error) {
@@ -457,6 +475,24 @@ func (c *Client) SetTrafficRatio(ctx context.Context, ratio float64) error {
 func (c *Client) Netgrade(ctx context.Context) (map[string]any, error) {
 	var out map[string]any
 	err := c.doJSON(ctx, http.MethodGet, "/api/netgrade", nil, &out)
+	return out, err
+}
+
+func (c *Client) CheckUpdate(ctx context.Context) (UpdateStatus, error) {
+	var out UpdateStatus
+	err := c.doJSON(ctx, http.MethodPost, "/api/update/check", map[string]any{}, &out)
+	return out, err
+}
+
+func (c *Client) ApplyUpdate(ctx context.Context) (UpdateStatus, error) {
+	var out UpdateStatus
+	err := c.doJSON(ctx, http.MethodPost, "/api/update/apply", map[string]any{}, &out)
+	return out, err
+}
+
+func (c *Client) RollbackUpdate(ctx context.Context) (UpdateStatus, error) {
+	var out UpdateStatus
+	err := c.doJSON(ctx, http.MethodPost, "/api/update/rollback", map[string]any{}, &out)
 	return out, err
 }
 

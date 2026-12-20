@@ -18,6 +18,7 @@ func run(a []string) int {
 	}
 	switch a[0] {
 	case "tui":
+		tui.SetReleaseInfo(agentcli.Version, appnode.ReleaseUpdateRoots)
 		return tui.Run(a[1:])
 	case "mcp":
 		return agentcli.RunMCP(a[1:], os.Stdin, os.Stdout, os.Stderr)
