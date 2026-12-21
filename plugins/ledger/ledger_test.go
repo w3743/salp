@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/w3743/salp/pkg/routing"
@@ -64,5 +65,18 @@ func TestLedgerRegisteredWithRouter(t *testing.T) {
 	}
 	if err := r.CheckQuotas(context.Background(), routing.FlowMailbox, "peer", bytesPerMiB); !errors.Is(err, ErrInsufficientBalance) {
 		t.Fatalf("expected second check to fail, got %v", err)
+	}
+}
+
+func TestLedgerRejectsNegativeBytesAndSaturatesQuoteOverflow(t *testing.T) {
+	l := NewLedger()
+	if err := l.SetCost(routing.FlowChat, math.MaxInt64/2); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Quote(routing.FlowChat, math.MaxInt64); got != math.MaxInt64 {
+		t.Fatalf("expected saturated MaxInt64 quote, got %d", got)
+	}
+	if err := l.Allow(context.Background(), routing.FlowChat, "peer", -1); err == nil {
+		t.Fatal("expected negative byte quota request to fail")
 	}
 }
