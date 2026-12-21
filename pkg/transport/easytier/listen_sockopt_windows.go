@@ -30,16 +30,10 @@ const soExclusiveAddrUse = ^syscall.SO_REUSEADDR
 const wsaeAddrInUse syscall.Errno = 10048
 
 func listenExclusiveTCP(ctx context.Context, opts platform.TCPListenOptions) (net.Listener, error) {
-	network := "tcp"
-	addr := ""
-	if opts.Bind.LocalAddr != nil {
-		addr = opts.Bind.LocalAddr.String()
-		if opts.Bind.LocalAddr.IP.To4() != nil {
-			network = "tcp4"
-		} else if opts.Bind.OnlyV6 || len(opts.Bind.LocalAddr.IP) > 0 {
-			network = "tcp6"
-		}
+	if err := validateExclusiveTCPBindOptions(opts.Bind); err != nil {
+		return nil, err
 	}
+	network, addr := tcpListenNetworkAndAddr(opts)
 	lc := net.ListenConfig{
 		Control: func(netName, _ string, c syscall.RawConn) error {
 			var sockErr error

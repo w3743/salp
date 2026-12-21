@@ -292,6 +292,31 @@ func (f *exclusiveSocketFactory) BindUDP(ctx context.Context, opts platform.UDPB
 	return f.base.BindUDP(ctx, opts)
 }
 
+func validateExclusiveTCPBindOptions(options platform.TCPBindOptions) error {
+	if options.Context.SocketMark != nil || options.Context.NetNS != nil || options.BindDevice != nil {
+		return errors.New("easytier: non-default TCP bind policy is not supported")
+	}
+	return nil
+}
+
+// tcpListenNetworkAndAddr selects an explicit address family ("tcp4"/"tcp6")
+// instead of "tcp". On Linux, passing "tcp" with 0.0.0.0:P (especially
+// IPv4-mapped 16-byte ::ffff:0.0.0.0 from EasyTier) causes Go to open a
+// dual-stack [::]:P listener (IPV6_V6ONLY=0), which breaks IPv4 binding
+// verification and self-collides with EasyTier's companion [::]:P listener.
+func tcpListenNetworkAndAddr(opts platform.TCPListenOptions) (network, addr string) {
+	network = "tcp"
+	if opts.Bind.LocalAddr != nil {
+		addr = opts.Bind.LocalAddr.String()
+		if opts.Bind.LocalAddr.IP.To4() != nil {
+			network = "tcp4"
+		} else if opts.Bind.OnlyV6 || len(opts.Bind.LocalAddr.IP) > 0 {
+			network = "tcp6"
+		}
+	}
+	return network, addr
+}
+
 func (f *exclusiveSocketFactory) ListenTCP(ctx context.Context, opts platform.TCPListenOptions) (net.Listener, error) {
 	if opts.Purpose != platform.TCPListenDirect {
 		return f.base.ListenTCP(ctx, opts)
