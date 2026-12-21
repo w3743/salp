@@ -102,6 +102,8 @@ type Node struct {
 	fabricAuto          bool
 	fabricListenPort    uint16
 	lanOnboard          *LANOnboardRegistry
+	lanOnboardConn      *net.UDPConn
+	lanOnboardNotify    chan struct{}
 	pairingMgr          *PairingSessionManager
 	relaySelector       *RelayFailoverSelector
 	privateMu           sync.Mutex
@@ -419,6 +421,8 @@ func New(cfg Config) (*Node, error) {
 			}
 			m.fabricIPv4 = ""
 			m.fabricAuto = false
+		} else if cfg.SharedFabricListen {
+			m.fabricListenPort = DefaultAutoListenPorts[0]
 		}
 	}
 	if err := m.restorePrivateNetwork(); err != nil {
@@ -504,6 +508,7 @@ func (d *Node) RunListener(ctx context.Context, ln net.Listener, wrap func(http.
 	log.Printf("salp listening api=%s role=%s ipv6_gua=%v", ln.Addr().String(), d.cfg.Role, d.netProf.HasGlobalIPv6)
 	d.startSyncLoop(ctx)
 	d.startPublicGroupGossipLoop(ctx)
+	d.startLANOnboardLoop(ctx)
 	d.startOfflineLoop(ctx)
 	d.cleanupPreviousExecutableBackup()
 	d.startUpdateCheck(ctx)
@@ -529,12 +534,18 @@ func (d *Node) Close(ctx context.Context) error {
 	d.publicGossipLn = nil
 	publicLANConn := d.publicLANConn
 	d.publicLANConn = nil
+	lanOnboardConn := d.lanOnboardConn
+	d.lanOnboardConn = nil
+	d.lanOnboardNotify = nil
 	d.privateMu.Unlock()
 	if publicGossipLn != nil {
 		_ = publicGossipLn.Close()
 	}
 	if publicLANConn != nil {
 		_ = publicLANConn.Close()
+	}
+	if lanOnboardConn != nil {
+		_ = lanOnboardConn.Close()
 	}
 	crl.stopSync()
 	if privateMux != nil {
