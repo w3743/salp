@@ -298,6 +298,20 @@ func (b borrowedFabric) RouteIPv4s(ctx context.Context) ([]string, error) {
 	return nil, nil
 }
 
+func (b borrowedFabric) ListenDatagram(ctx context.Context, bindAddr string, maxPayload int) (transport.DatagramConn, error) {
+	if dt, ok := b.OverlayBackend.(transport.DatagramTransport); ok {
+		return dt.ListenDatagram(ctx, bindAddr, maxPayload)
+	}
+	return nil, transport.ErrNotImplemented
+}
+
+func (b borrowedFabric) PeerPath(ctx context.Context, peerID string) (transport.DatagramPath, error) {
+	if dt, ok := b.OverlayBackend.(transport.DatagramTransport); ok {
+		return dt.PeerPath(ctx, peerID)
+	}
+	return transport.DatagramPath{}, transport.ErrNotImplemented
+}
+
 func (d *Node) validatePrivateTransport(p privateNetwork) error {
 	if d.fabric == nil || p.FabricRealm != sharedFabricName || p.FabricAddress == "" {
 		return errors.New("private network requires the shared Salp fabric")

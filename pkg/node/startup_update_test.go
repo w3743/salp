@@ -21,6 +21,30 @@ import (
 	"github.com/w3743/salp/pkg/updater"
 )
 
+// tempDirNoFlake returns a t.TempDir() whose cleanup retries removal until
+// transient concurrent writers (the startup-updater staging goroutine can
+// outlive RunListener and re-create entries inside the data dir) release
+// their handles. Observed on verify-windows CI as:
+// "TempDir RemoveAll cleanup: unlinkat ...\update-stage: The directory is not empty."
+func tempDirNoFlake(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			err := os.RemoveAll(dir)
+			if err == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("data dir cleanup: %v", err)
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	})
+	return dir
+}
 func TestRunListenerStagesUpdateWithoutBlockingAPI(t *testing.T) {
 	target := runtime.GOOS + "/" + runtime.GOARCH
 	if !updater.FallbackTargetSupported(target) {
@@ -62,7 +86,7 @@ func TestRunListenerStagesUpdateWithoutBlockingAPI(t *testing.T) {
 		}
 	})
 	mux.HandleFunc("/binary", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(data) })
-	cfg := Config{Mode: "desktop", Role: "leaf", DataDir: t.TempDir(), RunningVersion: "v2.2.1",
+	cfg := Config{Mode: "desktop", Role: "leaf", DataDir: tempDirNoFlake(t), RunningVersion: "v2.2.1",
 		UpdateRootPublicKeys: roots, FallbackMirrors: []string{mirror.URL + "/index"}}
 	d, err := New(cfg)
 	if err != nil {
@@ -109,7 +133,7 @@ func TestUpdateCheckApplyAndRollbackAPI(t *testing.T) {
 	}
 	oldExeData := []byte("salp-old-binary")
 	newExeData := []byte("salp-new-binary-v0.0.3")
-	exePath := filepath.Join(t.TempDir(), "salp.exe")
+	exePath := filepath.Join(tempDirNoFlake(t), "salp.exe")
 	if err := os.WriteFile(exePath, oldExeData, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +177,7 @@ func TestUpdateCheckApplyAndRollbackAPI(t *testing.T) {
 	d, err := New(Config{
 		Mode:                 "desktop",
 		Role:                 "leaf",
-		DataDir:              t.TempDir(),
+		DataDir:              tempDirNoFlake(t),
 		RunningVersion:       "v0.0.2-alpha.1",
 		UpdateRootPublicKeys: roots,
 		FallbackMirrors:      []string{mirror.URL + "/index"},
@@ -259,7 +283,7 @@ func TestRunListenerAutoAppliesUpdateOnExit(t *testing.T) {
 	}
 	oldExeData := []byte("salp-v0.0.4")
 	newExeData := []byte("salp-v0.0.5-new-binary")
-	exePath := filepath.Join(t.TempDir(), "salp.exe")
+	exePath := filepath.Join(tempDirNoFlake(t), "salp.exe")
 	if err := os.WriteFile(exePath, oldExeData, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +327,7 @@ func TestRunListenerAutoAppliesUpdateOnExit(t *testing.T) {
 	d, err := New(Config{
 		Mode:                 "desktop",
 		Role:                 "leaf",
-		DataDir:              t.TempDir(),
+		DataDir:              tempDirNoFlake(t),
 		RunningVersion:       "v0.0.4",
 		UpdateRootPublicKeys: roots,
 		FallbackMirrors:      []string{mirror.URL + "/index"},
@@ -374,7 +398,7 @@ func TestRunListenerSkipsAutoApplyOnExitWhenDisabled(t *testing.T) {
 	}
 	oldExeData := []byte("salp-v0.0.4")
 	newExeData := []byte("salp-v0.0.5-new-binary")
-	exePath := filepath.Join(t.TempDir(), "salp.exe")
+	exePath := filepath.Join(tempDirNoFlake(t), "salp.exe")
 	if err := os.WriteFile(exePath, oldExeData, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +442,7 @@ func TestRunListenerSkipsAutoApplyOnExitWhenDisabled(t *testing.T) {
 	d, err := New(Config{
 		Mode:                   "desktop",
 		Role:                   "leaf",
-		DataDir:                t.TempDir(),
+		DataDir:                tempDirNoFlake(t),
 		RunningVersion:         "v0.0.4",
 		UpdateRootPublicKeys:   roots,
 		FallbackMirrors:        []string{mirror.URL + "/index"},
@@ -468,7 +492,7 @@ func TestRunListenerSkipsAutoApplyOnExitWhenDisabled(t *testing.T) {
 }
 
 func TestRunListenerCleansUpOldBackupOnNewLaunch(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDirNoFlake(t)
 	exePath := filepath.Join(dir, "salp.exe")
 	oldPath := exePath + ".old"
 	if err := os.WriteFile(exePath, []byte("new-version"), 0o755); err != nil {
@@ -480,7 +504,7 @@ func TestRunListenerCleansUpOldBackupOnNewLaunch(t *testing.T) {
 	d, err := New(Config{
 		Mode:                 "desktop",
 		Role:                 "leaf",
-		DataDir:              t.TempDir(),
+		DataDir:              tempDirNoFlake(t),
 		RunningVersion:       "v0.0.6",
 		DisableStartupUpdate: true,
 	})

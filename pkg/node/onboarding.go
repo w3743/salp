@@ -27,6 +27,7 @@ import (
 	"github.com/w3743/salp/pkg/sealer"
 	"github.com/w3743/salp/pkg/transport"
 	"github.com/w3743/salp/pkg/updater"
+	"github.com/w3743/salp/plugins/tunnel"
 )
 
 const (
@@ -272,64 +273,76 @@ func (n privateNetwork) validate(id *identity.NodeIdentity, now time.Time) (ed25
 }
 
 func (d *Node) startPrivateNetwork(n privateNetwork) (*transport.Mux, *privateCRL, error) {
+	m, crl, _, _, err := d.startPrivateNetworkFull(n)
+	return m, crl, err
+}
+
+func (d *Node) startPrivateNetworkFull(n privateNetwork) (*transport.Mux, *privateCRL, *identity.TrustStore, *tunnel.Service, error) {
 	if err := d.validatePrivateTransport(n); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	now := time.Now()
 	root, _, err := n.validate(d.ident, now)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	// Never give a private mesh issuer the host's plugin or update signing rights.
 	trust := identity.NewTrustStore()
 	if err = trust.AddRoot(root); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	crl, err := d.openPrivateCRL(n, root, trust)
 	if err != nil {
-		return nil, nil, privateFailure{"revocation_store_failed", err}
+		return nil, nil, nil, nil, privateFailure{"revocation_store_failed", err}
 	}
 	priv, err := d.ident.PrivateKey()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	cert, verify, err := identity.AdmissionTLS(priv, n.Admission, trust, n.ID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	port := d.cfg.OverlayPort
 	if port == 0 {
 		port = 8800
 	}
 	if (n.FabricAddress == d.fabricIPv4) != (len(n.Issuer) > 0) {
-		return nil, nil, errors.New("shared fabric address conflicts with signed owner location")
+		return nil, nil, nil, nil, errors.New("shared fabric address conflicts with signed owner location")
 	}
 	m := transport.NewStreamMux(d.fabric, port, cert, verify)
 	if err = m.RegisterProtocol(transport.ProbeProtocolID, func(_ context.Context, s transport.Stream) error {
 		return transport.ServeProbeStream(priv, s)
 	}); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if err = crl.register(m, len(n.Issuer) != 0); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if err = m.RegisterProtocol(updater.PeerUpdateProtocolID, func(_ context.Context, s transport.Stream) error {
 		return d.servePeerUpdateStream(s)
 	}); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if err = m.RegisterProtocol(groupStreamProtocolID, func(ctx context.Context, s transport.Stream) error {
 		return d.handleGroupStream(ctx, s)
 	}); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
+	}
+	tunnelSvc, err := d.buildPrivateTunnelService(m, n, trust, crl)
+	if err != nil {
+		return nil, nil, nil, nil, err
 	}
 	// EasyTier ties its instance lifetime to this context. Mux.Close is responsible
 	// for cancellation; the browser's HTTP request must not own the transport.
 	if err = m.Start(context.Background(), transport.GlobalMeshConfig{}); err != nil {
+		if tunnelSvc != nil {
+			_ = tunnelSvc.Close()
+		}
 		_ = m.Close()
-		return nil, nil, privateFailure{"transport_failed", err}
+		return nil, nil, nil, nil, privateFailure{"transport_failed", err}
 	}
-	return m, crl, nil
+	return m, crl, trust, tunnelSvc, nil
 }
 
 func (d *Node) restorePrivateNetwork() error {
@@ -353,7 +366,7 @@ func (d *Node) restorePrivateNetwork() error {
 		return err
 	}
 	d.privateNet = &n
-	mux, crl, err := d.startPrivateNetwork(n)
+	mux, crl, trust, tunnelSvc, err := d.startPrivateNetworkFull(n)
 	if err != nil {
 		// Do not discard saved membership or make the desktop inaccessible if
 		// the adapter cannot bind or admission has expired.
@@ -361,7 +374,7 @@ func (d *Node) restorePrivateNetwork() error {
 		log.Printf("private network restore failed (%s, %T)", d.privateStartFailure, err)
 		return nil
 	}
-	d.privateMux, d.privateCRL = mux, crl
+	d.privateMux, d.privateCRL, d.privateTrust, d.tunnelSvc = mux, crl, trust, tunnelSvc
 	crl.startSync(mux, len(n.Issuer) != 0)
 	return nil
 }
@@ -371,7 +384,7 @@ func (d *Node) activatePrivateNetwork(ctx context.Context, n privateNetwork) err
 	if d.closing || d.privateNet != nil || d.cfg.NetworkName != "" {
 		return errors.New("profile already joined or shutting down")
 	}
-	mux, crl, err := d.startPrivateNetwork(n)
+	mux, crl, trust, tunnelSvc, err := d.startPrivateNetworkFull(n)
 	if err != nil {
 		return err
 	}
@@ -380,6 +393,9 @@ func (d *Node) activatePrivateNetwork(ctx context.Context, n privateNetwork) err
 		previous = active
 	}
 	if err := d.manager.ConfigureRuntime(d.ident, mux, d.mailbox, nil); err != nil {
+		if tunnelSvc != nil {
+			_ = tunnelSvc.Close()
+		}
 		_ = mux.Close()
 		return privateFailure{"plugin_bind_failed", err}
 	}
@@ -392,10 +408,13 @@ func (d *Node) activatePrivateNetwork(ctx context.Context, n privateNetwork) err
 		if rollbackErr := d.manager.ConfigureRuntime(d.ident, previous, d.mailbox, nil); rollbackErr != nil {
 			err = fmt.Errorf("%w (runtime rollback: %v)", err, rollbackErr)
 		}
+		if tunnelSvc != nil {
+			_ = tunnelSvc.Close()
+		}
 		_ = mux.Close()
 		return privateFailure{"storage_failed", err}
 	}
-	d.privateNet, d.privateMux, d.privateCRL = &n, mux, crl
+	d.privateNet, d.privateMux, d.privateCRL, d.privateTrust, d.tunnelSvc = &n, mux, crl, trust, tunnelSvc
 	crl.startSync(mux, len(n.Issuer) != 0)
 	d.gateway.SetStreamMux(mux)
 	return nil

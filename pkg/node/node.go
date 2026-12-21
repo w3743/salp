@@ -38,6 +38,7 @@ import (
 	"github.com/w3743/salp/pkg/transport/ipv6"
 	"github.com/w3743/salp/pkg/updater"
 	"github.com/w3743/salp/plugins/ledger"
+	"github.com/w3743/salp/plugins/tunnel"
 )
 
 // DefaultFallbackMirrors lists multi-provider free public static hosting endpoints
@@ -87,6 +88,9 @@ type Config struct {
 	SyncIntervalSec        int      `json:"sync_interval_sec,omitempty"`
 	// BridgeDestinations opts an edge relay in to exact public IPv6 host:port targets.
 	BridgeDestinations []string `json:"bridge_destinations,omitempty"`
+	// Tunnel configures Phase 1 userspace TCP/UDP port forwarding and directed
+	// discovery-broadcast relay bound to private network membership.
+	Tunnel TunnelConfig `json:"tunnel,omitempty"`
 }
 
 type Node struct {
@@ -110,6 +114,8 @@ type Node struct {
 	privateNet          *privateNetwork
 	privateMux          *transport.Mux
 	privateCRL          *privateCRL
+	privateTrust        *identity.TrustStore
+	tunnelSvc           *tunnel.Service
 	closing             bool
 
 	imWorkspace             http.Handler
@@ -206,6 +212,9 @@ func New(cfg Config) (*Node, error) {
 	}
 	if cfg.Listen != "" && !loopbackListen(cfg.Listen) {
 		return nil, errors.New("listen address must be numeric loopback")
+	}
+	if err := cfg.Tunnel.Validate(); err != nil {
+		return nil, err
 	}
 
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
@@ -411,6 +420,12 @@ func New(cfg Config) (*Node, error) {
 				return transport.ServeProbeStream(priv, stream)
 			})
 		}
+		if tsvc, err := m.buildOverlayTunnelService(m.mux, cfg.NetworkName, trust); err != nil {
+			_ = m.mux.Close()
+			return nil, err
+		} else if tsvc != nil {
+			m.tunnelSvc = tsvc
+		}
 	}
 	if fabricCfg.NetworkName != "" {
 		m.fabricIPv4 = cfg.SharedFabricIPv4
@@ -527,8 +542,11 @@ func (d *Node) Close(ctx context.Context) error {
 	d.closing = true
 	privateMux := d.privateMux
 	crl := d.privateCRL
+	tunnelSvc := d.tunnelSvc
 	d.privateCRL = nil
 	d.privateMux = nil
+	d.privateTrust = nil
+	d.tunnelSvc = nil
 	stopFabric := d.stopFabric
 	d.stopFabric = nil
 	publicGossipLn := d.publicGossipLn
@@ -549,6 +567,9 @@ func (d *Node) Close(ctx context.Context) error {
 		_ = lanOnboardConn.Close()
 	}
 	crl.stopSync()
+	if tunnelSvc != nil {
+		_ = tunnelSvc.Close()
+	}
 	if privateMux != nil {
 		_ = privateMux.Close()
 	}
@@ -665,6 +686,9 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/invite/create", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/probe", d.handlePrivateProbe)
 	mux.HandleFunc("/api/network/revoke", d.handlePrivateRevoke)
+	mux.HandleFunc("/api/tunnel/status", d.handleTunnelStatus)
+	mux.HandleFunc("/api/tunnel/targets", d.handleTunnelTargets)
+	mux.HandleFunc("/api/tunnel/dial-echo", d.handleTunnelDialEcho)
 	mux.HandleFunc("/api/community-index", d.handleCommunityIndex)
 	mux.HandleFunc("/api/community-index/merge", d.handleCommunityMerge)
 	mux.HandleFunc("/api/chunks/", d.handleChunk)

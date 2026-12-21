@@ -28,11 +28,13 @@ import (
 // Adapter implements transport.OverlayBackend using an embedded EasyTier
 // instance. It is the only Salp package that imports easytier-go.
 type Adapter struct {
-	mu       sync.Mutex
-	host     *corehost.Host
-	instance *corehost.Instance
-	peers    []string
-	started  bool
+	mu        sync.Mutex
+	host      *corehost.Host
+	instance  *corehost.Instance
+	peers     []string
+	udpBinds  map[string]struct{}
+	pathCache map[netip.Addr]transport.DatagramPath
+	started   bool
 }
 
 // NewAdapter creates an unstarted EasyTier overlay adapter.
@@ -189,6 +191,8 @@ func (a *Adapter) Close() error {
 	a.mu.Lock()
 	instance, host := a.instance, a.host
 	a.instance, a.host = nil, nil
+	a.udpBinds = nil
+	a.pathCache = nil
 	a.started = false
 	a.mu.Unlock()
 	var firstErr error
