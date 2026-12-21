@@ -212,9 +212,11 @@ func buildInstanceTOML(cfg transport.GlobalMeshConfig) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("easytier: generate secure-mode key: %w", err)
 		}
+		keyBytes := key.Bytes()
+		defer clear(keyBytes)
 		b.WriteString("\n[secure_mode]\n")
 		b.WriteString("enabled = true\n")
-		b.WriteString("local_private_key = " + tomlQuote(base64.StdEncoding.EncodeToString(key.Bytes())) + "\n")
+		b.WriteString("local_private_key = " + tomlQuote(base64.StdEncoding.EncodeToString(keyBytes)) + "\n")
 		b.WriteString("local_public_key = " + tomlQuote(base64.StdEncoding.EncodeToString(key.PublicKey().Bytes())) + "\n")
 	}
 	return b.String(), nil
