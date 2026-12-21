@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"time"
+
+	"github.com/w3743/salp/pkg/transport"
 )
 
 func (d *Node) ensureLANOnboardRegistry() *LANOnboardRegistry {
@@ -19,21 +21,27 @@ func (d *Node) ensureLANOnboardRegistry() *LANOnboardRegistry {
 }
 
 // bootSharedFabricAutoListen attempts to bind the shared fabric listener across
-// DefaultAutoListenPorts (11010, 11011, 11012). It only advances on confirmed
-// address-in-use conflicts and never terminates external processes.
+// DefaultAutoListenPorts (11010, 11011, 11012). It enables ExclusiveListeners
+// so the embedded core enforces exclusive binding (SO_EXCLUSIVEADDRUSE on
+// Windows, SO_REUSEPORT disabled on Unix) and reports the actual bind result
+// and underlying conflict error. It only advances on confirmed address-in-use
+// conflicts and never terminates external processes.
 func (d *Node) bootSharedFabricAutoListen(ctx context.Context, cfg Config) (uint16, error) {
 	cfg.SharedFabricListen = true
 	if cfg.SharedFabricIPv4 == "" && d.ident != nil {
 		cfg.SharedFabricIPv4 = defaultFabricIPv4(d.ident.PeerID)
 	}
+	d.fabricListenPort = 0
 	port, err := tryListenWithFallback(ctx, DefaultAutoListenPorts, func(_ context.Context, p uint16) error {
 		fabricCfg, cfgErr := cfg.sharedFabricConfigWithPort(p)
 		if cfgErr != nil {
 			return cfgErr
 		}
+		fabricCfg.ExclusiveListeners = true
 		return d.bootSharedFabric(fabricCfg)
 	})
 	if err != nil {
+		d.fabricListenPort = 0
 		return 0, err
 	}
 	d.fabricListenPort = port
@@ -65,10 +73,7 @@ func (d *Node) configureDesktopAutoListen(w http.ResponseWriter, r *http.Request
 	cfg.SharedFabricIPv4 = defaultFabricIPv4(d.ident.PeerID)
 	port, err := d.bootSharedFabricAutoListen(r.Context(), cfg)
 	if err != nil {
-		code := "transport_failed"
-		if errors.Is(err, ErrAutoListenExhausted) {
-			code = "ports_exhausted"
-		}
+		code := autoListenFailureCode(err)
 		reportPrivateFailure(w, "autolisten", code, err)
 		return
 	}
@@ -77,6 +82,19 @@ func (d *Node) configureDesktopAutoListen(w http.ResponseWriter, r *http.Request
 		"listen_port": port,
 		"fabric_ipv4": d.fabricIPv4,
 	})
+}
+
+func autoListenFailureCode(err error) string {
+	switch {
+	case errors.Is(err, ErrAutoListenExhausted):
+		return "ports_exhausted"
+	case isPermissionError(err):
+		return "permission_denied"
+	case errors.Is(err, transport.ErrListenerStateUnknown):
+		return "listen_state_unknown"
+	default:
+		return "transport_failed"
+	}
 }
 
 func (d *Node) handleNearbyCandidates(w http.ResponseWriter, r *http.Request) {

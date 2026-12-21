@@ -3,9 +3,23 @@
 package node
 
 import (
+	"errors"
 	"net"
 	"syscall"
 )
+
+const (
+	wsaeAccess    syscall.Errno = 10013
+	wsaeAddrInUse syscall.Errno = 10048
+)
+
+func isPlatformAddrInUse(err error) bool {
+	return errors.Is(err, wsaeAddrInUse)
+}
+
+func isPlatformPermissionError(err error) bool {
+	return errors.Is(err, wsaeAccess)
+}
 
 func lanUDPListenConfig() net.ListenConfig {
 	return net.ListenConfig{

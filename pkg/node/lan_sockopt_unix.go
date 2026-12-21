@@ -7,6 +7,10 @@ import (
 	"syscall"
 )
 
+func isPlatformAddrInUse(error) bool { return false }
+
+func isPlatformPermissionError(error) bool { return false }
+
 func lanUDPListenConfig() net.ListenConfig {
 	return net.ListenConfig{
 		Control: func(_, _ string, c syscall.RawConn) error {
