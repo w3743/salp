@@ -54,6 +54,8 @@
 2. 仅在确认地址已被占用时释放失败实例并尝试下一端口。权限不足、监听状态未知或候选耗尽时停止广播并显示具体原因。不得结束其他进程、扩大防火墙规则或误用已有服务。
 3. 确认本实例监听成功后，才在新版发现报文中发布实际 TCP 端口。UDP 17913 只用于发现。端口变化后撤销旧公告，接收方按有效期淘汰旧候选。任何发现结果都不能覆盖已批准的设备身份。
 
+> 实现备注（F2 修复）：桌面自动建网启动内嵌核心时启用 `ExclusiveListeners`（`pkg/transport/easytier` 注入 `SocketFactory`），在 Windows 上对直接监听器设置 `SO_EXCLUSIVEADDRUSE`（防止与已有的 `SO_REUSEADDR` 监听静默双绑并阻止后续抢占），在 Unix 上禁用 `SO_REUSEPORT`，并透传核心隐藏在 `status=-4: required listener failed to start` 背后的真实绑定错误（`WSAEADDRINUSE`/`EADDRINUSE`），仅在确认地址占用时回退；权限错误（`permission_denied`）、监听状态未知（`listen_state_unknown`）或候选耗尽（`ports_exhausted`）均立即停止并上报具体错误码。手动配置与无界面节点保持原语义不变。下表「端口共存」的真实双机验收仍待环境防火墙放行后补测。
+
 ### 第 2 阶段 · 免复制申请与批准
 
 - [ ] 设计独立、限时的配对通道，仅处理设备申请与返回邀请。禁止向局域网开放桌面管理 HTTP 接口。协议和权限边界先经维护者评审。

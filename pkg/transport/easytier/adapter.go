@@ -13,10 +13,14 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 
 	corehost "github.com/easytier/easytier/easytier-go"
+	"github.com/easytier/easytier/easytier-go/platform"
+	"github.com/easytier/easytier/easytier-go/platform/netstd"
 
 	"github.com/w3743/salp/pkg/transport"
 )
@@ -51,7 +55,17 @@ func (a *Adapter) Start(ctx context.Context, cfg transport.GlobalMeshConfig) err
 	if err != nil {
 		return err
 	}
-	host, err := corehost.New(ctx, corehost.Options{})
+	var (
+		hostOpts corehost.Options
+		tracker  *exclusiveSocketFactory
+		expected []netip.AddrPort
+	)
+	if cfg.ExclusiveListeners {
+		expected = expectedTCPListenerAddrs(cfg.Listeners)
+		tracker = newExclusiveSocketFactory()
+		hostOpts.Platform = platform.Services{Sockets: tracker}
+	}
+	host, err := corehost.New(ctx, hostOpts)
 	if err != nil {
 		return fmt.Errorf("easytier: create host: %w", err)
 	}
@@ -59,9 +73,22 @@ func (a *Adapter) Start(ctx context.Context, cfg transport.GlobalMeshConfig) err
 	if err == nil {
 		err = instance.Start(ctx)
 	}
+	if tracker != nil {
+		tracker.markStartFinished()
+	}
 	if err != nil {
 		_ = host.Close(context.Background())
+		if tracker != nil {
+			return tracker.wrapStartError(err)
+		}
 		return fmt.Errorf("easytier: start instance: %w", err)
+	}
+	if tracker != nil {
+		if verifyErr := tracker.verifyBound(expected); verifyErr != nil {
+			_ = instance.Close(context.Background())
+			_ = host.Close(context.Background())
+			return verifyErr
+		}
 	}
 	a.host = host
 	a.instance = instance
@@ -236,4 +263,156 @@ func tomlStringArray(values []string) string {
 		parts = append(parts, tomlQuote(value))
 	}
 	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+// exclusiveSocketFactory wraps netstd.SocketFactory for direct listeners when
+// GlobalMeshConfig.ExclusiveListeners is set. It forces exclusive binding on
+// TCPListenDirect (SO_EXCLUSIVEADDRUSE on Windows; ReusePort disabled on Unix),
+// records the real bound addresses, and captures the underlying bind error that
+// easytier-go otherwise hides behind "status=-4: required listener failed to start".
+type exclusiveSocketFactory struct {
+	base netstd.SocketFactory
+
+	mu            sync.Mutex
+	startFinished bool
+	bound         []netip.AddrPort
+	firstErr      error
+	addrInUseErr  error
+}
+
+func newExclusiveSocketFactory() *exclusiveSocketFactory {
+	return &exclusiveSocketFactory{}
+}
+
+func (f *exclusiveSocketFactory) ConnectTCP(ctx context.Context, opts platform.TCPConnectOptions) (net.Conn, error) {
+	return f.base.ConnectTCP(ctx, opts)
+}
+
+func (f *exclusiveSocketFactory) BindUDP(ctx context.Context, opts platform.UDPBindOptions) (net.PacketConn, error) {
+	return f.base.BindUDP(ctx, opts)
+}
+
+func (f *exclusiveSocketFactory) ListenTCP(ctx context.Context, opts platform.TCPListenOptions) (net.Listener, error) {
+	if opts.Purpose != platform.TCPListenDirect {
+		return f.base.ListenTCP(ctx, opts)
+	}
+	ln, err := listenExclusiveTCP(ctx, opts)
+	f.mu.Lock()
+	if !f.startFinished {
+		if err != nil {
+			if f.firstErr == nil {
+				f.firstErr = err
+			}
+			if f.addrInUseErr == nil && isBindAddrInUse(err) {
+				f.addrInUseErr = err
+			}
+		} else if ap, ok := listenerAddrPort(ln.Addr()); ok {
+			f.bound = append(f.bound, ap)
+		}
+	}
+	f.mu.Unlock()
+	return ln, err
+}
+
+func (f *exclusiveSocketFactory) markStartFinished() {
+	f.mu.Lock()
+	f.startFinished = true
+	f.mu.Unlock()
+}
+
+func (f *exclusiveSocketFactory) wrapStartError(startErr error) error {
+	f.mu.Lock()
+	bindErr := f.addrInUseErr
+	if bindErr == nil {
+		bindErr = f.firstErr
+	}
+	f.mu.Unlock()
+	if bindErr == nil {
+		return fmt.Errorf("easytier: start instance: %w", startErr)
+	}
+	if isBindAddrInUse(bindErr) {
+		return fmt.Errorf("easytier: start instance: %w: %w: %w", startErr, transport.ErrAddrInUse, bindErr)
+	}
+	return fmt.Errorf("easytier: start instance: %w: %w", startErr, bindErr)
+}
+
+func (f *exclusiveSocketFactory) verifyBound(expected []netip.AddrPort) error {
+	f.mu.Lock()
+	bound := append([]netip.AddrPort(nil), f.bound...)
+	bindErr := f.addrInUseErr
+	if bindErr == nil {
+		bindErr = f.firstErr
+	}
+	f.mu.Unlock()
+	for _, want := range expected {
+		if matchBoundAddr(bound, want) {
+			continue
+		}
+		if bindErr != nil && isBindAddrInUse(bindErr) {
+			return fmt.Errorf("easytier: listener %s not bound: %w: %w", want, transport.ErrAddrInUse, bindErr)
+		}
+		if bindErr != nil {
+			return fmt.Errorf("easytier: listener %s not bound: %w: %w", want, transport.ErrListenerStateUnknown, bindErr)
+		}
+		return fmt.Errorf("easytier: listener %s not confirmed bound: %w", want, transport.ErrListenerStateUnknown)
+	}
+	return nil
+}
+
+func listenerAddrPort(addr net.Addr) (netip.AddrPort, bool) {
+	if addr == nil {
+		return netip.AddrPort{}, false
+	}
+	if tcp, ok := addr.(*net.TCPAddr); ok {
+		return tcp.AddrPort(), true
+	}
+	ap, err := netip.ParseAddrPort(addr.String())
+	return ap, err == nil
+}
+
+func expectedTCPListenerAddrs(listeners []string) []netip.AddrPort {
+	var out []netip.AddrPort
+	for _, raw := range listeners {
+		u, err := url.Parse(raw)
+		if err != nil || !strings.EqualFold(u.Scheme, "tcp") {
+			continue
+		}
+		host, portStr, err := net.SplitHostPort(u.Host)
+		if err != nil {
+			continue
+		}
+		port, err := strconv.ParseUint(portStr, 10, 16)
+		if err != nil || port == 0 {
+			continue
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			continue
+		}
+		out = append(out, netip.AddrPortFrom(ip.Unmap(), uint16(port)))
+	}
+	return out
+}
+
+func matchBoundAddr(bound []netip.AddrPort, want netip.AddrPort) bool {
+	wantIP := want.Addr().Unmap()
+	for _, got := range bound {
+		if got.Port() != want.Port() {
+			continue
+		}
+		gotIP := got.Addr().Unmap()
+		if wantIP.IsUnspecified() {
+			if wantIP.Is4() && gotIP.Is4() {
+				return true
+			}
+			if wantIP.Is6() && gotIP.Is6() {
+				return true
+			}
+			continue
+		}
+		if gotIP == wantIP {
+			return true
+		}
+	}
+	return false
 }

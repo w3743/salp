@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/w3743/salp/pkg/transport"
 )
 
 const (
@@ -256,18 +258,33 @@ func (r *LANOnboardRegistry) pruneLocked(now time.Time) {
 	}
 }
 
-// isAddrInUse reports whether err indicates a TCP/UDP bind conflict with an
-// already listening process. It avoids matching permission or generic errors.
+// isAddrInUse reports whether err indicates a confirmed TCP/UDP bind conflict
+// with an already listening process. It avoids matching permission or generic errors.
 func isAddrInUse(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, syscall.EADDRINUSE) {
+	if errors.Is(err, transport.ErrAddrInUse) || errors.Is(err, syscall.EADDRINUSE) || isPlatformAddrInUse(err) {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "address already in use") ||
 		strings.Contains(msg, "only one usage of each socket address")
+}
+
+// isPermissionError reports whether err indicates a socket permission or
+// platform access restriction (e.g. EACCES/EPERM or Windows WSAEACCES 10013).
+// Such errors are NOT treated as address-in-use conflicts.
+func isPermissionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) || isPlatformPermissionError(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "permission denied") ||
+		strings.Contains(msg, "access permissions")
 }
 
 // tryListenWithFallback attempts to start a listener on each candidate port in
