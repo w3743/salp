@@ -334,9 +334,15 @@ func (d *Node) handleTunnelDialEcho(w http.ResponseWriter, r *http.Request) {
 	d.privateMu.Lock()
 	pmux := d.privateMux
 	fabric := d.fabric
+	if pmux == nil {
+		// Public-only or unjoined nodes fall back to the overlay mux so the
+		// attempt reaches the remote and is rejected at its admission layer
+		// (design §4 T1) instead of failing locally.
+		pmux = d.mux
+	}
 	d.privateMu.Unlock()
 	if pmux == nil {
-		http.Error(w, "tunnel dial requires an active private network", http.StatusConflict)
+		http.Error(w, "tunnel dial requires an active overlay mux", http.StatusConflict)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
