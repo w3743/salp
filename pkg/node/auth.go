@@ -175,7 +175,7 @@ func localHost(s string) bool {
 }
 func methodScope(method, p string) string {
 	switch {
-	case method == "GET" && (p == "/api/status" || p == "/api/account" || p == "/api/netgrade" || p == "/api/traffic" || p == "/api/plugins" || p == "/api/community-index" || p == "/api/official-index" || p == "/api/plugin-revocations" || p == "/api/capabilities" || p == "/api/fallback/check" || p == "/api/update"):
+	case method == "GET" && (p == "/api/status" || p == "/api/account" || p == "/api/netgrade" || p == "/api/traffic" || p == "/api/plugins" || p == "/api/community-index" || p == "/api/official-index" || p == "/api/plugin-revocations" || p == "/api/capabilities" || p == "/api/fallback/check" || p == "/api/update" || p == "/api/network/nearby" || p == "/api/network/path" || p == "/api/network/cert"):
 		return "readonly"
 	case method == "POST" && (p == "/api/traffic" || p == "/api/join"):
 		return "network"
