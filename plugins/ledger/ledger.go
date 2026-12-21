@@ -13,7 +13,15 @@ import (
 // ErrInsufficientBalance indicates a peer cannot pay for a flow.
 var ErrInsufficientBalance = errors.New("ledger: insufficient contribution balance")
 
+// ErrBalanceOverflow indicates a credit or transfer would overflow int64.
+var ErrBalanceOverflow = errors.New("ledger: balance overflow")
+
 const bytesPerMiB = 1 << 20
+
+type chargeKey struct {
+	peerID   string
+	flowType routing.FlowType
+}
 
 // Ledger is the official experimental contribution ledger and quota policy
 // plugin. It implements routing.QuotaHook so it can be registered on the
@@ -22,6 +30,7 @@ type Ledger struct {
 	mu       sync.RWMutex
 	balances map[string]int64
 	costs    map[routing.FlowType]int64 // price per MiB in ledger units
+	charged  map[chargeKey]int64        // outstanding charged units eligible for Refund
 }
 
 var _ routing.QuotaHook = (*Ledger)(nil)
@@ -31,6 +40,7 @@ func NewLedger() *Ledger {
 	return &Ledger{
 		balances: make(map[string]int64),
 		costs:    make(map[routing.FlowType]int64),
+		charged:  make(map[chargeKey]int64),
 	}
 }
 
@@ -51,8 +61,11 @@ func (l *Ledger) Credit(peerID string, amount int64) error {
 		return errors.New("ledger: credit requires peer and positive amount")
 	}
 	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.balances[peerID] > math.MaxInt64-amount {
+		return ErrBalanceOverflow
+	}
 	l.balances[peerID] += amount
-	l.mu.Unlock()
 	return nil
 }
 
@@ -76,12 +89,16 @@ func (l *Ledger) Transfer(from, to string, amount int64) error {
 	if l.balances[from] < amount {
 		return fmt.Errorf("%w: have %d need %d", ErrInsufficientBalance, l.balances[from], amount)
 	}
+	if l.balances[to] > math.MaxInt64-amount {
+		return ErrBalanceOverflow
+	}
 	l.balances[from] -= amount
 	l.balances[to] += amount
 	return nil
 }
 
 // Quote computes the cost for bytes on flowType. Partial MiB are rounded up.
+// Multiplication saturates at math.MaxInt64 instead of overflowing.
 func (l *Ledger) Quote(flowType routing.FlowType, bytes int64) int64 {
 	if bytes <= 0 {
 		return 0
@@ -102,15 +119,33 @@ func (l *Ledger) Quote(flowType routing.FlowType, bytes int64) int64 {
 	return price * mib
 }
 
-// Refund returns previously charged units (for failed transfers).
+// Refund returns previously charged units (for failed transfers), capped at the
+// outstanding charged balance recorded by Allow for (peerID, flowType).
 func (l *Ledger) Refund(peerID string, flowType routing.FlowType, bytes int64) {
 	cost := l.Quote(flowType, bytes)
 	if cost <= 0 {
 		return
 	}
+	key := chargeKey{peerID: peerID, flowType: flowType}
 	l.mu.Lock()
-	l.balances[peerID] += cost
-	l.mu.Unlock()
+	defer l.mu.Unlock()
+	avail := l.charged[key]
+	if avail <= 0 {
+		return
+	}
+	if cost > avail {
+		cost = avail
+	}
+	if avail == cost {
+		delete(l.charged, key)
+	} else {
+		l.charged[key] = avail - cost
+	}
+	if l.balances[peerID] > math.MaxInt64-cost {
+		l.balances[peerID] = math.MaxInt64
+	} else {
+		l.balances[peerID] += cost
+	}
 }
 
 // Allow implements routing.QuotaHook by charging the peer's balance.
@@ -122,6 +157,9 @@ func (l *Ledger) Allow(ctx context.Context, flowType routing.FlowType, peerID st
 		return fmt.Errorf("ledger: negative quota request %d", bytes)
 	}
 	cost := l.Quote(flowType, bytes)
+	if cost < 0 {
+		return fmt.Errorf("ledger: invalid negative quota cost %d", cost)
+	}
 	if cost == 0 {
 		return nil
 	}
@@ -131,5 +169,11 @@ func (l *Ledger) Allow(ctx context.Context, flowType routing.FlowType, peerID st
 		return fmt.Errorf("%w: have %d need %d", ErrInsufficientBalance, l.balances[peerID], cost)
 	}
 	l.balances[peerID] -= cost
+	key := chargeKey{peerID: peerID, flowType: flowType}
+	if l.charged[key] > math.MaxInt64-cost {
+		l.charged[key] = math.MaxInt64
+	} else {
+		l.charged[key] += cost
+	}
 	return nil
 }
