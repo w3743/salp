@@ -39,6 +39,12 @@ func (d *Node) bootSharedFabricAutoListen(ctx context.Context, cfg Config) (uint
 	d.fabricListenPort = port
 	d.fabricIPv4 = cfg.SharedFabricIPv4
 	d.fabricAuto = false
+	if d.lanOnboardNotify != nil {
+		select {
+		case d.lanOnboardNotify <- struct{}{}:
+		default:
+		}
+	}
 	return port, nil
 }
 
