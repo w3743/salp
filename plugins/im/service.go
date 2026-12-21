@@ -881,6 +881,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
+		req.GroupID = strings.TrimSpace(req.GroupID)
+		req.Text = strings.TrimSpace(req.Text)
+		if req.GroupID == "" || req.Text == "" {
+			http.Error(w, "group_id and text required", http.StatusBadRequest)
+			return
+		}
 		sender := "local"
 		if s.ident != nil {
 			sender = s.ident.PeerID

@@ -13,6 +13,10 @@ func (s *Service) ServeTerminal(w http.ResponseWriter, r *http.Request) {
 		r = r.Clone(r.Context())
 		r.URL.Path = "/api/groups/create"
 		s.ServeHTTP(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/groups/send":
+		r = r.Clone(r.Context())
+		r.URL.Path = "/api/groups/send"
+		s.ServeHTTP(w, r)
 	default:
 		http.NotFound(w, r)
 	}

@@ -60,6 +60,27 @@ func TestTerminalOnlyDesktop(t *testing.T) {
 	if !found {
 		t.Fatalf("new group %s missing from terminal chat: %+v", id, st.Groups)
 	}
+	if err := c.SendGroupMessage(ctx, id, "hello group"); err != nil {
+		t.Fatalf("SendGroupMessage failed: %v", err)
+	}
+	st, err = c.IMBootstrap(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundMsg := false
+	for _, group := range st.Groups {
+		if group.GroupID == id {
+			for _, msg := range group.Messages {
+				if msg.Text == "hello group" {
+					foundMsg = true
+					break
+				}
+			}
+		}
+	}
+	if !foundMsg {
+		t.Fatalf("sent group message missing from IMBootstrap: %+v", st.Groups)
+	}
 	if _, err := c.DriveFiles(ctx); err != nil {
 		t.Fatal(err)
 	}

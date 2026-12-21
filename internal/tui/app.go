@@ -929,7 +929,7 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 	case KeyRune:
 		// Only accept typed characters in chat compose or when entering a slash command.
 		if len(a.input) == 0 && ev.Rune != '/' {
-			if !isChat || a.groupTab != 0 || a.chatFocus != chatCompose {
+			if !isChat || a.groupTab != 0 || (a.chatFocus != chatCompose && a.chatFocus != chatContent) {
 				return
 			}
 		}
@@ -1054,8 +1054,20 @@ func (a *App) sendChatText(ctx context.Context, text string) {
 		a.setToast(m.NoConversations, true)
 		return
 	}
-	if c.Kind != "dm" {
-		a.setToast(m.GroupReadOnly, true)
+	if c.Kind == "group" {
+		if a.client == nil {
+			a.setToast(m.ErrPrefix+"client unavailable", true)
+			return
+		}
+		cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		defer cancel()
+		if err := a.client.SendGroupMessage(cctx, c.ID, text); err != nil {
+			a.setToast(m.ErrPrefix+err.Error(), true)
+			return
+		}
+		a.refreshIM(cctx)
+		a.msgScroll = 0
+		a.setToast(pickStr(m, "群消息已发送", "Group message sent"), false)
 		return
 	}
 	if !c.Online {
@@ -1276,7 +1288,7 @@ func (a *App) Render() {
 			} else if c != nil && c.Kind == "dm" && !c.Online {
 				ph = pickStr(m, "对方离线，等待上线后可发私聊，或输入 / 命令…", "Peer offline — wait until online to DM, or type / for commands…")
 			} else if c != nil && c.Kind != "dm" {
-				ph = pickStr(m, "群聊暂支持查看、网盘与语音；选左侧在线设备可私聊，或输入 / 命令…", "Group text is view-only (use Drive/Voice or select an online peer to DM; / for commands)…")
+				ph = pickStr(m, "发送给群 "+truncate(c.Name, 16)+"… (Enter 发送，/ 命令)", "Message group "+truncate(c.Name, 16)+"… (Enter to send, / for commands)")
 			} else {
 				ph = m.ChatPlaceholder
 			}
