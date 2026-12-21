@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -301,4 +302,91 @@ func (d *Node) StartTunnelDatagrams(ctx context.Context) error {
 		return errors.New("tunnel service not active")
 	}
 	return svc.StartDatagrams(ctx)
+}
+
+// handleTunnelDialEcho is a client-side diagnostic and acceptance hook: the
+// node dials a peer through the tunnel protocol and echoes one exchange, so
+// dual-machine acceptance and UI diagnostics can exercise tunnel.Client and
+// tunnel.OpenUDPSession without embedding Go. Admin scope (default).
+func (d *Node) handleTunnelDialEcho(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		PeerID  string `json:"peer_id"`
+		Target  string `json:"target"`
+		Proto   string `json:"proto"`
+		Payload string `json:"payload"`
+	}
+	if err := onboardingJSON(w, r, &req); err != nil {
+		http.Error(w, "invalid tunnel dial-echo request", http.StatusBadRequest)
+		return
+	}
+	if req.PeerID == "" || req.Target == "" {
+		http.Error(w, "peer_id and target are required", http.StatusBadRequest)
+		return
+	}
+	proto := strings.ToLower(strings.TrimSpace(req.Proto))
+	if proto == "" {
+		proto = "tcp"
+	}
+	d.privateMu.Lock()
+	pmux := d.privateMux
+	fabric := d.fabric
+	d.privateMu.Unlock()
+	if pmux == nil {
+		http.Error(w, "tunnel dial requires an active private network", http.StatusConflict)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	switch proto {
+	case "tcp":
+		stream, err := tunnel.Client(ctx, pmux, req.PeerID, req.Target)
+		if err != nil {
+			http.Error(w, "tunnel dial: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer stream.Close()
+		if req.Payload != "" {
+			if _, err := stream.Write([]byte(req.Payload + "\n")); err != nil {
+				http.Error(w, "tunnel write: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+		}
+		line, err := bufio.NewReader(stream).ReadString('\n')
+		if err != nil && line == "" {
+			http.Error(w, "tunnel read: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "proto": "tcp", "echo": line, "echo_bytes": len(line)})
+	case "udp":
+		dt, ok := fabric.(transport.DatagramTransport)
+		if !ok {
+			http.Error(w, "datagram transport unavailable on this fabric", http.StatusNotImplemented)
+			return
+		}
+		sess, err := tunnel.OpenUDPSession(ctx, pmux, dt, req.PeerID, req.Target, "")
+		if err != nil {
+			http.Error(w, "udp session: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer sess.Close()
+		if req.Payload != "" {
+			if err := sess.Write(ctx, []byte(req.Payload)); err != nil {
+				http.Error(w, "udp write: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+		}
+		buf := make([]byte, 65536)
+		n, _, err := sess.Read(ctx, buf)
+		if err != nil && n == 0 {
+			http.Error(w, "udp read: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "proto": "udp", "echo": string(buf[:n]), "echo_bytes": n})
+	default:
+		http.Error(w, "proto must be tcp or udp", http.StatusBadRequest)
+	}
 }

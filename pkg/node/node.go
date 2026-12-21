@@ -688,6 +688,7 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/network/revoke", d.handlePrivateRevoke)
 	mux.HandleFunc("/api/tunnel/status", d.handleTunnelStatus)
 	mux.HandleFunc("/api/tunnel/targets", d.handleTunnelTargets)
+	mux.HandleFunc("/api/tunnel/dial-echo", d.handleTunnelDialEcho)
 	mux.HandleFunc("/api/community-index", d.handleCommunityIndex)
 	mux.HandleFunc("/api/community-index/merge", d.handleCommunityMerge)
 	mux.HandleFunc("/api/chunks/", d.handleChunk)
