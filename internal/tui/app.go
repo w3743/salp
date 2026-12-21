@@ -182,6 +182,9 @@ func startEmbeddedNode() (string, func(), error) {
 	cfg.DataDir = filepath.Join(filepath.Dir(cfg.DataDir), "desktop")
 	cfg.Role = "leaf"
 	cfg.AutoPublicFabric = true
+	if !cfg.DisableAutoApplyUpdate {
+		cfg.AutoApplyUpdate = true
+	}
 	if releaseVersion != "" {
 		cfg.RunningVersion = releaseVersion
 	}
@@ -221,10 +224,16 @@ func startEmbeddedNode() (string, func(), error) {
 		_ = ln.Close()
 		return "", nil, err
 	}
+	cleanupLog, _ := desktop.RedirectLogToFile(cfg.DataDir)
 	nodeCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer func() {
+			if r := recover(); r != nil {
+				desktop.LogRecoveredPanic("node", r)
+			}
+		}()
 		_ = d.RunListener(nodeCtx, ln, nil)
 	}()
 	stop := func() {
@@ -236,6 +245,7 @@ func startEmbeddedNode() (string, func(), error) {
 		case <-done:
 		case <-time.After(2 * time.Second):
 		}
+		cleanupLog()
 	}
 	return instance.URL(), stop, nil
 }

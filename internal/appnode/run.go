@@ -184,12 +184,31 @@ func Run(mode string, args []string, embedded string) int {
 		}
 		return 0
 	}
+	if cleanupLog, logErr := desktop.RedirectLogToFile(cfg.DataDir); logErr == nil {
+		defer cleanupLog()
+	}
 	done := make(chan error, 1)
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				desktop.LogRecoveredPanic("node", r)
+				done <- fmt.Errorf("node panic: %v", r)
+				stop()
+			}
+		}()
 		done <- d.RunListener(ctx, ln, instance.Wrap)
 		stop()
 	}()
-	uiErr := runTUI(instance.URL())
+	var uiErr error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				desktop.LogRecoveredPanic("tui", r)
+				uiErr = fmt.Errorf("tui panic: %v", r)
+			}
+		}()
+		uiErr = runTUI(instance.URL())
+	}()
 	stop()
 	if err := <-done; err != nil {
 		return fail(err)

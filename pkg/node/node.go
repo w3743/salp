@@ -496,7 +496,8 @@ func (d *Node) RunListener(ctx context.Context, ln net.Listener, wrap func(http.
 	d.cleanupPreviousExecutableBackup()
 	d.startUpdateCheck(ctx)
 	err := srv.Serve(ln)
-	if errors.Is(err, http.ErrServerClosed) {
+	if err == nil || errors.Is(err, http.ErrServerClosed) {
+		d.applyPendingUpdateOnExit()
 		return nil
 	}
 	return err
