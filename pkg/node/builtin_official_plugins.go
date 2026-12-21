@@ -34,6 +34,11 @@ func buildBuiltinBundle(ident *identity.NodeIdentity, _ *mailbox.Store, rtr *rou
 	voiceSvc := voice.NewService(peerID, peerID, imSvc.GroupEpochKey)
 	driveSvc := drive.NewService(nil)
 	ledgerSvc := ledger.NewService(ledger.NewLedger())
+	if ident != nil && ident.SignPublic != "" && ident.SignPrivate != "" {
+		ledgerSvc.ConfigureAckSigner(ident.SignPublic, func(msg []byte) (string, error) {
+			return ledger.SignBytesB64(ident.SignPrivate, msg)
+		})
+	}
 	if rtr != nil {
 		rtr.RegisterQuotaHook(ledgerSvc.Ledger)
 	}
@@ -58,6 +63,11 @@ func (b *builtinBundle) configureStores(dataDir string) error {
 	}
 	if b.Drive != nil {
 		if err := b.Drive.ConfigureStore(filepath.Join(dataDir, "plugins", "drive")); err != nil {
+			return err
+		}
+	}
+	if b.Ledger != nil {
+		if err := b.Ledger.ConfigureStore(filepath.Join(dataDir, "plugins", "ledger")); err != nil {
 			return err
 		}
 	}
