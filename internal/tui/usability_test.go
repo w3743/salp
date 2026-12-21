@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -629,8 +630,8 @@ func TestModernChatUXFixes(t *testing.T) {
 	app.selIdx["chat"] = 0
 	out.Reset()
 	app.Render()
-	if !strings.Contains(out.String(), "群聊暂支持查看、网盘与语音") {
-		t.Fatalf("expected group view-only placeholder, got:\n%s", out.String())
+	if !strings.Contains(out.String(), "发送给群 公共群") {
+		t.Fatalf("expected group compose placeholder, got:\n%s", out.String())
 	}
 	app.selIdx["chat"] = 1
 	out.Reset()
@@ -774,5 +775,97 @@ func TestWholeInterfacePolish(t *testing.T) {
 		if strings.HasPrefix(ln, ansiSelBg+"▸ ") && displayWidth(ln) < 80 {
 			t.Fatalf("expected full-width selected ops row (80 cols), got %d: %q", displayWidth(ln), ln)
 		}
+	}
+}
+
+func TestInlineGroupChatComposeBox(t *testing.T) {
+	var sentGroupID, sentText string
+	var groupMsgs []IMMessage
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/settings":
+			_, _ = w.Write([]byte(`{"csrf":"tok"}`))
+		case "/api/desktop/im/groups/send":
+			var req struct {
+				GroupID string `json:"group_id"`
+				Text    string `json:"text"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			sentGroupID = req.GroupID
+			sentText = req.Text
+			groupMsgs = append(groupMsgs, IMMessage{Sender: "self-id", Text: req.Text, SentAt: 1700000100})
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/api/desktop/im/bootstrap":
+			_ = json.NewEncoder(w).Encode(IMBootstrap{
+				Self: "self-id",
+				Groups: []IMGroup{
+					{GroupID: "public", Name: "公共群", Epoch: 1, Members: []string{"self-id"}, Messages: groupMsgs},
+				},
+			})
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(srv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	app := NewApp(client, &out, LangZH)
+	app.width, app.height = 100, 28
+	app.connected = true
+	app.active = app.Registry().IndexByID("chat")
+	app.chatFocus = chatConversations
+	app.imState.Self = "self-id"
+	app.convs = []Conversation{
+		{Key: "group:public", ID: "public", Kind: "group", Name: "公共群", Epoch: 1, Online: true},
+	}
+
+	// Render shows inline compose box and send button.
+	app.Render()
+	rendered := out.String()
+	if !strings.Contains(rendered, "聊天输入") || !strings.Contains(rendered, "[发送]") {
+		t.Fatalf("expected inline compose box and [发送] button, got:\n%s", rendered)
+	}
+
+	ctx := context.Background()
+	// Click inside the compose box input area to focus chatCompose.
+	// bodyH = 28 - 6 = 22, avail = 19, composeH = 3, msgAvail = 16
+	// composeRow = 3 + 16 = 19 (body line index), terminal row = 3 + 19 + 1 = 23 (middle line).
+	sideW := app.chatSidebarWidth()
+	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseLeft, X: sideW + 8, Y: 23})
+	if app.chatFocus != chatCompose {
+		t.Fatalf("expected clicking compose box to focus chatCompose, got %v", app.chatFocus)
+	}
+
+	// Type message and send via Enter.
+	for _, r := range "你好群聊" {
+		app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: r})
+	}
+	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
+	if sentGroupID != "public" || sentText != "你好群聊" {
+		t.Fatalf("expected Enter to send group message to public, got group=%q text=%q", sentGroupID, sentText)
+	}
+	out.Reset()
+	app.Render()
+	if !strings.Contains(out.String(), "你好群聊") {
+		t.Fatalf("expected sent message bubble in rendered chat view, got:\n%s", out.String())
+	}
+
+	// Type another message and send by clicking [发送] button.
+	sentText = ""
+	for _, r := range "点击发送" {
+		app.HandleKey(ctx, KeyEvent{Kind: KeyRune, Rune: r})
+	}
+	app.Render()
+	mainW := app.width - sideW - 3
+	sendW := displayWidth("[发送]")
+	sendX := sideW + 4 + mainW - 2 - sendW
+	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseLeft, X: sendX, Y: 23})
+	if sentGroupID != "public" || sentText != "点击发送" {
+		t.Fatalf("expected clicking [发送] to send group message, got group=%q text=%q", sentGroupID, sentText)
 	}
 }

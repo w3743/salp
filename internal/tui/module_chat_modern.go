@@ -228,7 +228,7 @@ func renderModernChat(app *App, w, h int) []string {
 		case 2:
 			right = append(right, renderHeyboxVoice(app, c, mainW, avail, contentLeftCol, m)...)
 		default:
-			right = append(right, renderWeChatMessages(app, c, mainW, avail, m)...)
+			right = append(right, renderWeChatMessages(app, c, mainW, avail, contentLeftCol, m)...)
 		}
 	}
 
@@ -356,7 +356,7 @@ func renderWeChatSidebar(app *App, sideW, h int, m Messages) []string {
 	return side
 }
 
-func renderWeChatMessages(app *App, c *Conversation, mainW, avail int, m Messages) []string {
+func renderWeChatMessages(app *App, c *Conversation, mainW, avail, leftCol int, m Messages) []string {
 	var msgLines []string
 	if len(c.Messages) == 0 {
 		msgLines = append(msgLines, "", ansiMuted+centerText(m.NoMessages, mainW)+ansiReset)
@@ -439,10 +439,132 @@ func renderWeChatMessages(app *App, c *Conversation, mainW, avail int, m Message
 			}
 		}
 	}
-	app.msgScroll = min(app.msgScroll, max(0, len(msgLines)-avail))
+
+	composeH := 0
+	if avail >= 6 && mainW >= 24 {
+		composeH = 3
+	} else if avail >= 3 {
+		composeH = 1
+	}
+	msgAvail := max(1, avail-composeH)
+	app.msgScroll = min(app.msgScroll, max(0, len(msgLines)-msgAvail))
 	end := len(msgLines) - app.msgScroll
-	start := max(0, end-avail)
-	return msgLines[start:end]
+	start := max(0, end-msgAvail)
+	visible := append([]string(nil), msgLines[start:end]...)
+	if composeH == 0 {
+		return visible
+	}
+	for len(visible) < msgAvail {
+		visible = append(visible, "")
+	}
+
+	rawInput := string(app.input)
+	isSlash := strings.HasPrefix(rawInput, "/")
+	draft := ""
+	if !isSlash {
+		draft = rawInput
+	}
+	focused := app.chatFocus == chatCompose && !isSlash
+	var placeholder string
+	if c.Kind == "group" {
+		placeholder = pickStr(m, "给 "+truncate(c.Name, 14)+" 发消息… (Enter 发送)", "Message "+truncate(c.Name, 14)+"… (Enter to send)")
+	} else if c.Online {
+		placeholder = pickStr(m, "发送给 "+truncate(c.Name, 14)+"… (Enter 发送)", "Message "+truncate(c.Name, 14)+"… (Enter to send)")
+	} else {
+		placeholder = pickStr(m, "对方离线，暂不可发私聊", "Peer offline — DM unavailable")
+	}
+
+	sendLabel := pickStr(m, "[发送]", "[Send]")
+	sendW := displayWidth(sendLabel)
+	canSend := strings.TrimSpace(draft) != "" && (c.Kind == "group" || c.Online)
+	sendStyle := ansiMuted
+	if canSend {
+		sendStyle = ansiAccentBg
+	}
+
+	formatInputCell := func(cellW int) string {
+		if cellW <= 0 {
+			return ""
+		}
+		if draft == "" {
+			if focused && cellW >= 2 {
+				ph := truncate(placeholder, max(1, cellW-2))
+				return ansiAccent + "▌ " + ansiReset + ansiMuted + padRight(ph, max(0, cellW-2)) + ansiReset
+			}
+			return ansiMuted + padRight(placeholder, cellW) + ansiReset
+		}
+		if focused {
+			cur := min(max(0, app.cursor), len(app.input))
+			beforeRunes := app.input[:cur]
+			for displayWidth(string(beforeRunes))+1 > cellW && len(beforeRunes) > 0 {
+				beforeRunes = beforeRunes[1:]
+			}
+			before := string(beforeRunes)
+			rem := max(0, cellW-displayWidth(before)-1)
+			after := ""
+			if rem > 0 {
+				after = truncate(string(app.input[cur:]), rem)
+			}
+			pad := max(0, cellW-displayWidth(before)-1-displayWidth(after))
+			return before + ansiAccent + "▌" + ansiReset + after + strings.Repeat(" ", pad)
+		}
+		return padRight(draft, cellW)
+	}
+
+	focusCompose := func(_ context.Context) {
+		app.chatFocus = chatCompose
+	}
+	clickSend := func(ctx context.Context) {
+		app.chatFocus = chatCompose
+		if strings.HasPrefix(string(app.input), "/") {
+			return
+		}
+		line := strings.TrimSpace(string(app.input))
+		if line == "" {
+			return
+		}
+		app.input = nil
+		app.cursor = 0
+		app.cmdSel = 0
+		app.sendChatText(ctx, line)
+	}
+
+	composeRow := 3 + len(visible)
+	if composeH == 3 {
+		borderColor := ansiMuted
+		if focused {
+			borderColor = ansiAccent
+		}
+		title := pickStr(m, "聊天输入", "Compose")
+		topPrefix := "╭─ " + title + " "
+		fill := max(0, mainW-displayWidth(topPrefix)-1)
+		topLine := borderColor + topPrefix + strings.Repeat("─", fill) + "╮" + ansiReset
+
+		innerW := max(1, mainW-4)
+		inputAvail := max(1, innerW-sendW-1)
+		inputCell := formatInputCell(inputAvail)
+		midLine := borderColor + "│ " + ansiReset + inputCell + " " + sendStyle + sendLabel + ansiReset + borderColor + " │" + ansiReset
+		botLine := borderColor + "╰" + strings.Repeat("─", max(0, mainW-2)) + "╯" + ansiReset
+
+		app.addBodyHit(composeRow, leftCol, leftCol+mainW-1, focusCompose)
+		app.addBodyHit(composeRow+1, leftCol, leftCol+mainW-1, focusCompose)
+		app.addBodyHit(composeRow+2, leftCol, leftCol+mainW-1, focusCompose)
+		sendX1 := leftCol + 2 + inputAvail + 1
+		sendX2 := sendX1 + sendW - 1
+		app.addBodyHit(composeRow+1, sendX1, sendX2, clickSend)
+
+		visible = append(visible, topLine, midLine, botLine)
+	} else {
+		inputAvail := max(1, mainW-sendW-3)
+		inputCell := formatInputCell(inputAvail)
+		barLine := ansiBarBg + " " + inputCell + " " + sendStyle + sendLabel + ansiReset + ansiBarBg + " " + ansiReset
+		app.addBodyHit(composeRow, leftCol, leftCol+mainW-1, focusCompose)
+		sendX1 := leftCol + 1 + inputAvail + 1
+		sendX2 := sendX1 + sendW - 1
+		app.addBodyHit(composeRow, sendX1, sendX2, clickSend)
+		visible = append(visible, barLine)
+	}
+	return visible
 }
 
 func renderExplorerDrive(app *App, c *Conversation, mainW, avail, leftCol int, m Messages) []string {

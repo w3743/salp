@@ -397,6 +397,13 @@ func (c *Client) CreateGroup(ctx context.Context, name string) (string, error) {
 	return id, err
 }
 
+func (c *Client) SendGroupMessage(ctx context.Context, groupID, text string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/desktop/im/groups/send", map[string]string{
+		"group_id": groupID,
+		"text":     text,
+	}, nil)
+}
+
 type DriveFile struct {
 	FileID         string   `json:"file_id"`
 	GroupID        string   `json:"group_id,omitempty"`
