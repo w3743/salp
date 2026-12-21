@@ -229,21 +229,28 @@ func (d *Node) cleanupPreviousExecutableBackup() {
 	}
 }
 
+func (d *Node) applyPendingUpdateOnExit() {
+	if !d.cfg.AutoApplyUpdate || d.cfg.DisableAutoApplyUpdate {
+		return
+	}
+	snap := d.updateStatusSnapshot()
+	if snap.StagedPath == "" || snap.NeedsRestart {
+		return
+	}
+	applied, err := d.applyStagedUpdate()
+	if err != nil {
+		log.Printf("salp startup update: auto-apply on exit failed: %v", err)
+		return
+	}
+	log.Printf("salp startup update: auto-applied %s on exit", applied.AppliedVersion)
+}
+
 func (d *Node) startUpdateCheck(ctx context.Context) {
 	if d.startupUpdater == nil {
 		return
 	}
 	go func() {
 		autoApply := d.cfg.AutoApplyUpdate && !d.cfg.DisableAutoApplyUpdate
-		if autoApply {
-			if snap := d.updateStatusSnapshot(); snap.StagedPath != "" {
-				if applied, err := d.applyStagedUpdate(); err != nil {
-					log.Printf("salp startup update: auto-apply pre-staged failed: %v", err)
-				} else {
-					log.Printf("salp startup update: auto-applied %s (active on next launch)", applied.AppliedVersion)
-				}
-			}
-		}
 		checkCtx, cancel := context.WithTimeout(ctx, 150*time.Second)
 		defer cancel()
 		st, err := d.checkAndStageUpdate(checkCtx)
@@ -252,11 +259,7 @@ func (d *Node) startUpdateCheck(ctx context.Context) {
 		}
 		if st.StagedVersion != "" && st.StagedPath != "" {
 			if autoApply {
-				if applied, err := d.applyStagedUpdate(); err != nil {
-					log.Printf("salp startup update: verified %s staged at %s (auto-apply failed: %v)", st.StagedVersion, st.StagedPath, err)
-				} else {
-					log.Printf("salp startup update: auto-applied %s (active on next launch)", applied.AppliedVersion)
-				}
+				log.Printf("salp startup update: verified %s staged at %s (will auto-apply on exit)", st.StagedVersion, st.StagedPath)
 			} else {
 				log.Printf("salp startup update: verified %s staged at %s", st.StagedVersion, st.StagedPath)
 			}

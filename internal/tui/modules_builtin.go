@@ -596,7 +596,7 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 			msg := pickStr(m, fmt.Sprintf("已自动更新至 %s，下次打开生效", ver), fmt.Sprintf("Update %s applied — restart Salp to activate", ver))
 			lines = append(lines, ansiGreen+ansiBold+"  "+truncate(msg, max(10, w-4))+ansiReset)
 		} else if u.StagedVersion != "" {
-			msg := pickStr(m, fmt.Sprintf("发现已校验更新 %s，可在“运维”页应用", u.StagedVersion), fmt.Sprintf("Verified update %s staged — apply in Ops", u.StagedVersion))
+			msg := pickStr(m, fmt.Sprintf("发现已校验更新 %s，退出时自动更新或可在“运维”页立即应用", u.StagedVersion), fmt.Sprintf("Verified update %s staged — auto-applies on exit or apply in Ops", u.StagedVersion))
 			lines = append(lines, ansiYellow+ansiBold+"  "+truncate(msg, max(10, w-4))+ansiReset)
 		}
 	}
@@ -1544,7 +1544,7 @@ func formatUpdateSummary(version string, u *UpdateStatus, m Messages, maxW int) 
 		}
 		return ansiGreen + truncate(label, maxW) + ansiReset
 	case u.StagedVersion != "":
-		label := fmt.Sprintf("%s → %s (%s)", cur, u.StagedVersion, pickStr(m, "已暂存，请选择「应用更新」", "staged, apply in Ops"))
+		label := fmt.Sprintf("%s → %s (%s)", cur, u.StagedVersion, pickStr(m, "已暂存，退出时自动更新或点「应用更新」", "staged; auto-applies on exit or Apply"))
 		return ansiYellow + truncate(label, maxW) + ansiReset
 	case u.Checking:
 		return ansiAccent + truncate(fmt.Sprintf("%s · %s", cur, pickStr(m, "检查中…", "checking…")), maxW) + ansiReset
