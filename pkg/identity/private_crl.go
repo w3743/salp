@@ -105,5 +105,6 @@ func (t *TrustStore) ApplyPrivateCRL(c PrivateCRL) {
 	defer t.mu.Unlock()
 	for _, key := range c.Keys {
 		t.revokedPeers[base64.RawURLEncoding.EncodeToString(key[:])] = struct{}{}
+		t.revokedPeers[PeerIDFromPublic(key[:])] = struct{}{}
 	}
 }

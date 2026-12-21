@@ -33,8 +33,32 @@ type privateCRL struct {
 	trust      *identity.TrustStore
 	snapshot   identity.PrivateCRL
 	raw        []byte
+	onRevoke   []func(peerID string)
 	cancelSync context.CancelFunc
 	syncDone   chan struct{}
+}
+
+func (c *privateCRL) addOnRevoke(fn func(peerID string)) {
+	if c == nil || fn == nil {
+		return
+	}
+	c.mu.Lock()
+	c.onRevoke = append(c.onRevoke, fn)
+	c.mu.Unlock()
+}
+
+func (c *privateCRL) notifyRevoked(peerIDs []string) {
+	if c == nil || len(peerIDs) == 0 {
+		return
+	}
+	c.mu.Lock()
+	cbs := slices.Clone(c.onRevoke)
+	c.mu.Unlock()
+	for _, id := range peerIDs {
+		for _, fn := range cbs {
+			fn(id)
+		}
+	}
 }
 
 func (d *Node) openPrivateCRL(n privateNetwork, root ed25519.PublicKey, trust *identity.TrustStore) (*privateCRL, error) {
@@ -82,27 +106,40 @@ func (d *Node) openPrivateCRL(n privateNetwork, root ed25519.PublicKey, trust *i
 
 // applyLocked installs an authenticated full snapshot after a durable atomic
 // replacement. A crash after replacing the file is recovered at the next open.
+// It returns newly revoked peer IDs so callers can notify listeners after
+// releasing c.mu.
 func (c *privateCRL) applyLocked(raw []byte) error {
+	_, err := c.applyLockedDiff(raw)
+	return err
+}
+
+func (c *privateCRL) applyLockedDiff(raw []byte) ([]string, error) {
 	next, err := identity.VerifyPrivateCRL(raw, c.network, c.root)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if next.Contains(c.owner) {
-		return errors.New("private CRL cannot revoke the network owner")
+		return nil, errors.New("private CRL cannot revoke the network owner")
 	}
 	if bytes.Equal(raw, c.raw) {
-		return nil
+		return nil, nil
 	}
 	if next.Sequence < c.snapshot.Sequence || (next.Sequence == c.snapshot.Sequence && len(c.raw) != 0) ||
 		!next.Includes(c.snapshot) {
-		return errors.New("private CRL rollback, conflicting sequence or missing previous keys")
+		return nil, errors.New("private CRL rollback, conflicting sequence or missing previous keys")
 	}
 	if err := sealer.AtomicWriteFile(c.path, raw, 0o600); err != nil {
-		return err
+		return nil, err
+	}
+	var added []string
+	for _, key := range next.Keys {
+		if !c.snapshot.Contains(key) {
+			added = append(added, identity.PeerIDFromPublic(key[:]))
+		}
 	}
 	c.snapshot, c.raw = next, slices.Clone(raw)
 	c.trust.ApplyPrivateCRL(next)
-	return nil
+	return added, nil
 }
 
 func (c *privateCRL) revokedDevice(code string) bool {
@@ -121,21 +158,31 @@ func (c *privateCRL) revokedDevice(code string) bool {
 
 func (c *privateCRL) revoke(key [ed25519.PublicKeySize]byte, seed []byte) (uint64, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if len(seed) != ed25519.SeedSize || key == c.owner {
-		return c.snapshot.Sequence, errors.New("only the owner can revoke a different device")
+		seq := c.snapshot.Sequence
+		c.mu.Unlock()
+		return seq, errors.New("only the owner can revoke a different device")
 	}
 	if c.snapshot.Contains(key) {
-		return c.snapshot.Sequence, nil
+		seq := c.snapshot.Sequence
+		c.mu.Unlock()
+		return seq, nil
 	}
 	issuer := ed25519.NewKeyFromSeed(seed)
 	defer clear(issuer)
 	next := identity.PrivateCRL{Sequence: c.snapshot.Sequence + 1, Keys: append(slices.Clone(c.snapshot.Keys), key)}
 	raw, err := identity.SignPrivateCRL(c.network, next, issuer)
 	if err != nil {
-		return c.snapshot.Sequence, err
+		seq := c.snapshot.Sequence
+		c.mu.Unlock()
+		return seq, err
 	}
-	return next.Sequence, c.applyLocked(raw)
+	added, err := c.applyLockedDiff(raw)
+	c.mu.Unlock()
+	if err == nil && len(added) > 0 {
+		c.notifyRevoked(added)
+	}
+	return next.Sequence, err
 }
 
 func (c *privateCRL) register(m transport.StreamMux, owner bool) error {
@@ -186,11 +233,16 @@ func (c *privateCRL) sync(ctx context.Context, m transport.StreamMux) error {
 		return err
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
 		return err
 	}
-	return c.applyLocked(raw)
+	added, err := c.applyLockedDiff(raw)
+	c.mu.Unlock()
+	if err == nil && len(added) > 0 {
+		c.notifyRevoked(added)
+	}
+	return err
 }
 
 // startSync runs only for installed guest profiles and pins the signed owner
