@@ -96,7 +96,21 @@ func Install(sourceExe string) (Result, error) {
 	}, nil
 }
 
-// Uninstall removes the globally installed binary (and update backup files) and
+func removeInstalledArtifacts(target string) (bool, error) {
+	removed := false
+	for _, p := range []string{target, target + ".old", target + ".prev", target + ".tmp"} {
+		if err := os.Remove(p); err == nil {
+			if p == target {
+				removed = true
+			}
+		} else if !errors.Is(err, os.ErrNotExist) && p == target {
+			return false, err
+		}
+	}
+	return removed, nil
+}
+
+// Uninstall removes the globally installed binary (and update backup/temp files) and
 // removes InstallDir from the user's PATH.
 func Uninstall() (UninstallResult, error) {
 	target, err := TargetPath()
@@ -104,15 +118,9 @@ func Uninstall() (UninstallResult, error) {
 		return UninstallResult{}, err
 	}
 	binDir := filepath.Dir(target)
-	removed := false
-	for _, p := range []string{target, target + ".old", target + ".prev"} {
-		if err := os.Remove(p); err == nil {
-			if p == target {
-				removed = true
-			}
-		} else if !errors.Is(err, os.ErrNotExist) && p == target {
-			return UninstallResult{RemovedPath: target, BinDir: binDir}, err
-		}
+	removed, err := removeInstalledArtifacts(target)
+	if err != nil {
+		return UninstallResult{RemovedPath: target, BinDir: binDir}, err
 	}
 	pathUpdated, err := removeDirFromUserPath(binDir)
 	if err != nil {

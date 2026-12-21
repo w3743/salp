@@ -616,19 +616,28 @@ func (m *Manager) Get(pluginID string) (*pb.PluginRecord, bool) {
 	return rec, ok
 }
 
-// EnablePlugin marks a plugin enabled or disabled.
+// EnablePlugin marks a plugin enabled or disabled. Disabling immediately
+// unregisters the plugin's active protocol handlers from the host mux.
 func (m *Manager) EnablePlugin(pluginID string, enabled bool) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	rec, ok := m.records[pluginID]
 	if !ok {
+		m.mu.Unlock()
 		return fmt.Errorf("pluginhost: plugin %q not installed", pluginID)
 	}
 	rec.Enabled = enabled
 	if !enabled {
 		delete(m.started, pluginID)
 	}
-	return m.persistLocked()
+	err := m.persistLocked()
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		m.unregisterPluginProtocols(pluginID)
+	}
+	return nil
 }
 
 // RemovePlugin stops and deletes an installed plugin and revokes its grants.

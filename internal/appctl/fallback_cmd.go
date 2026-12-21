@@ -223,6 +223,11 @@ func fallbackSignMirror(args []string) error {
 		return err
 	}
 	var privs []ed25519.PrivateKey
+	defer func() {
+		for _, p := range privs {
+			clear(p)
+		}
+	}()
 	for _, k := range keys {
 		priv, err := parseEd25519Seed(k)
 		if err != nil {

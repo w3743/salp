@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/w3743/salp/pkg/routing"
@@ -91,7 +92,13 @@ func (l *Ledger) Quote(flowType routing.FlowType, bytes int64) int64 {
 	if price <= 0 {
 		return 0
 	}
-	mib := (bytes + bytesPerMiB - 1) / bytesPerMiB
+	mib := bytes / bytesPerMiB
+	if bytes%bytesPerMiB != 0 {
+		mib++
+	}
+	if mib > math.MaxInt64/price {
+		return math.MaxInt64
+	}
 	return price * mib
 }
 
@@ -110,6 +117,9 @@ func (l *Ledger) Refund(peerID string, flowType routing.FlowType, bytes int64) {
 func (l *Ledger) Allow(ctx context.Context, flowType routing.FlowType, peerID string, bytes int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if bytes < 0 {
+		return fmt.Errorf("ledger: negative quota request %d", bytes)
 	}
 	cost := l.Quote(flowType, bytes)
 	if cost == 0 {

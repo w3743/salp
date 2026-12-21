@@ -72,3 +72,20 @@ func TestRevocationStoreGossipSync(t *testing.T) {
 		t.Fatal("synced revocation not applied to trust store")
 	}
 }
+
+func TestVerifyPublisherRevocationZeroNowAndTamper(t *testing.T) {
+	rec, rootPub := makeRevocation(t)
+	trust := identity.NewTrustStore(rootPub)
+
+	// Passing zero time.Time{} resolves now before verifying AdmissionCert.
+	if err := VerifyPublisherRevocation(rec, trust, time.Time{}); err != nil {
+		t.Fatalf("expected valid revocation with zero now, got %v", err)
+	}
+
+	// Tampered timestamp fails signature check.
+	bad := *rec
+	bad.TimestampUnix = time.Now().Add(48 * time.Hour).Unix()
+	if err := VerifyPublisherRevocation(&bad, trust, time.Now()); err == nil {
+		t.Fatal("expected tampered timestamp to fail verification")
+	}
+}

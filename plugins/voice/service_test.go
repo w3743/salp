@@ -88,3 +88,50 @@ func TestServiceVoiceStreamAndHTTP(t *testing.T) {
 		t.Fatalf("expected room-2 empty after leave, got %+v", svc.RoomView("room-2"))
 	}
 }
+
+func TestVoiceIngestRejectsServerMutedSender(t *testing.T) {
+	roomKey := []byte("0123456789abcdef0123456789abcdef")
+	svc := NewService("alice-pub", "Alice", func(groupID string, epoch uint64) ([]byte, bool) {
+		if groupID == "room-m" && epoch == 1 {
+			return roomKey, true
+		}
+		return nil, false
+	})
+	svc.Join("room-m", "alice-pub", "Alice", "owner")
+	svc.Join("room-m", "bob-pub", "Bob", "member")
+	if err := svc.SetMute("room-m", "owner", "bob-pub", true, true); err != nil {
+		t.Fatalf("server-mute bob: %v", err)
+	}
+
+	padded, bucket, err := PadCBR("audio/ogg", []byte("bob-audio"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Now().Unix()
+	ct, err := SealPayload(roomKey, "room-m", 1, 1, "bob-pub", ts, padded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := VoiceFrame{
+		Seq: 1, GroupID: "room-m", SenderPub: "bob-pub", SenderName: "Bob",
+		KeyEpoch: 1, CipherB64: ct, BucketSize: bucket, Timestamp: ts,
+	}
+
+	if _, err := svc.IngestFrame(frame); err == nil {
+		t.Fatal("expected server-muted sender frame to be rejected")
+	}
+	if svc.RoomView("room-m").LatestSeq != 0 {
+		t.Fatalf("expected room latestSeq to remain 0, got %d", svc.RoomView("room-m").LatestSeq)
+	}
+
+	// Unmute allows bob's frame through.
+	if err := svc.SetMute("room-m", "owner", "bob-pub", false, true); err != nil {
+		t.Fatalf("unmute bob: %v", err)
+	}
+	if _, err := svc.IngestFrame(frame); err != nil {
+		t.Fatalf("expected unmuted sender frame to succeed, got %v", err)
+	}
+	if svc.RoomView("room-m").LatestSeq != 1 {
+		t.Fatalf("expected room latestSeq=1 after unmute, got %d", svc.RoomView("room-m").LatestSeq)
+	}
+}

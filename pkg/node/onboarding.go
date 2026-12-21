@@ -89,6 +89,7 @@ func pairingCode(n *identity.NodeIdentity) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer clear(priv)
 	p := pairingDevice{Signing: n.SignPublic, Encryption: n.X25519Public}
 	p.Signature = ed25519.Sign(priv, deviceMessage(p))
 	raw, err := json.Marshal(p)
@@ -416,6 +417,8 @@ func (d *Node) handlePrivateNetwork(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/api/network/fabric":
 		d.configureDesktopFabric(w, r)
+	case "/api/network/autolisten":
+		d.configureDesktopAutoListen(w, r)
 	case "/api/network/device":
 		code, err := pairingCode(d.ident)
 		if err != nil {

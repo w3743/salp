@@ -222,6 +222,10 @@ func fabricAddr(s string) (netip.Addr, error) {
 }
 
 func (cfg Config) sharedFabricConfig() (transport.GlobalMeshConfig, error) {
+	return cfg.sharedFabricConfigWithPort(DefaultAutoListenPorts[0])
+}
+
+func (cfg Config) sharedFabricConfigWithPort(listenPort uint16) (transport.GlobalMeshConfig, error) {
 	if cfg.NetworkName != "" || cfg.NetworkSecret != "" || cfg.AdmissionCertFile != "" {
 		return transport.GlobalMeshConfig{}, errors.New("shared fabric cannot be combined with a manually configured overlay")
 	}
@@ -236,6 +240,9 @@ func (cfg Config) sharedFabricConfig() (transport.GlobalMeshConfig, error) {
 	if err != nil {
 		return transport.GlobalMeshConfig{}, err
 	}
+	if cfg.SharedFabricListen && listenPort == 0 {
+		return transport.GlobalMeshConfig{}, errors.New("shared fabric requires a non-zero listen port")
+	}
 	encryption := true
 	fabric := transport.GlobalMeshConfig{
 		NetworkName: sharedFabricName, Encryption: &encryption,
@@ -243,7 +250,7 @@ func (cfg Config) sharedFabricConfig() (transport.GlobalMeshConfig, error) {
 		Peers: peers,
 	}
 	if cfg.SharedFabricListen {
-		fabric.Listeners = []string{"tcp://0.0.0.0:11010"}
+		fabric.Listeners = []string{"tcp://0.0.0.0:" + strconv.Itoa(int(listenPort))}
 	}
 	return fabric, nil
 }

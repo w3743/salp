@@ -1,5 +1,18 @@
-# Salp terminal chat
+# 消息、网盘与语音
 
-Launch `salp tui` and select the Groups tab. Local group creation and the offline messaging API use the same local node as the TUI. Choose a real peer for offline direct messages; delivery depends on an available mailbox and an authenticated private path. Creating a local group alone does not synchronize membership across devices.
+从 `salp` 进入群组界面，选择会话，再切换消息、网盘或语音。建议先按[私网指南](PRIVATE_NETWORK_SETUP.md)让两台测试机完成认证。开发构建要启用 `builtin_official_plugins`。
 
-There is no embedded desktop chat website. Plugin-hosted sites served through Salp's separate gateway are not the desktop interface.
+| 功能 | 怎么验证 | 如何判断结果 |
+| --- | --- | --- |
+| 消息 | A、B 互发带编号的不同消息，重启并检查历史 | 以接收方实际可见为准。创建本地群组不会自动同步所有成员 |
+| 离线私信 | 配置可达信箱与联系人，B 离线，A 投递后退出，B 上线拉取 | 分开记录中继受理、收件端可见和去重结果。配置要求见[安全策略](../SECURITY.md) |
+| 网盘 | 上传测试文件，观察另一端目录，下载后比对 SHA-256，再重启文件持有端 | 本版文件表和分片位于服务进程内存。副本计划不能证明远端保存成功，勿删除原件 |
+| 语音 | 检查两端房间、成员和实际收发音频 | 单独记录加入房间与双向可听结果。当前内置服务的群密钥回调仍待接入 |
+
+## 给开发者的复测样本
+
+建议先使用 3 MiB 随机文件。它覆盖多个默认 1 MiB 分片，也能留在现有上传请求大小限制内。当前[终端客户端](../internal/tui/client.go)整文件读取并进行 Base64 编码，[网盘 HTTP 接口](../plugins/drive/service.go)限制读取 8 MiB 的 JSON 请求体，因此原始文件上限低于 6 MiB。大文件需另做流式接口。
+
+用 `Get-FileHash -Algorithm SHA256 -LiteralPath ./sample.bin`（Windows）、`sha256sum ./sample.bin`（Linux）或 `shasum -a 256 ./sample.bin`（macOS）分别核对两端内容。下载请指定全新文件名，避免覆盖已有文件。记录首次下载、重启后再次下载和未授权访问三项结果。
+
+分片能通过网络取回，只证明该分片可读。完整验收还要求另一端能找到正确的文件名、群组、顺序与大小，并且能从终端重新下载。

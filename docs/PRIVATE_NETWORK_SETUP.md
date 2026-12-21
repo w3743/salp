@@ -1,111 +1,59 @@
-# Private network setup
+# 两台设备建立私网
 
-New private networks are created on the shared Salp fabric. Configure the
-fabric on both desktop profiles as described below before creating a private
-network. On the owner device, run `salp tui`, open **网络**, and select **创建私群**.
+适用基线为 Salp v0.0.6。A 是所有者，B 是加入者。请先确认两端使用独立的测试身份与目录，系统时钟准确。现有私网不会自动切换。不要覆盖旧配置、密封文件或已有身份。
 
-1. On the new device, copy **生成设备码** to the owner over a trusted channel.
-   The device code contains public keys only.
-2. The owner pastes the device code and generates a device-bound invitation.
-   Keep the owner reachable on the shared fabric. Do not expose either
-   device's management HTTP port.
-3. Paste the **SALP-PRIVATE1** invitation and select **加入私群**. No JSON
-   editing or restart is needed. Use **探测连通** to separately
-   confirm authenticated connectivity.
+## 选择传输方式
 
-The owner signing key and network settings are sealed together. Import is
-bound to the target device, encrypted to its X25519 key, and signed by the
-network root. The member certificate is also bound to that device's Ed25519
-key. An imported private root does not become a plugin or software-update
-root. Handle invitations privately and confirm the owner before joining a
-new network. The import window is 24 hours, and members have 30-day
-certificates. A profile cannot silently switch networks; use a different
-data directory for a separate network. Renewal and unattended re-enrollment
-are not part of this setup.
+**日常体验**　两端直接运行 `salp`。默认桌面配置会派生虚拟地址并尝试[内置公共中继](../pkg/node/shared_fabric.go)。公共中继的可用性没有保证，运营者仍可能看到连接时间、地址等元数据。要改用指定中继，在首次建网前进入「网络 → 更改公共网络」，填写最多 5 个逗号分隔的带端口地址，支持 `tcp://`、`udp://`、`ws://` 和 `wss://`。已手动配置或已加入时该入口受限。
 
-This flow is for an invite-only private network, not the public enrollment
-service. Existing standalone private-network profiles must be recreated; do not overwrite their data directories.
-INV3/INV4 can still be parsed with the existing dry-run API, but parsing
-does not enroll the device. An agent's network scope can preview an
-invitation; actual import requires the local desktop terminal or an admin
-credential.
+**无公网对照实验**　用下面的显式配置替代默认启动。两机在同一允许互访的 IPv4 子网中，断开公网，保留局域网。A 需要能独占 TCP 11010。监听会绑定全部 IPv4 接口，只在受控测试网络运行，禁止将本机管理接口开放给对端。
 
-CI exercises distinct private memberships over the same EasyTier fabric and verifies a
-channel-bound, mutually authenticated probe before and after restarting the
-guest. It does not replace a test on two Windows devices behind different
-routers.
-
-## Across routers: use the shared Salp fabric
-
-Before creating or joining a network on **both** desktops, open
-**运维 → 更改公共网络**. Enter comma-separated URIs, up to five (`tcp://`, `udp://`, `ws://` or `wss://` with a port).
-Use a common, reachable relay, preferably two or three independently
-operated relays for redundancy. Salp tries direct P2P when possible; EasyTier
-chooses routes, not the order of the text field. An unavailable relay does
-not by itself tell you whether your authenticated private peer is reachable:
-use the separate connection test after enrollment. A broken stream must
-reconnect; failover does not migrate an existing TCP stream.
-
-A public or self-hosted relay connects devices to the same EasyTier fabric.
-Salp does not launch a separate EasyTier mesh for each private network on
-this fabric. EasyTier encryption is enabled; private membership and service
-access are separately enforced by the private admission root and mutual TLS.
-No third-party relay is selected by default. Relay operators and network
-observers can still see connection metadata.
-
-Choose a different virtual IPv4 for each participating device.
-This is a small-network convenience, not a globally coordinated allocation
-service. The node stores relay settings sealed to the local profile and
-restores them before private admission. Existing standalone LAN profiles are not converted in place.
-
-### Headless and explicit setup
-
-A profile with `shared_fabric_ipv4` starts one EasyTier transport on the
-`salp-public-v1` rendezvous network, even before it joins a private network.
-Members of different private networks can have overlay reachability without
-being able to use one another's services. Each private profile retains its own
-admission root, mutual TLS and recipient-bound invitations. An invitation
-contains the owner's signed virtual endpoint, not bootstrap addresses or a
-transport secret.
-
-For a headless seed or explicit configuration, assign a unique address in `100.64.0.0/10`. Example seed profile
-(expose TCP 11010 only on the intended network):
+1. 在各自仓库之外新建空的测试工作目录。从该目录启动命令，重启时继续使用同一个目录。退出可能冲突的本机测试节点。不要停止其他应用或改写原有配置。
+2. A 把以下内容存为 `owner.json`。文件采用 UTF-8 无 BOM。
 
 ```json
-{"shared_fabric_ipv4":"100.64.71.1","shared_fabric_listen":true}
+{
+  "role": "leaf",
+  "data_dir": "./owner-data",
+  "shared_fabric_ipv4": "100.64.71.2",
+  "shared_fabric_listen": true,
+  "disable_startup_update": true
+}
 ```
 
-Example desktop profile:
+3. B 把以下内容存为 `guest.json`，将 `192.0.2.10` 换成 A 的真实局域网 IPv4。两端虚拟地址必须不同。邀请中携带的虚拟端点不能用作物理引导地址。
 
 ```json
-{"shared_fabric_ipv4":"100.64.71.2","peers":["tcp://192.0.2.10:11010"]}
+{
+  "role": "leaf",
+  "data_dir": "./guest-data",
+  "shared_fabric_ipv4": "100.64.71.3",
+  "peers": ["tcp://192.0.2.10:11010"],
+  "disable_startup_update": true
+}
 ```
 
-Replace the documentation IP above with your own reachable seed. All
-participants use the same transport network. Configure seed addresses locally;
-do not accept arbitrary discovery addresses from an invitation. On a configured
-desktop, create a private network or import a shared-fabric invitation normally.
+4. A 运行 `salp desktop --config ./owner.json`，B 运行 `salp desktop --config ./guest.json`。如需保留现有全局命令，在测试进程环境设置 `SALP_NO_SELF_INSTALL=1` 并以绝对路径调用测试程序。若 8848 已被占用，可在对应命令后追加 `--api-port 18848`。
 
-This preview does not charge for EasyTier transit or introduce any new debit
-rule. It does not deploy a public seed, coordinate virtual addresses
-globally, or support multiple private memberships per profile.
+## 加入与验证
 
-## Revoke a member device
+| 操作方 | 在「网络」页执行 | 预期 |
+| --- | --- | --- |
+| A | 选择「创建私群」并命名 | 成为私网所有者 |
+| B | 选择「生成设备码」，通过可信渠道交给 A | A 能核对目标设备 |
+| A | 核对后选择「生成邀请码」，输入 B 的设备码，私下发给 B | 得到绑定 B 的 `SALP-PRIVATE1` 邀请 |
+| B | 选择「加入私群」，粘贴邀请 | 本地导入成员身份 |
+| B | 保持 A 在线，选择「探测连通」 | 结果中 `connected` 为 `true`，并返回 `latency_ms` |
+| B | 原目录重新启动，再次探测 | 无需重新邀请 |
 
-The owner can paste a signed device code under **撤销设备**. The owner
-persists a root-signed, monotonically versioned list, and rejects subsequent
-mutual-TLS handshakes for that device. Guests pull and persist the latest
-list from the pinned owner. A guest that cannot contact the owner can only
-enforce its last verified list; existing streams are not forcibly closed.
-Revocation is permanent for that key. The first version caps the list at
-4,096 revoked keys and does not prune old entries.
+「网络探测完成」只代表请求已结束。请查看输出中的 `connected`。若值为 `false`，记录 `stage`。其中 `overlay_or_admission` 表示传输或成员准入阶段失败，先核对引导和私网身份。若为 `signed_probe`，表示流已打开但签名探测失败，需核验对端身份和探测记录。以[探测实现](../pkg/node/onboarding.go)为准。
 
-## Verification boundaries
+邀请可在签发后 24 小时内导入，访客成员证书有效期 30 天。所有者证书为 365 天。当前流程不含自动续期。探测由已加入的访客发起，在所有者上调用会被拒绝。只有所有者可以签发邀请。设备码、邀请和身份文件请勿放入公开日志。
 
-A real EasyTier integration test exercises isolated private admission and
-reconnection through a separate seed, including a second seed and
-ciphertext mailbox Put/Pull/Ack after loss of the initial seed. It runs with
-direct paths disabled to isolate the relay path. This is separate from the
-manual acceptance test on two Windows hosts behind different routers:
-verify terminal startup, authenticated join, cross-NAT
-direct or relayed connectivity, and retries for offline exchange on relay loss.
+## 撤销与常见问题
+
+- **撤销设备**　所有者本机的 `POST /api/network/revoke` 处理设备撤销。按[节点实现](../pkg/node/private_crl.go)要求提供 `device_code` 和本机授权。不要混用账户设备吊销、Agent 令牌撤销和私网成员撤销。当前撤销对该设备密钥永久生效，列表上限 4096 项。只用可弃测试身份验证。
+- **撤销后的连接**　所有者拒绝该身份的新握手。其他成员从已固定身份的所有者同步撤销列表，离线时只能使用上次验证的版本。已有连接不会被强制关闭。
+- **能看到设备但无法加入**　依次检查 A 是否真正监听、B 使用的物理地址和端口、无线客户端隔离、两端虚拟地址和邀请绑定。公共群发现只显示候选。
+- **跨路由器**　两端需有共同可达的传输路径。中继故障后可能需要重建连接，现有 TCP 流不会自动迁移。
+- **验收记录**　按[首张任务卡](ROADMAP.md)交换角色复测。免填网络参数的流程见[局域网改造计划](LAN_ONBOARDING_PLAN.md)。

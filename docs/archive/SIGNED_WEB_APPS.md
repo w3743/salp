@@ -1,5 +1,7 @@
 # Signed static Web apps (phase one)
 
+> 历史快照。文件路径、功能与测试记录仅适用于当时的实现。当前版本请查阅[项目状态](../STATUS.md)。
+
 > Historical desktop feature. The terminal-only Salp client does not install or serve these browser apps. Package tooling remains available; existing profile files are not deleted.
 
 An independently packaged page can be installed from **插件与应用 → 管理签名 Web 应用** in a local Salp desktop profile. Download the package outside Salp and obtain the publisher's Ed25519 public key from a trusted separate channel. Select the package, paste the public key and install. The page appears in the app list after verification; uninstall removes it and its local URL no longer opens. The same desktop profile retains its installed apps across restarts.

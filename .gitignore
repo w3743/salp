@@ -20,6 +20,8 @@
 /out/
 /release/
 /mirror-site/
+/salp
+/salp-host
 /salpd
 /salpctl
 /salpctl-host
@@ -30,6 +32,7 @@
 
 # 历史快照（体量大，保留在磁盘，不进入版本库）
 /归档/
+/pioneer-hub/
 
 # 运行时、数据库、测试覆盖率与生成物
 /rtk/
@@ -44,9 +47,9 @@
 coverage.*
 
 # 本地/生产内置组网与固定网络配置及密钥（含私网地址、network_secret 或私钥，严禁提交）
-/mesh.json
-/mesh.*.json
-/fixed-network.json
+mesh.json
+mesh.*.json
+fixed-network.json
 .env
 .env.*
 *.key
@@ -55,5 +58,6 @@ coverage.*
 # 编辑器与系统文件
 .DS_Store
 Thumbs.db
+.serena/
 .idea/
 .vscode/

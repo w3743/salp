@@ -108,7 +108,7 @@ func (*chatModule) Actions(app *App) []Action {
 				}
 				sel := files[app.driveSel]
 				dest := strings.Trim(v["dest"], `"'`)
-				if _, err := app.client.DriveDownload(ctx, sel.FileID, dest); err != nil {
+				if _, err := app.client.DriveDownloadInGroup(ctx, sel.GroupID, sel.FileID, dest); err != nil {
 					return err
 				}
 				app.setToast(pickStr(app.lang.Catalog(), "已下载："+dest, "Downloaded: "+dest), false)
@@ -331,6 +331,9 @@ func (*networkModule) Refresh(ctx context.Context, app *App) {
 	} else {
 		app.connected = false
 	}
+	if np, err := app.client.NetworkPath(ctx); err == nil {
+		app.networkPath = np
+	}
 }
 
 func (nm *networkModule) menuActions(app *App) []Action {
@@ -500,6 +503,30 @@ func (nm *networkModule) Actions(app *App) []Action {
 	return acts
 }
 
+func formatNetworkPathLine(np NetworkPathStatus, m Messages) string {
+	var label string
+	switch np.Mode {
+	case "direct":
+		label = pickStr(m, "直连", "direct")
+	case "relay":
+		if np.IsPrimary {
+			label = pickStr(m, "中继(主)", "relay (primary)")
+		} else {
+			label = pickStr(m, "中继(备)", "relay (backup)")
+		}
+	default:
+		label = pickStr(m, "离线", "offline")
+	}
+	out := pickStr(m, "当前路径：", "Path: ") + label
+	if np.ActiveAddr != "" {
+		out += " · " + np.ActiveAddr
+	}
+	if np.ListenPort > 0 {
+		out += fmt.Sprintf(" · :%d", np.ListenPort)
+	}
+	return out
+}
+
 func (nm *networkModule) Render(app *App, w, h int) []string {
 	m := app.lang.Catalog()
 	peer := app.status.PeerID
@@ -576,6 +603,9 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 	if app.status.NetworkStartFailed && app.status.NetworkStartFailure != "" {
 		lines = append(lines, "", ansiRed+"  "+app.status.NetworkStartFailure+ansiReset)
 	}
+	if app.networkPath.Mode != "" {
+		lines = append(lines, "  "+formatNetworkPathLine(app.networkPath, m))
+	}
 
 	// Joined devices list (local node + discovered public peers + group members)
 	type deviceEntry struct {
@@ -589,6 +619,9 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 		tag := m.DeviceSelfTag
 		if app.status.FabricIPv4 != "" {
 			tag += " · " + app.status.FabricIPv4
+		}
+		if app.status.FabricListenPort > 0 {
+			tag += fmt.Sprintf(" · :%d", app.status.FabricListenPort)
 		}
 		devices = append(devices, deviceEntry{id: peer, tag: tag, online: true})
 		seenDev[peer] = true

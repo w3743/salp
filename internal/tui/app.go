@@ -98,6 +98,7 @@ type App struct {
 	balances         map[string]int64
 	traffic          map[string]any
 	netgrade         map[string]any
+	networkPath      NetworkPathStatus
 	tokens           []TokenInfo
 	account          AccountStatus
 	lastRecoveryCode string

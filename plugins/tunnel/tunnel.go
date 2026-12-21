@@ -80,6 +80,7 @@ func (s *Service) HandleStream(ctx context.Context, stream transport.Stream) err
 		_ = writeResponse(stream, response{OK: false, Error: "admission denied"})
 		return errors.New("tunnel: peer not admitted")
 	}
+	_ = stream.SetDeadline(time.Now().Add(15 * time.Second))
 	r := bufio.NewReaderSize(stream, 4096)
 	line, err := r.ReadSlice('\n')
 	if err != nil {
@@ -108,6 +109,7 @@ func (s *Service) HandleStream(ctx context.Context, stream transport.Stream) err
 	if err := writeResponse(stream, response{OK: true}); err != nil {
 		return err
 	}
+	_ = stream.SetDeadline(time.Time{})
 	// Any bytes already buffered by the request reader must reach the target.
 	if r.Buffered() > 0 {
 		buffered, _ := r.Peek(r.Buffered())
@@ -154,6 +156,7 @@ func Client(ctx context.Context, mux transport.StreamMux, peerID, target string)
 		_ = stream.Close()
 		return nil, err
 	}
+	_ = stream.SetDeadline(time.Now().Add(15 * time.Second))
 	r := bufio.NewReaderSize(stream, 4096)
 	line, err := r.ReadSlice('\n')
 	if err != nil {
@@ -169,6 +172,7 @@ func Client(ctx context.Context, mux transport.StreamMux, peerID, target string)
 		_ = stream.Close()
 		return nil, fmt.Errorf("tunnel: remote error: %s", resp.Error)
 	}
+	_ = stream.SetDeadline(time.Time{})
 	// ReadSlice bounds the handshake without limiting the tunneled payload.
 	return &bufferedStream{Stream: stream, r: r}, nil
 }

@@ -8,7 +8,7 @@
 
 - **安全漏洞不要提交公开 Issue**。请按 [SECURITY.md](SECURITY.md) 通过 GitHub 私密漏洞报告渠道提交。
 - 提交前搜索现有 Issue 与 Pull Request，避免重复。
-- 当前构建目标为 Linux 和 Windows（amd64/arm64）。CI 在 Linux 和 Windows 上运行；交叉编译不等于目标机验证。
+- 构建目标为 Linux 和 Windows（amd64/arm64）、macOS（arm64）。CI 在 Linux 和 Windows 上运行。交叉编译和实机验证分开记录。
 
 ## 开发环境
 
@@ -19,7 +19,7 @@
 pwsh ./scripts/regression.ps1   # Windows
 ```
 
-遇到跳过的测试，请记录原因和影响，不要算成通过。
+涉及桌面或内置插件时，另运行 `go test -count=1 -timeout 300s -tags builtin_official_plugins ./pkg/node ./internal/tui`。遇到跳过的测试，请记录原因和影响。详见[开发与验收](docs/DEVELOPMENT.md)。
 
 ## 提交变更
 

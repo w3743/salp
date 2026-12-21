@@ -558,9 +558,16 @@ func renderExplorerDrive(app *App, c *Conversation, mainW, avail, leftCol int, m
 		fmt.Sprintf(" %d items · Total %s", len(files), formatBytes(totalBytes)))
 	if len(files) > 0 && app.driveSel >= 0 && app.driveSel < len(files) {
 		selFile := files[app.driveSel]
+		localTag := pickStr(m, "内存", "memory")
+		if selFile.LocalSaved {
+			localTag = pickStr(m, "本地已存", "local")
+		}
+		remoteTag := pickStr(m,
+			fmt.Sprintf("对端确认 %d", len(selFile.ConfirmedPeers)),
+			fmt.Sprintf("%d remote", len(selFile.ConfirmedPeers)))
 		status += "  │  " + pickStr(m,
-			fmt.Sprintf("已选: %s (%s · %d 块)", truncate(selFile.Name, 18), formatBytes(selFile.Size), len(selFile.ChunkHashes)),
-			fmt.Sprintf("Selected: %s (%s · %d chunks)", truncate(selFile.Name, 18), formatBytes(selFile.Size), len(selFile.ChunkHashes)))
+			fmt.Sprintf("已选: %s (%s · %d 块 · %s · %s)", truncate(selFile.Name, 18), formatBytes(selFile.Size), len(selFile.ChunkHashes), localTag, remoteTag),
+			fmt.Sprintf("Selected: %s (%s · %d chunks · %s · %s)", truncate(selFile.Name, 18), formatBytes(selFile.Size), len(selFile.ChunkHashes), localTag, remoteTag))
 	}
 	if avail >= 5 {
 		lines = append(lines, ansiBarBg+padRight(status, mainW)+ansiReset)

@@ -139,6 +139,7 @@ type Service struct {
 	mu       sync.RWMutex
 	ident    *identity.NodeIdentity
 	offline  *offlineInbox
+	store    *MessageStore
 	sessions map[string]*RatchetSession
 	noise    map[string]*NoiseSession
 	groups   map[string]*GroupState
@@ -526,48 +527,117 @@ func (s *Service) CreateGroup(groupID, name string) (*GroupState, error) {
 // SealGroupMessage encrypts a group chat message using AES-GCM bound to groupID and epoch.
 func (s *Service) SealGroupMessage(groupID, sender, text string) (uint64, string, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	g, ok := s.groups[groupID]
 	if !ok {
+		s.mu.Unlock()
 		return 0, "", fmt.Errorf("im: unknown group %q", groupID)
 	}
 	ct, err := SealGroupPayload(g.EpochKey, groupID, g.Epoch, []byte(text))
 	if err != nil {
+		s.mu.Unlock()
 		return 0, "", err
 	}
+	epoch := g.Epoch
 	g.Messages = append(g.Messages, GroupMessage{
-		GroupID: groupID, Epoch: g.Epoch, Sender: sender, Text: text, SentAt: time.Now().Unix(),
+		GroupID: groupID, Epoch: epoch, Sender: sender, Text: text, SentAt: time.Now().Unix(),
 	})
 	if len(g.Messages) > s.maxMsgs {
 		g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
 	}
+	store := s.store
 	s.notifyLocked()
-	return g.Epoch, ct, nil
+	s.mu.Unlock()
+	if store != nil {
+		_, _ = store.RecordOutgoing(groupID, sender, text)
+	}
+	return epoch, ct, nil
 }
 
 // OpenGroupMessage decrypts and records a group message for groupID.
 func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 string) (string, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	g, ok := s.groups[groupID]
 	if !ok {
+		s.mu.Unlock()
 		return "", fmt.Errorf("im: unknown group %q", groupID)
 	}
+	if groupID != PublicGroupID && len(g.Members) > 0 && !g.Members[sender] {
+		s.mu.Unlock()
+		return "", fmt.Errorf("im: sender %q is not an active member of %q", sender, groupID)
+	}
 	if epoch != g.Epoch {
+		s.mu.Unlock()
 		return "", fmt.Errorf("im: epoch mismatch got %d want %d", epoch, g.Epoch)
 	}
 	pt, err := OpenGroupPayload(g.EpochKey, groupID, epoch, ctB64)
 	if err != nil {
+		s.mu.Unlock()
 		return "", err
 	}
+	text := string(pt)
+	sentAt := time.Now().Unix()
 	g.Messages = append(g.Messages, GroupMessage{
-		GroupID: groupID, Epoch: epoch, Sender: sender, Text: string(pt), SentAt: time.Now().Unix(),
+		GroupID: groupID, Epoch: epoch, Sender: sender, Text: text, SentAt: sentAt,
 	})
 	if len(g.Messages) > s.maxMsgs {
 		g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
 	}
+	store := s.store
 	s.notifyLocked()
-	return string(pt), nil
+	s.mu.Unlock()
+	if store != nil {
+		ctSum := sha256.Sum256([]byte(ctB64))
+		msgID := fmt.Sprintf("%s:%x", makeMessageID(groupID, sender, epoch), ctSum[:8])
+		_, _ = store.RecordIncoming(PersistentMessage{
+			MessageID: msgID,
+			ConvID:    groupID,
+			Sender:    sender,
+			Seq:       epoch,
+			Text:      text,
+			SentAt:    sentAt,
+		})
+	}
+	return text, nil
+}
+
+// RevokeGroupMember removes memberID from a private group, zeroes the old
+// epoch key, rotates to a fresh 32-byte epoch key, and advances Epoch/Seq so
+// revoked members can no longer decrypt or send messages in subsequent epochs.
+func (s *Service) RevokeGroupMember(groupID, memberID string) (uint64, error) {
+	groupID = strings.TrimSpace(groupID)
+	memberID = strings.TrimSpace(memberID)
+	if groupID == "" || groupID == PublicGroupID {
+		return 0, errors.New("im: cannot revoke members from public group")
+	}
+	if memberID == "" {
+		return 0, errors.New("im: member_id required")
+	}
+	newKey := make([]byte, 32)
+	if _, err := rand.Read(newKey); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, ok := s.groups[groupID]
+	if !ok {
+		clear(newKey)
+		return 0, fmt.Errorf("im: unknown group %q", groupID)
+	}
+	if memberID == g.OwnerID {
+		clear(newKey)
+		return 0, errors.New("im: cannot revoke group owner")
+	}
+	if !g.Members[memberID] {
+		clear(newKey)
+		return 0, fmt.Errorf("im: member %q not in group %q", memberID, groupID)
+	}
+	delete(g.Members, memberID)
+	clear(g.EpochKey)
+	g.EpochKey = newKey
+	g.Epoch++
+	g.Seq++
+	s.notifyLocked()
+	return g.Epoch, nil
 }
 
 // Serve handles one inbound /salp/official/im/1.0 or /salp/official/group/1.0
@@ -728,6 +798,46 @@ func (s *Service) acceptGroupInvite(inv GroupInvite) error {
 	return nil
 }
 
+// GroupEpochKey returns a defensive copy of the symmetric 32-byte key for
+// groupID when epoch matches the group's current epoch.
+func (s *Service) GroupEpochKey(groupID string, epoch uint64) ([]byte, bool) {
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" || epoch == 0 {
+		return nil, false
+	}
+	s.mu.RLock()
+	g, ok := s.groups[groupID]
+	if !ok || g.Epoch != epoch || len(g.EpochKey) != 32 {
+		s.mu.RUnlock()
+		return nil, false
+	}
+	out := make([]byte, len(g.EpochKey))
+	copy(out, g.EpochKey)
+	s.mu.RUnlock()
+	return out, true
+}
+
+// ConfigureStore attaches a durable on-disk MessageStore to the IM service so
+// sequenced messages, ACKs, and retry queues survive process restarts.
+func (s *Service) ConfigureStore(dir string) error {
+	store, err := OpenMessageStore(dir)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.store = store
+	s.notifyLocked()
+	s.mu.Unlock()
+	return nil
+}
+
+// Store returns the attached durable MessageStore, or nil if persistence is not enabled.
+func (s *Service) Store() *MessageStore {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.store
+}
+
 // ServeHTTP serves the official IM & Group plugin workspace mounted at /p/im/.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/p/im")
@@ -781,6 +891,44 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeIMJSON(w, map[string]any{"ok": true, "epoch": ep, "cipher": ct})
+	case path == "/api/store/messages" && r.Method == http.MethodGet:
+		store := s.Store()
+		if store == nil {
+			http.Error(w, "message store not configured", http.StatusServiceUnavailable)
+			return
+		}
+		convID := r.URL.Query().Get("conv_id")
+		msgs := store.Messages(convID)
+		writeIMJSON(w, map[string]any{
+			"ok":              true,
+			"messages":        msgs,
+			"confirmed_count": store.ConfirmedCount(convID),
+		})
+	case path == "/api/store/retries" && r.Method == http.MethodGet:
+		store := s.Store()
+		if store == nil {
+			http.Error(w, "message store not configured", http.StatusServiceUnavailable)
+			return
+		}
+		writeIMJSON(w, map[string]any{"ok": true, "pending": store.PendingRetries(3)})
+	case path == "/api/store/ack" && r.Method == http.MethodPost:
+		store := s.Store()
+		if store == nil {
+			http.Error(w, "message store not configured", http.StatusServiceUnavailable)
+			return
+		}
+		var req struct {
+			MessageID string `json:"message_id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil || strings.TrimSpace(req.MessageID) == "" {
+			http.Error(w, "invalid ack json", http.StatusBadRequest)
+			return
+		}
+		if err := store.Ack(req.MessageID); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeIMJSON(w, map[string]any{"ok": true})
 	default:
 		http.NotFound(w, r)
 	}

@@ -17,6 +17,10 @@ import (
 	"github.com/w3743/salp/pkg/pluginhost/pb"
 )
 
+// DefaultMinCoreVersion is the compatibility floor for built-ins and newly
+// packed plugins. Change it only when the required host API changes.
+const DefaultMinCoreVersion = "0.0.6"
+
 // ErrInvalidManifest indicates a structurally invalid plugin manifest.
 var ErrInvalidManifest = errors.New("pluginhost: invalid manifest")
 

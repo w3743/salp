@@ -100,6 +100,10 @@ type Node struct {
 	privateStartFailure string
 	fabricIPv4          string
 	fabricAuto          bool
+	fabricListenPort    uint16
+	lanOnboard          *LANOnboardRegistry
+	pairingMgr          *PairingSessionManager
+	relaySelector       *RelayFailoverSelector
 	privateMu           sync.Mutex
 	privateNet          *privateNetwork
 	privateMux          *transport.Mux
@@ -297,6 +301,9 @@ func New(cfg Config) (*Node, error) {
 	shaper := routing.NewIdleUploadShaper(netProf.MeasuredUpBps, cfg.MaxRelayRatio)
 	rtr.RegisterQuotaHook(shaper)
 	bundle := buildBuiltinBundle(ident, store, rtr)
+	if err := bundle.configureStores(cfg.DataDir); err != nil {
+		return nil, fmt.Errorf("configure builtin plugin stores: %w", err)
+	}
 	mirrors := cfg.FallbackMirrors
 	if len(mirrors) == 0 {
 		mirrors = append([]string(nil), DefaultFallbackMirrors...)
@@ -621,6 +628,14 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/join", d.handleJoin)
 	mux.HandleFunc("/api/network/device", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/fabric", d.handlePrivateNetwork)
+	mux.HandleFunc("/api/network/autolisten", d.handlePrivateNetwork)
+	mux.HandleFunc("/api/network/nearby", d.handleNearbyCandidates)
+	mux.HandleFunc("/api/network/path", d.handleNetworkPath)
+	mux.HandleFunc("/api/network/cert", d.handleNetworkCertStatus)
+	mux.HandleFunc("/api/pairing/sessions", d.handlePairingSessions)
+	mux.HandleFunc("/api/pairing/approve", d.handlePairingDecision)
+	mux.HandleFunc("/api/pairing/reject", d.handlePairingDecision)
+	mux.HandleFunc("/api/pairing/cancel", d.handlePairingDecision)
 	mux.HandleFunc("/api/network/create", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/invite/create", d.handlePrivateNetwork)
 	mux.HandleFunc("/api/network/probe", d.handlePrivateProbe)
@@ -656,6 +671,7 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	startFailure := d.privateStartFailure
 	fabricReady := d.fabric != nil
 	fabricIPv4 := d.fabricIPv4
+	fabricListenPort := d.fabricListenPort
 	var pubMembers []string
 	var pubPeers []publicPeerSnapshot
 	if fabricReady {
@@ -707,6 +723,7 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"network_start_failure": startFailure,
 		"fabric_ready":          fabricReady,
 		"fabric_ipv4":           fabricIPv4,
+		"fabric_listen_port":    fabricListenPort,
 		"listen_addr":           listenAddr,
 		"api_port":              d.cfg.APIPort,
 		"has_global_ipv6":       d.netProf.HasGlobalIPv6,

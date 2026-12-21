@@ -5,7 +5,10 @@
 // and protocol contract used by the plugin host.
 package im
 
-import "github.com/w3743/salp/pkg/pluginhost/pb"
+import (
+	"github.com/w3743/salp/pkg/pluginhost"
+	"github.com/w3743/salp/pkg/pluginhost/pb"
+)
 
 const (
 	ProtocolIM    = "/salp/official/im/1.0"
@@ -26,6 +29,6 @@ func Manifest() *pb.PluginManifest {
 			{Type: "kv:rw", Scope: "/salp/official/im/"},
 			{Type: "ui:mount", Scope: "/salp/official/im/"},
 		},
-		MinCoreVersion: "2.0.0",
+		MinCoreVersion: pluginhost.DefaultMinCoreVersion,
 	}
 }

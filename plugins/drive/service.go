@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,29 +25,40 @@ import (
 // FileRecord describes a stored content-addressed file and its multi-relay
 // replica placement plan.
 type FileRecord struct {
-	FileID      string              `json:"file_id"`
-	GroupID     string              `json:"group_id,omitempty"`
-	Name        string              `json:"name"`
-	Size        int64               `json:"size"`
-	SHA256      string              `json:"sha256"`
-	ChunkHashes []string            `json:"chunk_hashes"`
-	Replicas    map[string][]string `json:"replicas,omitempty"`
-	CreatedAt   int64               `json:"created_at"`
+	FileID         string              `json:"file_id"`
+	GroupID        string              `json:"group_id,omitempty"`
+	Name           string              `json:"name"`
+	Size           int64               `json:"size"`
+	SHA256         string              `json:"sha256"`
+	ChunkHashes    []string            `json:"chunk_hashes"`
+	Replicas       map[string][]string `json:"replicas,omitempty"`
+	LocalSaved     bool                `json:"local_saved"`
+	ConfirmedPeers []string            `json:"confirmed_peers,omitempty"`
+	CreatedAt      int64               `json:"created_at"`
 }
 
 type driveWireRequest struct {
-	Op     string `json:"op"` // "put_chunk" | "get_chunk" | "list"
-	Hash   string `json:"hash,omitempty"`
-	Data64 string `json:"data_b64,omitempty"`
+	Op      string `json:"op"` // "put_chunk" | "get_chunk" | "list"
+	GroupID string `json:"group_id,omitempty"`
+	PeerID  string `json:"peer_id,omitempty"`
+	Hash    string `json:"hash,omitempty"`
+	Data64  string `json:"data_b64,omitempty"`
 }
+
+// ErrQuotaExceeded is returned when storing a file would exceed the configured
+// local storage limit.
+var ErrQuotaExceeded = errors.New("drive: storage quota exceeded")
 
 // Service implements the official Salp encrypted drive and multi-relay chunk
 // distribution plugin (BuiltinPlugin + HTTP UI/API).
 type Service struct {
-	mu     sync.RWMutex
-	chunks map[string][]byte
-	files  map[string]FileRecord
-	relays []string
+	mu       sync.RWMutex
+	storeDir string
+	maxBytes int64
+	wireAuth func(groupID, peerID string) bool
+	chunks   map[string][]byte
+	files    map[string]FileRecord
+	relays   []string
 }
 
 // NewService creates a drive plugin service.
@@ -59,6 +71,54 @@ func NewService(relays []string) *Service {
 }
 
 func (s *Service) Manifest() *pb.PluginManifest { return Manifest() }
+
+// SetWireAuthorizer installs an optional authorization predicate checked for
+// every inbound wire "list", "get_chunk", and "put_chunk" request.
+func (s *Service) SetWireAuthorizer(fn func(groupID, peerID string) bool) {
+	s.mu.Lock()
+	s.wireAuth = fn
+	s.mu.Unlock()
+}
+
+// SetStorageQuota sets the maximum cumulative file bytes allowed on this node.
+// A non-positive value disables the limit.
+func (s *Service) SetStorageQuota(maxBytes int64) {
+	s.mu.Lock()
+	if maxBytes <= 0 {
+		s.maxBytes = 0
+	} else {
+		s.maxBytes = maxBytes
+	}
+	s.mu.Unlock()
+}
+
+// StorageUsage returns the current total size of stored files and the configured quota (0 = unlimited).
+func (s *Service) StorageUsage() (usedBytes, maxBytes int64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.usedBytesLocked(), s.maxBytes
+}
+
+func (s *Service) usedBytesLocked() int64 {
+	var total int64
+	for _, f := range s.files {
+		total += f.Size
+	}
+	return total
+}
+
+func (s *Service) checkQuotaLocked(fileID string, incoming int64) error {
+	if s.maxBytes <= 0 {
+		return nil
+	}
+	if _, exists := s.files[fileID]; exists {
+		return nil // idempotent overwrite of same content-addressed file
+	}
+	if s.usedBytesLocked()+incoming > s.maxBytes {
+		return ErrQuotaExceeded
+	}
+	return nil
+}
 
 // SetRelays updates the candidate relay peer list used for ReplicaPlan.
 func (s *Service) SetRelays(relays []string) {
@@ -86,9 +146,15 @@ func (s *Service) StoreGroupFile(groupID, rawName string, data []byte, replicasP
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkQuotaLocked(fileID, int64(len(data))); err != nil {
+		return FileRecord{}, err
+	}
 	for _, c := range chunks {
 		cp := make([]byte, len(c.Data))
 		copy(cp, c.Data)
+		if err := s.persistChunkLocked(c.SHA256, cp); err != nil {
+			return FileRecord{}, err
+		}
 		s.chunks[c.SHA256] = cp
 		hashes = append(hashes, c.SHA256)
 	}
@@ -104,9 +170,14 @@ func (s *Service) StoreGroupFile(groupID, rawName string, data []byte, replicasP
 		SHA256:      fileID,
 		ChunkHashes: hashes,
 		Replicas:    plan,
+		LocalSaved:  true,
 		CreatedAt:   time.Now().Unix(),
 	}
 	s.files[fileID] = rec
+	if err := s.persistManifestLocked(); err != nil {
+		delete(s.files, fileID)
+		return FileRecord{}, err
+	}
 	return rec, nil
 }
 
@@ -121,7 +192,11 @@ func (s *Service) ReadFile(fileID string) (FileRecord, []byte, error) {
 	chunks := make([]Chunk, 0, len(rec.ChunkHashes))
 	var off int64
 	for i, h := range rec.ChunkHashes {
-		data, exists := s.chunks[h]
+		data, exists, err := s.loadChunkLocked(h)
+		if err != nil {
+			s.mu.RUnlock()
+			return FileRecord{}, nil, err
+		}
 		if !exists {
 			s.mu.RUnlock()
 			return FileRecord{}, nil, fmt.Errorf("drive: missing chunk %s", h)
@@ -167,7 +242,12 @@ func (s *Service) DeleteFile(fileID string) bool {
 	if _, ok := s.files[fileID]; !ok {
 		return false
 	}
+	prev := s.files[fileID]
 	delete(s.files, fileID)
+	if err := s.persistManifestLocked(); err != nil {
+		s.files[fileID] = prev
+		return false
+	}
 	return true
 }
 
@@ -214,6 +294,14 @@ func (s *Service) Serve(ctx context.Context, conn net.Conn) error {
 }
 
 func (s *Service) handleWire(req driveWireRequest) map[string]any {
+	s.mu.RLock()
+	auth := s.wireAuth
+	s.mu.RUnlock()
+	if auth != nil && (req.Op == "list" || req.Op == "get_chunk" || req.Op == "put_chunk") {
+		if !auth(strings.TrimSpace(req.GroupID), strings.TrimSpace(req.PeerID)) {
+			return map[string]any{"ok": false, "error": "unauthorized"}
+		}
+	}
 	switch req.Op {
 	case "put_chunk":
 		data, err := base64.StdEncoding.DecodeString(req.Data64)
@@ -226,19 +314,26 @@ func (s *Service) handleWire(req driveWireRequest) map[string]any {
 			return map[string]any{"ok": false, "error": "chunk hash mismatch"}
 		}
 		s.mu.Lock()
+		if err := s.persistChunkLocked(got, data); err != nil {
+			s.mu.Unlock()
+			return map[string]any{"ok": false, "error": err.Error()}
+		}
 		s.chunks[got] = data
 		s.mu.Unlock()
 		return map[string]any{"ok": true, "hash": got}
 	case "get_chunk":
 		s.mu.RLock()
-		data, ok := s.chunks[strings.ToLower(req.Hash)]
+		data, ok, err := s.loadChunkLocked(req.Hash)
 		s.mu.RUnlock()
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}
+		}
 		if !ok {
 			return map[string]any{"ok": false, "error": "chunk not found"}
 		}
 		return map[string]any{"ok": true, "hash": strings.ToLower(req.Hash), "data_b64": base64.StdEncoding.EncodeToString(data)}
 	case "list":
-		return map[string]any{"ok": true, "files": s.ListFiles()}
+		return map[string]any{"ok": true, "files": s.ListGroupFiles(req.GroupID)}
 	default:
 		return map[string]any{"ok": false, "error": "unknown op"}
 	}
@@ -324,11 +419,61 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
+		reqGroup := strings.TrimSpace(r.URL.Query().Get("group_id"))
+		if rec.GroupID != "" && rec.GroupID != "public" && reqGroup != rec.GroupID {
+			http.Error(w, "forbidden: group mismatch", http.StatusForbidden)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":          true,
 			"file":        rec,
 			"data_base64": base64.StdEncoding.EncodeToString(data),
+		})
+	case path == "/api/confirm_replica" && r.Method == http.MethodPost:
+		var req struct {
+			FileID string `json:"file_id"`
+			PeerID string `json:"peer_id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+			http.Error(w, "invalid confirm json", http.StatusBadRequest)
+			return
+		}
+		if err := s.MarkReplicaConfirmed(req.FileID, req.PeerID); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	case path == "/api/revoke_replica" && r.Method == http.MethodPost:
+		var req struct {
+			FileID string `json:"file_id"`
+			PeerID string `json:"peer_id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+			http.Error(w, "invalid revoke json", http.StatusBadRequest)
+			return
+		}
+		if err := s.RevokeReplicaPeer(req.FileID, req.PeerID); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	case path == "/api/health" && r.Method == http.MethodGet:
+		target := 2
+		if raw := strings.TrimSpace(r.URL.Query().Get("target")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+				target = n
+			}
+		}
+		used, maxBytes := s.StorageUsage()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":          true,
+			"used_bytes":  used,
+			"quota_bytes": maxBytes,
+			"files":       s.CheckReplicaHealth(target),
 		})
 	case path == "/api/delete" && r.Method == http.MethodPost:
 		var req struct {

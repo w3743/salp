@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build from (e.g. v2.0.1; defaults to current ref)"
+        description: "Release tag to build from (e.g. v0.0.6; defaults to current ref)"
         required: false
         type: string
       version:
-        description: "Release semantic version override (e.g. 2.0.1; auto-derived from tag if empty)"
+        description: "Release semantic version override (e.g. 0.0.6; auto-derived from tag if empty)"
         required: false
         type: string
       sequence:

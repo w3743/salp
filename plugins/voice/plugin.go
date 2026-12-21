@@ -1,7 +1,10 @@
 // Package voice is the official low-latency group voice plugin.
 package voice
 
-import "github.com/w3743/salp/pkg/pluginhost/pb"
+import (
+	"github.com/w3743/salp/pkg/pluginhost"
+	"github.com/w3743/salp/pkg/pluginhost/pb"
+)
 
 const ProtocolVoice = "/salp/official/voice/1.0"
 
@@ -17,6 +20,6 @@ func Manifest() *pb.PluginManifest {
 			{Type: "kv:rw", Scope: "/salp/official/voice/"},
 			{Type: "ui:mount", Scope: "/salp/official/voice/"},
 		},
-		MinCoreVersion: "2.0.0",
+		MinCoreVersion: pluginhost.DefaultMinCoreVersion,
 	}
 }
