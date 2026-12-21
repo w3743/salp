@@ -399,6 +399,7 @@ func (r *publicRoster) handleConn(conn net.Conn) {
 	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
 	rd := bufio.NewReaderSize(io.LimitReader(conn, publicGroupMaxChatFrameBytes), publicGroupMaxFrameBytes)
 	line, err := rd.ReadBytes('\n')
+	log.Printf("SALPDEBUG handleConn read: err=%v len=%d", err, len(line))
 	if err != nil {
 		return
 	}
@@ -406,8 +407,13 @@ func (r *publicRoster) handleConn(conn net.Conn) {
 		Kind string `json:"kind"`
 	}
 	if err := json.Unmarshal(line, &env); err != nil {
+		log.Printf("SALPDEBUG handleConn unmarshal: err=%v", err)
 		return
 	}
+	r.mu.Lock()
+	chatHandlerSet := r.onChatFrame != nil
+	r.mu.Unlock()
+	log.Printf("SALPDEBUG handleConn kind=%q chatHandlerSet=%v", env.Kind, chatHandlerSet)
 	if env.Kind == publicGroupChatKind || env.Kind == publicGroupChatKindV2 {
 		r.mu.Lock()
 		handler := r.onChatFrame
@@ -735,6 +741,7 @@ func (d *Node) startPublicGroupGossipLoop(ctx context.Context) {
 	roster := d.publicRoster
 	d.privateMu.Unlock()
 	if fabric == nil || roster == nil {
+		log.Printf("SALPDEBUG gossip-loop: fabric!=nil:%v roster!=nil:%v", fabric != nil, roster != nil)
 		return
 	}
 	currentFabric := func() transport.OverlayBackend {
@@ -747,6 +754,7 @@ func (d *Node) startPublicGroupGossipLoop(ctx context.Context) {
 		d.ensurePublicGroup(roster.memberIDs()...)
 	}
 	ln, err := fabric.Listen(ctx, PublicGroupGossipPort)
+	log.Printf("SALPDEBUG gossip listen %d: err=%v ln!=nil:%v", PublicGroupGossipPort, err, ln != nil)
 	if err == nil && ln != nil {
 		d.privateMu.Lock()
 		d.publicGossipLn = ln
@@ -757,6 +765,7 @@ func (d *Node) startPublicGroupGossipLoop(ctx context.Context) {
 			sem := make(chan struct{}, publicGroupMaxConns)
 			for {
 				conn, err := ln.Accept()
+				log.Printf("SALPDEBUG gossip accept: err=%v conn!=nil:%v", err, conn != nil)
 				if err != nil {
 					if ctx.Err() != nil {
 						return
