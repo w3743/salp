@@ -1,41 +1,44 @@
-# Salp v0.0.6 项目状态
+# Salp v0.0.8 项目状态
 
-基线为 [v0.0.6](https://github.com/w3743/salp/tree/v0.0.6)（`4991b83`）。本文按该标签的源码描述可用范围。分支上的文档和兼容性元数据调整不改变已有发行包。实机结果需附带设备、构建和测试记录。
+基线为 [v0.0.8](https://github.com/w3743/salp/tree/v0.0.8)（`61f603d`）。本文按真实端到端可用性记录状态，不把单元测试或交叉编译等同于真机验收。
 
-## 本版变化
+## 近期版本
 
 | 标签 | 可追溯的变更 |
 | --- | --- |
 | [v0.0.4](https://github.com/w3743/salp/releases/tag/v0.0.4) | 更新暂存、应用和回滚接口 |
 | [v0.0.5](https://github.com/w3743/salp/releases/tag/v0.0.5) | 终端聊天、网盘与语音视图调整 |
 | [v0.0.6](https://github.com/w3743/salp/compare/v0.0.5...v0.0.6) | 用户目录安装、后台应用更新、gzip 更新分片、方向键与鼠标操作 |
+| [v0.0.7](https://github.com/w3743/salp/compare/v0.0.6...v0.0.7) | 谦虚版本规则、局域网发现与配对原语、IM/Drive 持久化、安全修复、退出时安全应用更新与 `salp.log` 日志 |
+| [v0.0.8](https://github.com/w3743/salp/compare/v0.0.7...v0.0.8) | 群消息视图内联输入框与终端 `POST /groups/send` 接口（仅本机落盘，跨设备广播未接通） |
 
-## 能力与限制
+## 核心底座状态（第一梯队：先行主线）
 
-| 模块 | 当前实现 | 仍需验证或补齐 |
-| --- | --- | --- |
-| [启动与安装](../cmd/salp/main.go) | 单一程序提供桌面、节点、CLI、MCP 和安装命令 | 各目标系统首次安装、重复安装、卸载及 PATH 恢复 |
-| [更新](../pkg/node/startup_update.go) | 配置发行根后可校验、暂存和替换。新进程启动时清理旧备份 | 实际镜像是否可用，升级中断和不同入口的恢复表现 |
-| [网络](../pkg/node/shared_fabric.go) | 默认桌面可尝试公共中继，支持显式引导和公共群发现 | 断公网且全新配置的两台设备能否自动引导、换址重连 |
-| [私网](../pkg/node/onboarding.go) | 设备绑定邀请、成员认证、撤销。每个配置目录一个私网 | 30 天成员证书续期、跨设备管理和多私网 |
-| [通信](../plugins/im/) | 群组界面、离线消息接口、信箱机制 | 成员同步、跨机重启后消息一致、离线去重 |
-| [网盘](../plugins/drive/service.go) | 文件分片、哈希校验和副本规划，当前文件表与分片保存在内存 | 目录同步、实际副本、双端重启后下载 |
-| [语音](../pkg/node/builtin_official_plugins.go) | 房间界面和插件服务，内置接线尚未提供有效群密钥 | 采集、播放、双向通话与弱网实测 |
-| [扩展](../pkg/pluginhost/) | 内置、IPC、WASM 运行时与能力管理 | 插件升级兼容、隔离复核和应用交付体验 |
+按[项目管理](PROJECT_MANAGEMENT.md#优先级与注意力约束)，先夯实联网、安全、贡献、插件及基础安装/更新/回退：
 
-## 验证范围
+| 底座能力 | 状态 | 当前可用范围 | 端到端缺口 / 未测项 |
+| --- | --- | --- | --- |
+| **联网**（[node](../pkg/node/shared_fabric.go) / [discovery](../pkg/node/lan_onboarding.go)） | 🟡 部分闭环 | 公共中继接入、显式私网引导、公共群在线成员发现（TCP `8810` / UDP `17913`）、局域网发现报文、端口回退与中继故障切换原语 | 断公网双机零配置自动组网、跨路由器直连/切换、默认端口冲突共存与休眠/换址重连均未完成真机验收 |
+| **安全**（[identity](../pkg/identity/) / [onboarding](../pkg/node/onboarding.go) / [gateway](../pkg/gateway/)） | 🟡 部分闭环 | Ed25519 设备身份、设备绑定邀请、成员撤销与 CRL、SAS 配对会话、私网隔离、网关回环绑定保护、审计参数脱敏 | 30 天成员证书真实续期流程、多设备遗失恢复、独立安全审计未测 |
+| **贡献**（[ledger](../plugins/ledger/) / [routing](../pkg/routing/)） | 🟡 仅底层/单机 | 算力与带宽账本数据结构、`Quote` 防溢出保护、路由配额钩子与中继流量配比配置 | 跨节点真实贡献计量、防作弊对账、与实际转发/副本资源的结算闭环未验证 |
+| **插件**（[pluginhost](../pkg/pluginhost/)） | 🟡 仅底层/单机 | 内置、IPC、WASM 运行时、能力与信任校验、禁用即注销协议、MCP 工具权限撤回 | 真实第三方插件安装/升级/回退、跨版本宿主兼容、权限隔离实测未验收 |
+| **安装与自动更新**（[selfinstall](../pkg/selfinstall/) / [updater](../pkg/updater/)） | 🟢 已有链路（待多端实测） | 单一程序分发、用户目录安装/卸载、双签 `official-fallback-v2.json` 镜像验证、暂存、退出时替换与 `.old` 回滚；已接入邻居节点更新分发（私网流复用器与公共/局域网 TCP 监听器均支持 2/3 根签名清单 + SHA-256 分片拉取与链式做种，并经双节点回环测试验证）；`v0.0.8` 签名镜像已上线（`sequence=8`） | 各平台首次/重复安装卸载、真实多机局域网邻居更新、升级中断恢复与不同启动入口一致性仍需真机覆盖 |
 
-[CI](../.github/workflows/ci.yml) 定义了 Linux、Windows 回归、内置插件测试和 Linux 共享网络集成场景。构建矩阵另含 macOS arm64。工作流定义只能说明检查项目，具体通过情况以关联提交的运行记录为准。
+## 官方业务插件状态（第二梯队：按闭环推进）
 
-### 本分支的 Windows 检查
+| 插件 | 状态 | 真实情况（不夸大） | 阻塞/缺口 |
+| --- | --- | --- | --- |
+| **IM 群聊 / 私信**（[plugins/im](../plugins/im/)） | 🟡 回环闭环（待真机验收） | `v0.0.8` 已有内联输入框与本机持久化；现已接入跨设备 `public` 群广播（复用公共/局域网 TCP 监听器）与私群流广播（`/salp/official/group/1.0`）、密文去重与重启历史回填，并经双节点回环与重启测试验证 | 真实跨物理机群聊收发、成员同步、双端同时重启对账与离线私信实机验收尚未完成 |
+| **Drive 网盘**（[plugins/drive](../plugins/drive/)） | 🟡 仅本机/原语 | 本地磁盘分片、清单持久化、按需取块、哈希校验、副本不足提示与撤回共享接口 | 跨设备目录同步、远端真实副本确认、双端重启后下载与未授权拒绝未完成真机验收 |
+| **Voice 语音**（[plugins/voice](../plugins/voice/)） | ⚪ 界面壳子 | 房间状态与禁言控制逻辑、UI 视图 | 无真实音频采集、编解码、播放与弱网双向通话 |
+| **SOCKS5 / Tunnel**（[plugins/socks5](../plugins/socks5/) / [plugins/tunnel](../plugins/tunnel/)） | 🟡 基础实现 | 本地代理与 TCP 隧道协议实现及单测 | 未纳入双机端到端场景验收 |
 
-- 常规回归和带 `builtin_official_plugins` 的节点、TUI 测试通过。按发布方式注入标签后，`salp version --json` 返回 `v0.0.6`。
-- **额外回环测试未通过默认端口场景。** `TestSharedFabricPrivateMembership` 在首次成员探测时超时。本机 EasyTier GUI 正在监听 TCP 11010。保留原进程，使用临时 Go 测试覆盖文件，将两个测试监听和引导地址调整到回环 31110、31111 后通过。该对照同时改变了绑定范围和端口，未单独确定根因，也未修改正式监听逻辑。
-- 双机测试前应先记录 11010、11011 的监听归属。端口已占用时先做[共存验证](LAN_ONBOARDING_PLAN.md)，不得将已有程序的 TCP 响应计为 Salp 监听成功。
+## 验证范围与已知阻塞
 
-### 路线图特性分支进展（未发版，仍保持 `v0.0.6` 基线）
+- **已验证**：Linux 与 Windows CI 回归（`gofmt`、`go vet`、`go test -count=1 ./...`）、`builtin_official_plugins` 节点与 TUI 测试、5 平台交叉编译、`v0.0.8` GitHub Release 制品与 `official-fallback-v2.json`（2/3 门限签名，`sequence=8`）部署验证。
+- **未测 / 受阻**：
+  - Windows AMD64 与 ARM64 真实双机断公网首次组网及重启恢复（详见[执行路线图](ROADMAP.md)与[局域网验收计划](LAN_ONBOARDING_PLAN.md)）。
+  - 本机 EasyTier GUI 占用 TCP `11010` 时，`TestSharedFabricPrivateMembership` 默认端口场景曾出现超时；双机测试前需先核对 `11010`、`11011`、`11012` 监听归属。
+  - 跨路由器连接、5～10 台设备 72 小时稳定运行、以及独立安全审计均为未测。
 
-- `feat/roadmap-humble-version-and-milestones` 已补充谦虚版本号约束（[发布与托管](RELEASE_AND_HOSTING.md#版本号原则保持谦虚)）、局域网零配置发现报文/UDP 接收循环/与公共群发现隔离验证/网卡切换与公共网禁播保护/端口回退辅助（`11010–11012`）与 `/api/network/autolisten` `/api/network/nearby` `/api/network/path` `/api/network/cert` `/api/status(fabric_listen_port)`（且三个只读 `GET` 端点已纳入 `readonly` 权限域）、免复制 SAS 配对会话管理器与本地管理 API（`/api/pairing/*`）、单飞重连与指数退避协调器、跨路由主备中继故障切换选择器、多私网根证书隔离测试、30 天成员证书到期检查与续期辅助、审计日志查询参数脱敏与空 `auth` 防护、IM 消息持久化/ACK/重试/去重与群加解密落盘/私有群成员撤销/离线信箱发送方关机后多次拉取去重验证、Drive 磁盘分片/清单持久化/按需拉取/配额保护/副本不足提示与撤回共享 HTTP 接口/线协议群组授权校验/HTTP 端到端重启下载测试、Voice 禁言拦截、PluginHost 禁用即注销协议与生命周期测试、SelfInstall 卸载清理残留 `.tmp`、Ledger `Quote` 防溢出与负字节拒绝、Gateway 回环绑定保护、TUI 网络路径/端口显示与网盘副本分离显示及私有群 `group_id` 下载修复、CLI 默认 `dev` 版本测试、更新失败保留原可执行文件测试、以及 MCP 工具权限撤回测试；内置 IM/Drive 持久化目录与语音群密钥解析（`im.Service.GroupEpochKey`）已接入 `buildBuiltinBundle`。
-- 以上新增能力已通过本机单元测试、`-tags builtin_official_plugins` 节点与 TUI 测试、`windows/arm64` / `linux/amd64` / `linux/arm64` 交叉编译检查（仅验证编译，不代表实机运行）和全仓库回归（`gofmt`、`go vet`、`go test -count=1 ./...`）；真实双机离线组网、跨路由器、以及 5～10 台设备 72 小时运行仍为未测或受阻状态。
-
-本页未收录 Windows AMD64 与 ARM64 真实双机通过记录、跨路由器验收、5～10 台设备 72 小时运行或独立审计结论。请使用可恢复的测试设备与样本数据。详见[安全策略](../SECURITY.md)与[首轮验收](LAN_ONBOARDING_PLAN.md)。
+> 状态口径：未经过真实双节点端到端验证的能力一律按「仅本机」「部分闭环」「未测」或「受阻」标注。详见[安全策略](../SECURITY.md)与[项目管理](PROJECT_MANAGEMENT.md)。

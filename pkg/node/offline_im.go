@@ -29,6 +29,9 @@ func (d *Node) configureOfflineIM(bundle *builtinBundle) error {
 		d.imWorkspace = http.HandlerFunc(svc.ServeTerminal)
 		d.ensurePublicGroup = func(members ...string) { svc.EnsurePublicGroup(members...) }
 		d.publicGroupMembers = svc.PublicGroupMembers
+		d.onInboundGroupMsg = svc.OpenGroupMessage
+		d.serveGroupStream = svc.Serve
+		svc.SetGroupBroadcastHook(d.broadcastGroupMessage)
 		d.privateMu.Lock()
 		fabricReady := d.fabric != nil
 		d.privateMu.Unlock()

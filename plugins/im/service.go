@@ -136,17 +136,31 @@ func (s *RatchetSession) Zero() {
 // Service implements the official Salp IM & Group plugin runtime
 // (BuiltinPlugin + HTTP UI/API + offline mailbox replenishment).
 type Service struct {
-	mu       sync.RWMutex
-	ident    *identity.NodeIdentity
-	offline  *offlineInbox
-	store    *MessageStore
-	sessions map[string]*RatchetSession
-	noise    map[string]*NoiseSession
-	groups   map[string]*GroupState
-	dms      []DMRecord
-	maxMsgs  int
-	changed  chan struct{}
-	viewers  chan struct{}
+	mu          sync.RWMutex
+	ident       *identity.NodeIdentity
+	offline     *offlineInbox
+	store       *MessageStore
+	sessions    map[string]*RatchetSession
+	noise       map[string]*NoiseSession
+	groups      map[string]*GroupState
+	dms         []DMRecord
+	maxMsgs     int
+	changed     chan struct{}
+	viewers     chan struct{}
+	onGroupSend func(groupID string, epoch uint64, sender, cipher string)
+}
+
+// SetGroupBroadcastHook registers a callback invoked after a local group message
+// is encrypted and recorded so the host node can broadcast it to peers.
+func (s *Service) SetGroupBroadcastHook(fn func(groupID string, epoch uint64, sender, cipher string)) {
+	s.mu.Lock()
+	s.onGroupSend = fn
+	s.mu.Unlock()
+}
+
+func groupMsgDedupKey(groupID string, epoch uint64, sender, ctB64 string) string {
+	sum := sha256.Sum256([]byte(ctB64))
+	return fmt.Sprintf("gmsg:%s:%d:%s:%x", groupID, epoch, sender, sum[:12])
 }
 
 // NewService creates an official IM & Group plugin service and ensures
@@ -538,6 +552,10 @@ func (s *Service) SealGroupMessage(groupID, sender, text string) (uint64, string
 		return 0, "", err
 	}
 	epoch := g.Epoch
+	if g.SeenIDs == nil {
+		g.SeenIDs = make(map[string]bool)
+	}
+	g.SeenIDs[groupMsgDedupKey(groupID, epoch, sender, ct)] = true
 	g.Messages = append(g.Messages, GroupMessage{
 		GroupID: groupID, Epoch: epoch, Sender: sender, Text: text, SentAt: time.Now().Unix(),
 	})
@@ -545,10 +563,14 @@ func (s *Service) SealGroupMessage(groupID, sender, text string) (uint64, string
 		g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
 	}
 	store := s.store
+	hook := s.onGroupSend
 	s.notifyLocked()
 	s.mu.Unlock()
 	if store != nil {
 		_, _ = store.RecordOutgoing(groupID, sender, text)
+	}
+	if hook != nil {
+		hook(groupID, epoch, sender, ct)
 	}
 	return epoch, ct, nil
 }
@@ -575,6 +597,15 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 		return "", err
 	}
 	text := string(pt)
+	if g.SeenIDs == nil {
+		g.SeenIDs = make(map[string]bool)
+	}
+	dedupKey := groupMsgDedupKey(groupID, epoch, sender, ctB64)
+	if g.SeenIDs[dedupKey] {
+		s.mu.Unlock()
+		return text, nil
+	}
+	g.SeenIDs[dedupKey] = true
 	sentAt := time.Now().Unix()
 	g.Messages = append(g.Messages, GroupMessage{
 		GroupID: groupID, Epoch: epoch, Sender: sender, Text: text, SentAt: sentAt,
@@ -826,6 +857,44 @@ func (s *Service) ConfigureStore(dir string) error {
 	}
 	s.mu.Lock()
 	s.store = store
+	for _, g := range s.groups {
+		if g.SeenIDs == nil {
+			g.SeenIDs = make(map[string]bool)
+		}
+		persisted := store.Messages(g.GroupID)
+		if len(persisted) == 0 {
+			continue
+		}
+		type existingKey struct {
+			sender string
+			text   string
+			sentAt int64
+		}
+		existing := make(map[existingKey]bool, len(g.Messages))
+		for _, m := range g.Messages {
+			existing[existingKey{sender: m.Sender, text: m.Text, sentAt: m.SentAt}] = true
+		}
+		for _, pm := range persisted {
+			k := existingKey{sender: pm.Sender, text: pm.Text, sentAt: pm.SentAt}
+			if existing[k] {
+				continue
+			}
+			existing[k] = true
+			g.Messages = append(g.Messages, GroupMessage{
+				GroupID: g.GroupID,
+				Epoch:   g.Epoch,
+				Sender:  pm.Sender,
+				Text:    pm.Text,
+				SentAt:  pm.SentAt,
+			})
+		}
+		sort.SliceStable(g.Messages, func(i, j int) bool {
+			return g.Messages[i].SentAt < g.Messages[j].SentAt
+		})
+		if len(g.Messages) > s.maxMsgs {
+			g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
+		}
+	}
 	s.notifyLocked()
 	s.mu.Unlock()
 	return nil

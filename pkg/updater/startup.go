@@ -33,14 +33,27 @@ func (c *FallbackClient) StartupStage(ctx context.Context, currentVersion string
 	probeCtx, stop := context.WithTimeout(ctx, 4*time.Second)
 	defer stop()
 	hc := fallbackHTTPClient(c.HTTPClient, 4*time.Second, true)
-	found := make(chan candidate, maxStartupMirrors)
 	seen := make(map[string]bool)
+	var mirrorURLs []string
 	for _, source := range c.Mirrors {
 		source = strings.TrimSpace(source)
 		if !validFallbackURL(source) || seen[source] {
 			continue
 		}
 		seen[source] = true
+		mirrorURLs = append(mirrorURLs, source)
+		if len(seen) == maxStartupMirrors {
+			break
+		}
+	}
+	peers := c.activePeerSources()
+	totalProbes := len(mirrorURLs) + len(peers)
+	if totalProbes == 0 {
+		return nil, ErrFallbackUntrusted
+	}
+	found := make(chan candidate, totalProbes)
+	for _, source := range mirrorURLs {
+		source := source
 		go func() {
 			bundle, err := fetchFallbackManifest(probeCtx, hc, source)
 			if err != nil {
@@ -48,9 +61,16 @@ func (c *FallbackClient) StartupStage(ctx context.Context, currentVersion string
 			}
 			found <- candidate{source, bundle}
 		}()
-		if len(seen) == maxStartupMirrors {
-			break
-		}
+	}
+	for _, p := range peers {
+		p := p
+		go func() {
+			bundle, err := p.FetchManifest(probeCtx)
+			if err != nil {
+				bundle = nil
+			}
+			found <- candidate{"peer:" + p.Label(), bundle}
+		}()
 	}
 	var best candidate
 	var conflict bool
@@ -59,7 +79,7 @@ func (c *FallbackClient) StartupStage(ctx context.Context, currentVersion string
 	if c.NowFn != nil {
 		now = c.NowFn()
 	}
-	for range seen {
+	for i := 0; i < totalProbes; i++ {
 		item := <-found
 		b := item.bundle
 		if b == nil || b.Schema != FallbackSchemaV2 || VerifyFallbackBundle(b, c.Trust, 0, now) != nil {
@@ -111,6 +131,7 @@ func (c *FallbackClient) StartupStage(ctx context.Context, currentVersion string
 			return nil, err
 		}
 	}
+	_ = SaveVerifiedManifest(c.StageDir, b)
 	_ = writeStagedMetadata(c.StageDir, StagedUpdate{
 		CoreVersion:    b.CoreVersion,
 		Sequence:       b.Sequence,
@@ -127,7 +148,7 @@ func (c *FallbackClient) StartupStage(ctx context.Context, currentVersion string
 // slow WebSeeds consume it across every chunk and provider.
 func (c *FallbackClient) downloadStartupArtifact(ctx context.Context, b *FallbackBundle) ([]byte, error) {
 	hc := fallbackHTTPClient(c.HTTPClient, 7*time.Second, false)
-	if len(b.ChunkHashes) == 0 || len(b.WebSeedBaseURLs) == 0 || len(b.ArtifactURLs) == 0 {
+	if len(b.ChunkHashes) == 0 || (len(b.WebSeedBaseURLs) == 0 && len(c.activePeerSources()) == 0) || len(b.ArtifactURLs) == 0 {
 		return c.downloadVerifiedArtifact(ctx, hc, b)
 	}
 	chunkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
