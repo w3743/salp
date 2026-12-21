@@ -114,6 +114,9 @@ type Node struct {
 	desktopPlugins     map[string]http.Handler
 	ensurePublicGroup  func(members ...string)
 	publicGroupMembers func() []string
+	onInboundGroupMsg  func(groupID string, epoch uint64, sender, cipher string) (string, error)
+	serveGroupStream   func(ctx context.Context, conn net.Conn) error
+	publicDialFn       func(ctx context.Context, addr string) (net.Conn, error)
 	publicRoster       *publicRoster
 	publicGossipLn     net.Listener
 	publicLANConn      net.PacketConn
@@ -342,6 +345,9 @@ func New(cfg Config) (*Node, error) {
 		slots:       slotStore,
 		started:     time.Now(),
 	}
+	if m.startupUpdater != nil {
+		m.startupUpdater.PeerSources = m.peerUpdateSources
+	}
 	if cfg.NetworkName != "" {
 		if cfg.AdmissionCertFile == "" {
 			return nil, errors.New("overlay requires admission_cert_file and root_public_keys")
@@ -384,6 +390,12 @@ func New(cfg Config) (*Node, error) {
 		})
 		_ = m.mux.RegisterProtocol(updater.OfficialIndexProtocolID, func(ctx context.Context, stream transport.Stream) error {
 			return m.official.HandleGossipStream(ctx, stream)
+		})
+		_ = m.mux.RegisterProtocol(updater.PeerUpdateProtocolID, func(_ context.Context, stream transport.Stream) error {
+			return m.servePeerUpdateStream(stream)
+		})
+		_ = m.mux.RegisterProtocol(groupStreamProtocolID, func(ctx context.Context, stream transport.Stream) error {
+			return m.handleGroupStream(ctx, stream)
 		})
 		if effectiveRole == routing.RoleEdgeRelay && netProf.IsDualStack && len(cfg.BridgeDestinations) > 0 {
 			if err := ipv6.ServeDualStackBridge(context.Background(), m.mux, nil, cfg.BridgeDestinations...); err != nil {

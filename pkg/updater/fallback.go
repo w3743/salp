@@ -366,12 +366,34 @@ type FallbackResult struct {
 
 // FallbackClient queries free public mirrors ONLY when P2P is isolated or manually requested.
 type FallbackClient struct {
-	Trust      *identity.TrustStore
-	Mirrors    []string
-	StageDir   string
-	ChunkStore *ChunkStore
-	HTTPClient *http.Client
-	NowFn      func() time.Time
+	Trust       *identity.TrustStore
+	Mirrors     []string
+	PeerSources func() []PeerUpdateSource
+	StageDir    string
+	ChunkStore  *ChunkStore
+	HTTPClient  *http.Client
+	NowFn       func() time.Time
+}
+
+func (c *FallbackClient) activePeerSources() []PeerUpdateSource {
+	if c == nil || c.PeerSources == nil {
+		return nil
+	}
+	raw := c.PeerSources()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]PeerUpdateSource, 0, min(len(raw), maxStartupPeers))
+	for _, p := range raw {
+		if p == nil {
+			continue
+		}
+		out = append(out, p)
+		if len(out) >= maxStartupPeers {
+			break
+		}
+	}
+	return out
 }
 
 // CheckAndRecover enforces Salp's 3-stage out-of-band update rule:
@@ -506,8 +528,9 @@ func (c *FallbackClient) downloadVerifiedArtifact(ctx context.Context, hc *http.
 		return nil, errors.New("updater: invalid artifact_sha256 in fallback bundle")
 	}
 
-	// Prefer chunk-by-chunk WebSeed download (reuses local cached P2P chunks!).
-	if len(b.ChunkHashes) > 0 && len(b.WebSeedBaseURLs) > 0 {
+	// Prefer chunk-by-chunk download from neighbors and WebSeeds (reuses local cached P2P chunks!).
+	peers := c.activePeerSources()
+	if len(b.ChunkHashes) > 0 && (len(b.WebSeedBaseURLs) > 0 || len(peers) > 0) {
 		var assembled bytes.Buffer
 		allOK := true
 		for _, ch := range b.ChunkHashes {
@@ -527,17 +550,28 @@ func (c *FallbackClient) downloadVerifiedArtifact(ctx context.Context, hc *http.
 				}
 			}
 			var gotChunk []byte
-			for _, ws := range b.WebSeedBaseURLs {
-				ws = strings.TrimRight(strings.TrimSpace(ws), "/")
-				if !validFallbackURL(ws) {
-					continue
-				}
-				if raw := fetchVerifiedChunk(ctx, hc, ws, ch); raw != nil {
+			for _, p := range peers {
+				if raw, err := p.FetchChunk(ctx, ch); err == nil && len(raw) > 0 {
 					gotChunk = raw
 					if c.ChunkStore != nil {
 						_, _ = c.ChunkStore.Put(raw)
 					}
 					break
+				}
+			}
+			if gotChunk == nil {
+				for _, ws := range b.WebSeedBaseURLs {
+					ws = strings.TrimRight(strings.TrimSpace(ws), "/")
+					if !validFallbackURL(ws) {
+						continue
+					}
+					if raw := fetchVerifiedChunk(ctx, hc, ws, ch); raw != nil {
+						gotChunk = raw
+						if c.ChunkStore != nil {
+							_, _ = c.ChunkStore.Put(raw)
+						}
+						break
+					}
 				}
 			}
 			if gotChunk == nil || len(gotChunk) > maxFallbackBinarySize-assembled.Len() {

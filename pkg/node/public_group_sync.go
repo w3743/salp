@@ -18,6 +18,7 @@ import (
 
 	"github.com/w3743/salp/pkg/identity"
 	"github.com/w3743/salp/pkg/transport"
+	"github.com/w3743/salp/pkg/updater"
 )
 
 const (
@@ -83,13 +84,27 @@ type publicGroupFrame struct {
 // publicRoster tracks devices known to be present in the shared public group.
 // It is intentionally separate from private membership and authorization state.
 type publicRoster struct {
-	mu       sync.Mutex
-	selfID   string
-	selfIPv4 string
-	selfCert *identity.DeviceCert
-	port     uint16
-	peers    map[string]publicPeerEntry
-	onChange func(members []string)
+	mu           sync.Mutex
+	selfID       string
+	selfIPv4     string
+	selfCert     *identity.DeviceCert
+	port         uint16
+	peers        map[string]publicPeerEntry
+	onChange     func(members []string)
+	onUpdateConn func(firstLine []byte, conn net.Conn)
+	onChatFrame  func(firstLine []byte, conn net.Conn)
+}
+
+func (r *publicRoster) setUpdateHandler(fn func(firstLine []byte, conn net.Conn)) {
+	r.mu.Lock()
+	r.onUpdateConn = fn
+	r.mu.Unlock()
+}
+
+func (r *publicRoster) setChatHandler(fn func(firstLine []byte, conn net.Conn)) {
+	r.mu.Lock()
+	r.onChatFrame = fn
+	r.mu.Unlock()
 }
 
 func newPublicRoster(selfID, selfIPv4 string, port uint16, onChange func([]string)) *publicRoster {
@@ -371,8 +386,39 @@ func writePublicGroupFrame(conn net.Conn, frame publicGroupFrame) error {
 func (r *publicRoster) handleConn(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
-	in, err := readPublicGroupFrame(conn)
-	if err != nil || in.Kind != publicGroupGossipKind || in.PeerID == "" || in.PeerID == r.selfID {
+	rd := bufio.NewReaderSize(io.LimitReader(conn, publicGroupMaxFrameBytes), publicGroupMaxFrameBytes)
+	line, err := rd.ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	var env struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(line, &env); err != nil {
+		return
+	}
+	if env.Kind == updater.PeerUpdateFrameKind {
+		r.mu.Lock()
+		handler := r.onUpdateConn
+		r.mu.Unlock()
+		if handler != nil {
+			_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+			handler(line, conn)
+		}
+		return
+	}
+	if env.Kind == publicGroupChatKind {
+		r.mu.Lock()
+		handler := r.onChatFrame
+		r.mu.Unlock()
+		if handler != nil {
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			handler(line, conn)
+		}
+		return
+	}
+	var in publicGroupFrame
+	if err := json.Unmarshal(line, &in); err != nil || in.Kind != publicGroupGossipKind || in.PeerID == "" || in.PeerID == r.selfID {
 		return
 	}
 	now := time.Now()
@@ -780,4 +826,6 @@ func (d *Node) initPublicRosterLocked() {
 		}
 	})
 	d.publicRoster.setSelfCert(cert)
+	d.publicRoster.setUpdateHandler(d.servePeerUpdateFrame)
+	d.publicRoster.setChatHandler(d.handlePublicGroupChatFrame)
 }

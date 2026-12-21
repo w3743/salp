@@ -137,3 +137,60 @@ func TestPublicGroupSharedKeyAndMembership(t *testing.T) {
 		t.Fatal("expected public group overwrite invite to be rejected")
 	}
 }
+
+func TestGroupMessageDedupBroadcastAndRestartPersistence(t *testing.T) {
+	dir := t.TempDir()
+	alice := NewService(nil)
+	if err := alice.ConfigureStore(dir); err != nil {
+		t.Fatal(err)
+	}
+	var hookGroup, hookSender, hookCipher string
+	var hookEpoch uint64
+	alice.SetGroupBroadcastHook(func(groupID string, epoch uint64, sender, cipher string) {
+		hookGroup, hookEpoch, hookSender, hookCipher = groupID, epoch, sender, cipher
+	})
+
+	ep, ct, err := alice.SealGroupMessage(PublicGroupID, "alice", "persisted broadcast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hookGroup != PublicGroupID || hookEpoch != ep || hookSender != "alice" || hookCipher != ct {
+		t.Fatalf("broadcast hook did not fire properly: g=%q ep=%d s=%q", hookGroup, hookEpoch, hookSender)
+	}
+
+	// Echoed own message must be deduplicated.
+	if _, err := alice.OpenGroupMessage(PublicGroupID, ep, "alice", ct); err != nil {
+		t.Fatalf("expected idempotent OpenGroupMessage on self echo, got %v", err)
+	}
+	if len(alice.groups[PublicGroupID].Messages) != 1 {
+		t.Fatalf("expected 1 message after self echo, got %d", len(alice.groups[PublicGroupID].Messages))
+	}
+
+	// Receiver deduplicates repeated incoming frames and rejects tampered ciphertext.
+	bob := NewService(nil)
+	if _, err := bob.OpenGroupMessage(PublicGroupID, ep, "alice", "invalid-cipher"); err == nil {
+		t.Fatal("expected tampered ciphertext to fail")
+	}
+	for i := 0; i < 3; i++ {
+		pt, err := bob.OpenGroupMessage(PublicGroupID, ep, "alice", ct)
+		if err != nil || pt != "persisted broadcast" {
+			t.Fatalf("iter %d: pt=%q err=%v", i, pt, err)
+		}
+	}
+	if len(bob.groups[PublicGroupID].Messages) != 1 {
+		t.Fatalf("expected 1 deduplicated message on bob, got %d", len(bob.groups[PublicGroupID].Messages))
+	}
+
+	// Restarting a fresh Service on the same store dir rehydrates persisted group messages.
+	restarted := NewService(nil)
+	if err := restarted.ConfigureStore(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.ConfigureStore(dir); err != nil {
+		t.Fatal(err)
+	}
+	msgs := restarted.groups[PublicGroupID].Messages
+	if len(msgs) != 1 || msgs[0].Text != "persisted broadcast" || msgs[0].Sender != "alice" {
+		t.Fatalf("unexpected rehydrated messages: %+v", msgs)
+	}
+}

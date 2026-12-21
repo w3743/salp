@@ -26,6 +26,7 @@ import (
 	"github.com/w3743/salp/pkg/identity"
 	"github.com/w3743/salp/pkg/sealer"
 	"github.com/w3743/salp/pkg/transport"
+	"github.com/w3743/salp/pkg/updater"
 )
 
 const (
@@ -310,6 +311,16 @@ func (d *Node) startPrivateNetwork(n privateNetwork) (*transport.Mux, *privateCR
 		return nil, nil, err
 	}
 	if err = crl.register(m, len(n.Issuer) != 0); err != nil {
+		return nil, nil, err
+	}
+	if err = m.RegisterProtocol(updater.PeerUpdateProtocolID, func(_ context.Context, s transport.Stream) error {
+		return d.servePeerUpdateStream(s)
+	}); err != nil {
+		return nil, nil, err
+	}
+	if err = m.RegisterProtocol(groupStreamProtocolID, func(ctx context.Context, s transport.Stream) error {
+		return d.handleGroupStream(ctx, s)
+	}); err != nil {
 		return nil, nil, err
 	}
 	// EasyTier ties its instance lifetime to this context. Mux.Close is responsible
