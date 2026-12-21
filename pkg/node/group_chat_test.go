@@ -24,9 +24,11 @@ type imBootstrapResp struct {
 	Groups []struct {
 		GroupID  string `json:"group_id"`
 		Messages []struct {
-			Sender string `json:"sender"`
-			Text   string `json:"text"`
-			Image  *struct {
+			Sender         string `json:"sender"`
+			SenderPub      string `json:"sender_pub,omitempty"`
+			SenderVerified bool   `json:"sender_verified,omitempty"`
+			Text           string `json:"text"`
+			Image          *struct {
 				ID       string `json:"id"`
 				FileName string `json:"file_name"`
 				Width    int    `json:"width"`
@@ -219,6 +221,48 @@ func TestTwoNodePublicGroupChatEndToEndAndRestart(t *testing.T) {
 	if n := countPublicMsg(bootB, msgText); n != 1 {
 		t.Fatalf("expected deduplicated count=1 on node B, got %d", n)
 	}
+	var verifiedOnB bool
+	for _, g := range bootB.Groups {
+		if g.GroupID != "public" {
+			continue
+		}
+		for _, m := range g.Messages {
+			if m.Text == msgText {
+				if m.Sender != nodeA.ident.PeerID || !m.SenderVerified || m.SenderPub == "" {
+					t.Fatalf("expected verified sender %s on node B, got %+v", nodeA.ident.PeerID, m)
+				}
+				verifiedOnB = true
+			}
+		}
+	}
+	if !verifiedOnB {
+		t.Fatal("missing verified message on node B")
+	}
+
+	// Spoofing From on the captured v2 wire frame must be rejected by node B.
+	if len(replay) > 0 {
+		var spoofed map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(replay), &spoofed); err != nil {
+			t.Fatalf("unmarshal captured frame: %v", err)
+		}
+		if spoofed["kind"] != publicGroupChatKindV2 {
+			t.Fatalf("expected wire kind %q, got %v", publicGroupChatKindV2, spoofed["kind"])
+		}
+		spoofed["from"] = "owner-spoofed"
+		spoofRaw, _ := json.Marshal(spoofed)
+		c, err := dialer.DialContext(ctx, "tcp", lnB.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = c.Write(append(spoofRaw, '\n'))
+		respBuf := make([]byte, 1024)
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		nr, _ := c.Read(respBuf)
+		_ = c.Close()
+		if !bytes.Contains(respBuf[:nr], []byte(`"ok":false`)) {
+			t.Fatalf("expected spoofed v2 frame to be rejected, got %q", string(respBuf[:nr]))
+		}
+	}
 
 	// Close both nodes and reopen with the same DataDirs to verify restart persistence.
 	srvA.Close()
@@ -242,11 +286,23 @@ func TestTwoNodePublicGroupChatEndToEndAndRestart(t *testing.T) {
 	srvB2 := httptest.NewServer(nodeB2.Handler())
 	defer srvB2.Close()
 
-	if n := countPublicMsg(getIMBootstrap(t, srvA2, fetchCSRF(t, srvA2)), msgText); n != 1 {
+	bootA2 := getIMBootstrap(t, srvA2, fetchCSRF(t, srvA2))
+	if n := countPublicMsg(bootA2, msgText); n != 1 {
 		t.Fatalf("expected node A2 to rehydrate 1 message after restart, got %d", n)
 	}
-	if n := countPublicMsg(getIMBootstrap(t, srvB2, fetchCSRF(t, srvB2)), msgText); n != 1 {
+	bootB2 := getIMBootstrap(t, srvB2, fetchCSRF(t, srvB2))
+	if n := countPublicMsg(bootB2, msgText); n != 1 {
 		t.Fatalf("expected node B2 to rehydrate 1 message after restart, got %d", n)
+	}
+	for _, g := range bootB2.Groups {
+		if g.GroupID != "public" {
+			continue
+		}
+		for _, m := range g.Messages {
+			if m.Text == msgText && !m.SenderVerified {
+				t.Fatalf("expected SenderVerified to persist across restart on node B2, got %+v", m)
+			}
+		}
 	}
 }
 

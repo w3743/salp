@@ -64,13 +64,18 @@ type DMRecord struct {
 }
 
 // GroupMessage stores a decrypted group message.
+// SenderVerified is true when the message passed GRPMSG4 per-sender Ed25519
+// signature and AAD verification; false indicates a legacy unsigned public-group
+// transition message whose Sender field is unauthenticated.
 type GroupMessage struct {
-	GroupID string           `json:"group_id"`
-	Epoch   uint64           `json:"epoch"`
-	Sender  string           `json:"sender"`
-	Text    string           `json:"text"`
-	Image   *ImageAttachment `json:"image,omitempty"`
-	SentAt  int64            `json:"sent_at"`
+	GroupID        string           `json:"group_id"`
+	Epoch          uint64           `json:"epoch"`
+	Sender         string           `json:"sender"`
+	SenderPub      string           `json:"sender_pub,omitempty"`
+	SenderVerified bool             `json:"sender_verified,omitempty"`
+	Text           string           `json:"text"`
+	Image          *ImageAttachment `json:"image,omitempty"`
+	SentAt         int64            `json:"sent_at"`
 }
 
 // GroupInvite carries an authenticated group invitation with OwnerProof chain
@@ -138,20 +143,21 @@ func (s *RatchetSession) Zero() {
 // Service implements the official Salp IM & Group plugin runtime
 // (BuiltinPlugin + HTTP UI/API + offline mailbox replenishment).
 type Service struct {
-	mu          sync.RWMutex
-	ident       *identity.NodeIdentity
-	offline     *offlineInbox
-	store       *MessageStore
-	sessions    map[string]*RatchetSession
-	noise       map[string]*NoiseSession
-	groups      map[string]*GroupState
-	dms         []DMRecord
-	media       map[string][]byte
-	mediaOrder  []string
-	maxMsgs     int
-	changed     chan struct{}
-	viewers     chan struct{}
-	onGroupSend func(groupID string, epoch uint64, sender, cipher string)
+	mu                sync.RWMutex
+	ident             *identity.NodeIdentity
+	offline           *offlineInbox
+	store             *MessageStore
+	sessions          map[string]*RatchetSession
+	noise             map[string]*NoiseSession
+	groups            map[string]*GroupState
+	dms               []DMRecord
+	media             map[string][]byte
+	mediaOrder        []string
+	maxMsgs           int
+	changed           chan struct{}
+	viewers           chan struct{}
+	onGroupSend       func(groupID string, epoch uint64, sender, cipher string)
+	onSignedGroupSend func(groupID, sender string, version int, epoch uint64, cipher, senderPub string, sentAt int64, senderSig string)
 }
 
 const maxInMemoryMedia = 64
@@ -234,6 +240,43 @@ func (s *Service) SetGroupBroadcastHook(fn func(groupID string, epoch uint64, se
 	s.mu.Lock()
 	s.onGroupSend = fn
 	s.mu.Unlock()
+}
+
+// SetSignedGroupBroadcastHook registers a callback invoked with the full
+// GRPMSG4 signed payload (or unsigned legacy payload when s.ident is nil on
+// the built-in public group).
+func (s *Service) SetSignedGroupBroadcastHook(fn func(groupID, sender string, version int, epoch uint64, cipher, senderPub string, sentAt int64, senderSig string)) {
+	s.mu.Lock()
+	s.onSignedGroupSend = fn
+	s.mu.Unlock()
+}
+
+func isActiveMemberLocked(g *GroupState, pub ed25519.PublicKey, pubB64 string) (string, bool) {
+	peerID := identity.PeerIDFromPublic(pub)
+	if g.Members[peerID] || (pubB64 != "" && g.Members[pubB64]) {
+		return peerID, true
+	}
+	return peerID, false
+}
+
+func memberIDsEquivalent(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	if pub, err := base64.RawURLEncoding.DecodeString(a); err == nil && len(pub) == ed25519.PublicKeySize && base64.RawURLEncoding.EncodeToString(pub) == a {
+		if identity.PeerIDFromPublic(ed25519.PublicKey(pub)) == b {
+			return true
+		}
+	}
+	if pub, err := base64.RawURLEncoding.DecodeString(b); err == nil && len(pub) == ed25519.PublicKeySize && base64.RawURLEncoding.EncodeToString(pub) == b {
+		if identity.PeerIDFromPublic(ed25519.PublicKey(pub)) == a {
+			return true
+		}
+	}
+	return false
 }
 
 func groupMsgDedupKey(groupID string, epoch uint64, sender, ctB64 string) string {
@@ -619,7 +662,7 @@ func (s *Service) CreateGroup(groupID, name string) (*GroupState, error) {
 		Name:      name,
 		OwnerID:   ownerID,
 		Epoch:     1,
-		Seq:       1,
+		Seq:       0, // Start at 0 so the owner's first invite (Seq=1) does not collide.
 		EpochKey:  key,
 		Members:   map[string]bool{ownerID: true},
 		SeenIDs:   make(map[string]bool),
@@ -632,45 +675,48 @@ func (s *Service) CreateGroup(groupID, name string) (*GroupState, error) {
 	return g, nil
 }
 
-// SealGroupMessage encrypts a group chat message using AES-GCM bound to groupID and epoch.
+// SealGroupMessageSigned encrypts and Ed25519-signs a GRPMSG4 group chat
+// message bound to (groupID, epoch, senderPub, ciphertextHash, sentAt).
+// It requires s.ident to be configured and enforces membership on private groups.
+func (s *Service) SealGroupMessageSigned(groupID, sender, text string) (SignedGroupPayload, error) {
+	return s.sealGroupPayloadInternal(groupID, sender, text, []byte(text), nil, nil, true)
+}
+
+// SealGroupMessage encrypts a group chat message.
+// When s.ident is configured, the message is signed with GRPMSG4 (Ed25519 +
+// sender-bound AAD). Private groups fail closed when s.ident is nil; the
+// built-in public group falls back to legacy unsigned GRPMSG3 only when
+// s.ident is nil (e.g., unit tests).
 func (s *Service) SealGroupMessage(groupID, sender, text string) (uint64, string, error) {
-	s.mu.Lock()
-	g, ok := s.groups[groupID]
-	if !ok {
-		s.mu.Unlock()
-		return 0, "", fmt.Errorf("im: unknown group %q", groupID)
-	}
-	ct, err := SealGroupPayload(g.EpochKey, groupID, g.Epoch, []byte(text))
+	msg, err := s.sealGroupPayloadInternal(groupID, sender, text, []byte(text), nil, nil, false)
 	if err != nil {
-		s.mu.Unlock()
 		return 0, "", err
 	}
-	epoch := g.Epoch
-	if g.SeenIDs == nil {
-		g.SeenIDs = make(map[string]bool)
+	return msg.Epoch, msg.Cipher, nil
+}
+
+// SealGroupImageSigned validates raw image bytes, persists them locally,
+// encrypts and signs a GRPMSG4 rich payload, records it, and broadcasts it.
+func (s *Service) SealGroupImageSigned(groupID, sender, caption, fileName string, raw []byte) (SignedGroupPayload, *ImageAttachment, error) {
+	meta, err := ValidateAndNormalizeImage(fileName, raw)
+	if err != nil {
+		return SignedGroupPayload{}, nil, err
 	}
-	g.SeenIDs[groupMsgDedupKey(groupID, epoch, sender, ct)] = true
-	g.Messages = append(g.Messages, GroupMessage{
-		GroupID: groupID, Epoch: epoch, Sender: sender, Text: text, SentAt: time.Now().Unix(),
-	})
-	if len(g.Messages) > s.maxMsgs {
-		g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
+	caption = strings.TrimSpace(caption)
+	wire, err := encodeGroupPayload(caption, meta, raw)
+	if err != nil {
+		return SignedGroupPayload{}, nil, err
 	}
-	store := s.store
-	hook := s.onGroupSend
-	s.notifyLocked()
-	s.mu.Unlock()
-	if store != nil {
-		_, _ = store.RecordOutgoing(groupID, sender, text)
+	msg, err := s.sealGroupPayloadInternal(groupID, sender, caption, wire, meta, raw, true)
+	if err != nil {
+		return SignedGroupPayload{}, nil, err
 	}
-	if hook != nil {
-		hook(groupID, epoch, sender, ct)
-	}
-	return epoch, ct, nil
+	return msg, meta, nil
 }
 
 // SealGroupImage validates raw image bytes, persists them locally, encrypts a
-// backward-compatible rich wire payload, records the message, and broadcasts it.
+// backward-compatible rich wire payload (GRPMSG4-signed when s.ident is set),
+// records the message, and broadcasts it.
 func (s *Service) SealGroupImage(groupID, sender, caption, fileName string, raw []byte) (uint64, string, *ImageAttachment, error) {
 	meta, err := ValidateAndNormalizeImage(fileName, raw)
 	if err != nil {
@@ -681,66 +727,186 @@ func (s *Service) SealGroupImage(groupID, sender, caption, fileName string, raw 
 	if err != nil {
 		return 0, "", nil, err
 	}
+	msg, err := s.sealGroupPayloadInternal(groupID, sender, caption, wire, meta, raw, false)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	return msg.Epoch, msg.Cipher, meta, nil
+}
+
+func (s *Service) sealGroupPayloadInternal(groupID, sender, text string, wire []byte, imgMeta *ImageAttachment, imgRaw []byte, requireSigned bool) (SignedGroupPayload, error) {
+	var (
+		priv         ed25519.PrivateKey
+		senderPubB64 string
+		senderPeerID string
+		signed       bool
+	)
+	if s.ident != nil {
+		var err error
+		priv, err = s.ident.PrivateKey()
+		if err != nil {
+			return SignedGroupPayload{}, fmt.Errorf("im: load sender private key: %w", err)
+		}
+		pub := priv.Public().(ed25519.PublicKey)
+		senderPubB64 = base64.RawURLEncoding.EncodeToString(pub)
+		senderPeerID = identity.PeerIDFromPublic(pub)
+		if sender != "" && sender != senderPeerID && sender != senderPubB64 {
+			return SignedGroupPayload{}, errors.New("im: sender does not match node identity")
+		}
+		sender = senderPeerID
+		signed = true
+	} else if requireSigned || groupID != PublicGroupID {
+		return SignedGroupPayload{}, errors.New("im: sender identity required to sign group message")
+	}
+
+	sentAt := time.Now().Unix()
 	s.mu.Lock()
 	g, ok := s.groups[groupID]
 	if !ok {
 		s.mu.Unlock()
-		return 0, "", nil, fmt.Errorf("im: unknown group %q", groupID)
+		return SignedGroupPayload{}, fmt.Errorf("im: unknown group %q", groupID)
 	}
-	ct, err := SealGroupPayload(g.EpochKey, groupID, g.Epoch, wire)
+	if groupID != PublicGroupID {
+		pub := priv.Public().(ed25519.PublicKey)
+		if _, active := isActiveMemberLocked(g, pub, senderPubB64); !active {
+			s.mu.Unlock()
+			return SignedGroupPayload{}, fmt.Errorf("im: sender %q is not an active member of %q", sender, groupID)
+		}
+	}
+	var (
+		msg SignedGroupPayload
+		err error
+	)
+	if signed {
+		msg, err = SealGroupPayloadSigned(g.EpochKey, groupID, g.Epoch, priv, wire, sentAt)
+	} else {
+		var ct string
+		ct, err = SealGroupPayload(g.EpochKey, groupID, g.Epoch, wire)
+		msg = SignedGroupPayload{Epoch: g.Epoch, Cipher: ct, SentAt: sentAt}
+	}
 	if err != nil {
 		s.mu.Unlock()
-		return 0, "", nil, err
+		return SignedGroupPayload{}, err
 	}
-	epoch := g.Epoch
+	epoch := msg.Epoch
 	if g.SeenIDs == nil {
 		g.SeenIDs = make(map[string]bool)
 	}
-	g.SeenIDs[groupMsgDedupKey(groupID, epoch, sender, ct)] = true
-	s.cacheMediaLocked(meta.ID, raw)
-	metaCopy := *meta
-	sentAt := time.Now().Unix()
+	g.SeenIDs[groupMsgDedupKey(groupID, epoch, sender, msg.Cipher)] = true
+	var imgCopy *ImageAttachment
+	if imgMeta != nil && len(imgRaw) > 0 {
+		s.cacheMediaLocked(imgMeta.ID, imgRaw)
+		c := *imgMeta
+		imgCopy = &c
+	}
 	g.Messages = append(g.Messages, GroupMessage{
-		GroupID: groupID, Epoch: epoch, Sender: sender, Text: caption, Image: &metaCopy, SentAt: sentAt,
+		GroupID:        groupID,
+		Epoch:          epoch,
+		Sender:         sender,
+		SenderPub:      msg.SenderPub,
+		SenderVerified: signed,
+		Text:           text,
+		Image:          imgCopy,
+		SentAt:         sentAt,
 	})
 	if len(g.Messages) > s.maxMsgs {
 		g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
 	}
 	store := s.store
 	hook := s.onGroupSend
+	signedHook := s.onSignedGroupSend
 	s.notifyLocked()
 	s.mu.Unlock()
 	if store != nil {
-		_ = store.SaveMedia(meta.ID, raw)
-		_, _ = store.RecordOutgoingWithImage(groupID, sender, caption, meta)
+		if imgMeta != nil && len(imgRaw) > 0 {
+			_ = store.SaveMedia(imgMeta.ID, imgRaw)
+		}
+		_, _ = store.RecordOutgoingGroup(groupID, sender, msg.SenderPub, signed, text, imgMeta)
 	}
-	if hook != nil {
-		hook(groupID, epoch, sender, ct)
+	if signedHook != nil {
+		signedHook(groupID, sender, msg.Version, msg.Epoch, msg.Cipher, msg.SenderPub, msg.SentAt, msg.SenderSig)
+	} else if hook != nil {
+		hook(groupID, epoch, sender, msg.Cipher)
 	}
-	return epoch, ct, meta, nil
+	return msg, nil
 }
 
-// OpenGroupMessage decrypts and records a group message (text or image) for groupID.
-func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 string) (string, error) {
+// OpenSignedGroupMessage verifies and decrypts a group message payload.
+// Private groups strictly require GRPMSG4 (Version==4, valid Ed25519 sender
+// signature, sender-bound AAD, frame.From cross-check, and active membership).
+// The built-in public group also strictly verifies any GRPMSG4-tagged or
+// signed message with no downgrade; purely legacy unsigned GRPMSG3 messages
+// (Version==0, empty SenderPub/SenderSig) are accepted only on "public" during
+// transition and recorded with SenderVerified=false.
+func (s *Service) OpenSignedGroupMessage(groupID, claimedFrom string, msg SignedGroupPayload) (string, error) {
+	isPublic := groupID == PublicGroupID
+	hasSigFields := msg.Version != 0 || msg.SenderPub != "" || msg.SenderSig != ""
+	if !isPublic || hasSigFields {
+		if msg.Version != GroupCryptoVersion {
+			return "", fmt.Errorf("im: group %q requires GRPMSG4 signed message", groupID)
+		}
+		pub, err := VerifyGroupCipherSig(msg.SenderPub, msg.SenderSig, groupID, msg.Epoch, msg.Cipher, msg.SentAt)
+		if err != nil {
+			return "", err
+		}
+		derivedPeerID := identity.PeerIDFromPublic(pub)
+		if claimedFrom != "" && claimedFrom != derivedPeerID && claimedFrom != msg.SenderPub {
+			return "", errors.New("im: frame sender does not match signing key")
+		}
+		return s.openVerifiedGroupMessage(groupID, msg, pub, derivedPeerID, true)
+	}
+	// Legacy unsigned public-group transition path (GRPMSG3).
+	return s.openLegacyPublicGroupMessage(msg.Epoch, claimedFrom, msg.Cipher)
+}
+
+func (s *Service) openVerifiedGroupMessage(groupID string, msg SignedGroupPayload, pub ed25519.PublicKey, derivedPeerID string, verified bool) (string, error) {
 	s.mu.Lock()
 	g, ok := s.groups[groupID]
 	if !ok {
 		s.mu.Unlock()
 		return "", fmt.Errorf("im: unknown group %q", groupID)
 	}
-	if groupID != PublicGroupID && len(g.Members) > 0 && !g.Members[sender] {
+	sender := derivedPeerID
+	if groupID != PublicGroupID {
+		var active bool
+		sender, active = isActiveMemberLocked(g, pub, msg.SenderPub)
+		if !active {
+			s.mu.Unlock()
+			return "", fmt.Errorf("im: sender %q is not an active member of %q", sender, groupID)
+		}
+	}
+	if msg.Epoch != g.Epoch {
 		s.mu.Unlock()
-		return "", fmt.Errorf("im: sender %q is not an active member of %q", sender, groupID)
+		return "", fmt.Errorf("im: epoch mismatch got %d want %d", msg.Epoch, g.Epoch)
+	}
+	pt, _, err := OpenGroupPayloadSigned(g.EpochKey, groupID, msg.Epoch, msg)
+	if err != nil {
+		s.mu.Unlock()
+		return "", err
+	}
+	return s.recordOpenedGroupMessageLocked(g, groupID, msg.Epoch, sender, msg.SenderPub, verified, msg.Cipher, msg.SentAt, pt), nil
+}
+
+func (s *Service) openLegacyPublicGroupMessage(epoch uint64, sender, ctB64 string) (string, error) {
+	s.mu.Lock()
+	g, ok := s.groups[PublicGroupID]
+	if !ok {
+		s.mu.Unlock()
+		return "", fmt.Errorf("im: unknown group %q", PublicGroupID)
 	}
 	if epoch != g.Epoch {
 		s.mu.Unlock()
 		return "", fmt.Errorf("im: epoch mismatch got %d want %d", epoch, g.Epoch)
 	}
-	pt, err := OpenGroupPayload(g.EpochKey, groupID, epoch, ctB64)
+	pt, err := OpenGroupPayload(g.EpochKey, PublicGroupID, epoch, ctB64)
 	if err != nil {
 		s.mu.Unlock()
 		return "", err
 	}
+	return s.recordOpenedGroupMessageLocked(g, PublicGroupID, epoch, sender, "", false, ctB64, 0, pt), nil
+}
+
+func (s *Service) recordOpenedGroupMessageLocked(g *GroupState, groupID string, epoch uint64, sender, senderPub string, senderVerified bool, ctB64 string, sentAt int64, pt []byte) string {
 	text, imgMeta, imgRaw := decodeGroupPayload(pt)
 	if g.SeenIDs == nil {
 		g.SeenIDs = make(map[string]bool)
@@ -748,7 +914,7 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 	dedupKey := groupMsgDedupKey(groupID, epoch, sender, ctB64)
 	if g.SeenIDs[dedupKey] {
 		s.mu.Unlock()
-		return text, nil
+		return text
 	}
 	g.SeenIDs[dedupKey] = true
 	var imgCopy *ImageAttachment
@@ -757,9 +923,18 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 		c := *imgMeta
 		imgCopy = &c
 	}
-	sentAt := time.Now().Unix()
+	if sentAt == 0 {
+		sentAt = time.Now().Unix()
+	}
 	g.Messages = append(g.Messages, GroupMessage{
-		GroupID: groupID, Epoch: epoch, Sender: sender, Text: text, Image: imgCopy, SentAt: sentAt,
+		GroupID:        groupID,
+		Epoch:          epoch,
+		Sender:         sender,
+		SenderPub:      senderPub,
+		SenderVerified: senderVerified,
+		Text:           text,
+		Image:          imgCopy,
+		SentAt:         sentAt,
 	})
 	if len(g.Messages) > s.maxMsgs {
 		g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
@@ -774,16 +949,29 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 		ctSum := sha256.Sum256([]byte(ctB64))
 		msgID := fmt.Sprintf("%s:%x", makeMessageID(groupID, sender, epoch), ctSum[:8])
 		_, _ = store.RecordIncoming(PersistentMessage{
-			MessageID: msgID,
-			ConvID:    groupID,
-			Sender:    sender,
-			Seq:       epoch,
-			Text:      text,
-			Image:     imgMeta,
-			SentAt:    sentAt,
+			MessageID:      msgID,
+			ConvID:         groupID,
+			Sender:         sender,
+			SenderPub:      senderPub,
+			SenderVerified: senderVerified,
+			Seq:            epoch,
+			Text:           text,
+			Image:          imgMeta,
+			SentAt:         sentAt,
 		})
 	}
-	return text, nil
+	return text
+}
+
+// OpenGroupMessage decrypts a legacy unsigned GRPMSG3 group message.
+// Private groups reject unsigned payloads (SALP-H3); callers for private groups
+// must use OpenSignedGroupMessage with GRPMSG4. The built-in public group keeps
+// legacy transition compatibility and records SenderVerified=false.
+func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 string) (string, error) {
+	if groupID != PublicGroupID {
+		return "", fmt.Errorf("im: group %q requires GRPMSG4 signed message", groupID)
+	}
+	return s.openLegacyPublicGroupMessage(epoch, sender, ctB64)
 }
 
 // RevokeGroupMember removes memberID from a private group, zeroes the old
@@ -809,15 +997,21 @@ func (s *Service) RevokeGroupMember(groupID, memberID string) (uint64, error) {
 		clear(newKey)
 		return 0, fmt.Errorf("im: unknown group %q", groupID)
 	}
-	if memberID == g.OwnerID {
+	if memberIDsEquivalent(memberID, g.OwnerID) {
 		clear(newKey)
 		return 0, errors.New("im: cannot revoke group owner")
 	}
-	if !g.Members[memberID] {
+	found := false
+	for existing := range g.Members {
+		if memberIDsEquivalent(existing, memberID) {
+			delete(g.Members, existing)
+			found = true
+		}
+	}
+	if !found {
 		clear(newKey)
 		return 0, fmt.Errorf("im: member %q not in group %q", memberID, groupID)
 	}
-	delete(g.Members, memberID)
 	clear(g.EpochKey)
 	g.EpochKey = newKey
 	g.Epoch++
@@ -911,14 +1105,11 @@ func (s *Service) handleFrame(frame StreamFrame) map[string]any {
 		}
 		return map[string]any{"ok": false, "error": "undecryptable dm"}
 	case "group_msg":
-		var msg struct {
-			Epoch  uint64 `json:"epoch"`
-			Cipher string `json:"cipher"`
-		}
+		var msg SignedGroupPayload
 		if err := json.Unmarshal(frame.Payload, &msg); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
-		pt, err := s.OpenGroupMessage(frame.GroupID, msg.Epoch, frame.From, msg.Cipher)
+		pt, err := s.OpenSignedGroupMessage(frame.GroupID, frame.From, msg)
 		if err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
@@ -938,18 +1129,21 @@ func (s *Service) handleFrame(frame StreamFrame) map[string]any {
 }
 
 func (s *Service) acceptGroupInvite(inv GroupInvite) error {
-	if inv.GroupID == PublicGroupID {
+	if inv.GroupID == "" || inv.GroupID == PublicGroupID {
 		return errors.New("im: cannot overwrite built-in public group")
 	}
+	if inv.Epoch == 0 || inv.Seq == 0 || strings.TrimSpace(inv.EventID) == "" {
+		return errors.New("im: invalid invite metadata")
+	}
 	ownerBytes, err := base64.RawURLEncoding.DecodeString(inv.OwnerPub)
-	if err != nil || len(ownerBytes) != ed25519.PublicKeySize {
+	if err != nil || len(ownerBytes) != ed25519.PublicKeySize || base64.RawURLEncoding.EncodeToString(ownerBytes) != inv.OwnerPub {
 		return errors.New("im: invalid invite owner pubkey")
 	}
 	sigBytes, err := base64.RawURLEncoding.DecodeString(inv.Sig)
-	if err != nil {
+	if err != nil || len(sigBytes) != ed25519.SignatureSize {
 		return errors.New("im: invalid invite signature encoding")
 	}
-	digest := sha256.Sum256([]byte(fmt.Sprintf("GRPINV:%s:%d:%d:%s:%s", inv.GroupID, inv.Epoch, inv.Seq, inv.EventID, inv.TargetPub)))
+	digest := GroupInviteDigestV2(inv)
 	if !ed25519.Verify(ed25519.PublicKey(ownerBytes), digest[:], sigBytes) {
 		return errors.New("im: invalid invite signature")
 	}
@@ -957,19 +1151,40 @@ func (s *Service) acceptGroupInvite(inv GroupInvite) error {
 	if err != nil || len(key) != 32 {
 		return errors.New("im: invalid invite epoch key")
 	}
+	ownerPeerID := identity.PeerIDFromPublic(ed25519.PublicKey(ownerBytes))
+	targetID := strings.TrimSpace(inv.TargetPub)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if g, exists := s.groups[inv.GroupID]; exists {
+		if g.OwnerID != inv.OwnerPub && g.OwnerID != ownerPeerID {
+			return errors.New("im: invite signer is not group owner")
+		}
 		if g.SeenIDs[inv.EventID] || inv.Seq <= g.Seq {
 			return errors.New("im: replayed group invite")
+		}
+		if inv.Epoch < g.Epoch {
+			return errors.New("im: invite epoch rollback rejected")
 		}
 		g.SeenIDs[inv.EventID] = true
 		g.Epoch = inv.Epoch
 		g.Seq = inv.Seq
+		if strings.TrimSpace(inv.Name) != "" {
+			g.Name = inv.Name
+		}
 		g.EpochKey = key
+		if g.Members == nil {
+			g.Members = make(map[string]bool)
+		}
+		if targetID != "" {
+			g.Members[targetID] = true
+		}
 		s.persistGroupsLocked()
 		s.notifyLocked()
 		return nil
+	}
+	members := map[string]bool{inv.OwnerPub: true}
+	if targetID != "" {
+		members[targetID] = true
 	}
 	s.groups[inv.GroupID] = &GroupState{
 		GroupID:   inv.GroupID,
@@ -978,7 +1193,7 @@ func (s *Service) acceptGroupInvite(inv GroupInvite) error {
 		Epoch:     inv.Epoch,
 		Seq:       inv.Seq,
 		EpochKey:  key,
-		Members:   map[string]bool{inv.OwnerPub: true, inv.TargetPub: true},
+		Members:   members,
 		SeenIDs:   map[string]bool{inv.EventID: true},
 		CreatedAt: time.Now().Unix(),
 	}
@@ -1083,12 +1298,14 @@ func (s *Service) ConfigureStore(dir string) error {
 			}
 			existing[k] = true
 			g.Messages = append(g.Messages, GroupMessage{
-				GroupID: g.GroupID,
-				Epoch:   g.Epoch,
-				Sender:  pm.Sender,
-				Text:    pm.Text,
-				Image:   imgCopy,
-				SentAt:  pm.SentAt,
+				GroupID:        g.GroupID,
+				Epoch:          g.Epoch,
+				Sender:         pm.Sender,
+				SenderPub:      pm.SenderPub,
+				SenderVerified: pm.SenderVerified,
+				Text:           pm.Text,
+				Image:          imgCopy,
+				SentAt:         pm.SentAt,
 			})
 		}
 		sort.SliceStable(g.Messages, func(i, j int) bool {

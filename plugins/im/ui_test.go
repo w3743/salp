@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/w3743/salp/pkg/identity"
 )
 
 func TestTerminalIMSnapshot(t *testing.T) {
@@ -28,7 +30,11 @@ func TestTerminalIMSnapshot(t *testing.T) {
 }
 
 func TestTerminalIMGroupSend(t *testing.T) {
-	s := NewService(nil)
+	ident, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewService(ident)
 	if _, err := s.CreateGroup("group-1", "chat test"); err != nil {
 		t.Fatal(err)
 	}
@@ -46,10 +52,10 @@ func TestTerminalIMGroupSend(t *testing.T) {
 	if wSend.Code != http.StatusOK || !strings.Contains(wSend.Body.String(), `"ok":true`) {
 		t.Fatalf("expected 200 ok for group send, got %d: %s", wSend.Code, wSend.Body.String())
 	}
-	// Message appears in bootstrap snapshot.
+	// Message appears in bootstrap snapshot with verified sender.
 	wBoot := httptest.NewRecorder()
 	s.ServeTerminal(wBoot, httptest.NewRequest(http.MethodGet, "/bootstrap", nil))
-	if wBoot.Code != http.StatusOK || !strings.Contains(wBoot.Body.String(), `"text":"hello group"`) {
-		t.Fatalf("expected sent message in bootstrap, got %d: %s", wBoot.Code, wBoot.Body.String())
+	if wBoot.Code != http.StatusOK || !strings.Contains(wBoot.Body.String(), `"text":"hello group"`) || !strings.Contains(wBoot.Body.String(), `"sender_verified":true`) {
+		t.Fatalf("expected verified sent message in bootstrap, got %d: %s", wBoot.Code, wBoot.Body.String())
 	}
 }

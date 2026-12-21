@@ -22,17 +22,19 @@ const (
 // persisted to disk so confirmed messages survive restarts with zero loss or
 // duplication.
 type PersistentMessage struct {
-	MessageID string           `json:"message_id"`
-	ConvID    string           `json:"conv_id"`
-	Sender    string           `json:"sender"`
-	Seq       uint64           `json:"seq"`
-	Text      string           `json:"text"`
-	Image     *ImageAttachment `json:"image,omitempty"`
-	SentAt    int64            `json:"sent_at"`
-	Outgoing  bool             `json:"outgoing,omitempty"`
-	Acked     bool             `json:"acked,omitempty"`
-	AckedAt   int64            `json:"acked_at,omitempty"`
-	Attempts  int              `json:"attempts,omitempty"`
+	MessageID      string           `json:"message_id"`
+	ConvID         string           `json:"conv_id"`
+	Sender         string           `json:"sender"`
+	SenderPub      string           `json:"sender_pub,omitempty"`
+	SenderVerified bool             `json:"sender_verified,omitempty"`
+	Seq            uint64           `json:"seq"`
+	Text           string           `json:"text"`
+	Image          *ImageAttachment `json:"image,omitempty"`
+	SentAt         int64            `json:"sent_at"`
+	Outgoing       bool             `json:"outgoing,omitempty"`
+	Acked          bool             `json:"acked,omitempty"`
+	AckedAt        int64            `json:"acked_at,omitempty"`
+	Attempts       int              `json:"attempts,omitempty"`
 }
 
 type persistedGroup struct {
@@ -117,6 +119,12 @@ func (s *MessageStore) RecordOutgoing(convID, sender, text string) (PersistentMe
 // RecordOutgoingWithImage persists an outgoing message that may contain text,
 // an image attachment, or both.
 func (s *MessageStore) RecordOutgoingWithImage(convID, sender, text string, img *ImageAttachment) (PersistentMessage, error) {
+	return s.RecordOutgoingGroup(convID, sender, "", false, text, img)
+}
+
+// RecordOutgoingGroup persists an outgoing group message along with optional
+// sender key verification metadata.
+func (s *MessageStore) RecordOutgoingGroup(convID, sender, senderPub string, senderVerified bool, text string, img *ImageAttachment) (PersistentMessage, error) {
 	convID = strings.TrimSpace(convID)
 	sender = strings.TrimSpace(sender)
 	if convID == "" || sender == "" || (text == "" && img == nil) {
@@ -133,15 +141,17 @@ func (s *MessageStore) RecordOutgoingWithImage(convID, sender, text string, img 
 	k := seqKey(convID, sender)
 	seq := s.data.NextSeq[k] + 1
 	msg := PersistentMessage{
-		MessageID: makeMessageID(convID, sender, seq),
-		ConvID:    convID,
-		Sender:    sender,
-		Seq:       seq,
-		Text:      text,
-		Image:     imgCopy,
-		SentAt:    time.Now().Unix(),
-		Outgoing:  true,
-		Attempts:  1,
+		MessageID:      makeMessageID(convID, sender, seq),
+		ConvID:         convID,
+		Sender:         sender,
+		SenderPub:      senderPub,
+		SenderVerified: senderVerified,
+		Seq:            seq,
+		Text:           text,
+		Image:          imgCopy,
+		SentAt:         time.Now().Unix(),
+		Outgoing:       true,
+		Attempts:       1,
 	}
 	s.data.NextSeq[k] = seq
 	s.data.Messages[msg.MessageID] = msg
