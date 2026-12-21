@@ -408,7 +408,7 @@ func (r *publicRoster) handleConn(conn net.Conn) {
 	if err := json.Unmarshal(line, &env); err != nil {
 		return
 	}
-	if env.Kind == publicGroupChatKind {
+	if env.Kind == publicGroupChatKind || env.Kind == publicGroupChatKindV2 {
 		r.mu.Lock()
 		handler := r.onChatFrame
 		r.mu.Unlock()

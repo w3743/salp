@@ -30,8 +30,18 @@ func (d *Node) configureOfflineIM(bundle *builtinBundle) error {
 		d.ensurePublicGroup = func(members ...string) { svc.EnsurePublicGroup(members...) }
 		d.publicGroupMembers = svc.PublicGroupMembers
 		d.onInboundGroupMsg = svc.OpenGroupMessage
+		d.onInboundSignedGroupMsg = func(groupID, sender string, version int, epoch uint64, cipher, senderPub string, sentAt int64, senderSig string) (string, error) {
+			return svc.OpenSignedGroupMessage(groupID, sender, im.SignedGroupPayload{
+				Version:   version,
+				Epoch:     epoch,
+				Cipher:    cipher,
+				SenderPub: senderPub,
+				SentAt:    sentAt,
+				SenderSig: senderSig,
+			})
+		}
 		d.serveGroupStream = svc.Serve
-		svc.SetGroupBroadcastHook(d.broadcastGroupMessage)
+		svc.SetSignedGroupBroadcastHook(d.broadcastSignedGroupMessage)
 		d.privateMu.Lock()
 		fabricReady := d.fabric != nil
 		d.privateMu.Unlock()

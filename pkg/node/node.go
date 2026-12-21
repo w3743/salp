@@ -110,44 +110,45 @@ type Node struct {
 	privateCRL          *privateCRL
 	closing             bool
 
-	imWorkspace        http.Handler
-	desktopPlugins     map[string]http.Handler
-	ensurePublicGroup  func(members ...string)
-	publicGroupMembers func() []string
-	onInboundGroupMsg  func(groupID string, epoch uint64, sender, cipher string) (string, error)
-	serveGroupStream   func(ctx context.Context, conn net.Conn) error
-	publicDialFn       func(ctx context.Context, addr string) (net.Conn, error)
-	publicRoster       *publicRoster
-	publicGossipLn     net.Listener
-	publicLANConn      net.PacketConn
-	account            *accountStore
-	offlineAPI         http.HandlerFunc
-	pollOffline        func(context.Context) (int, error)
-	agentCAS           *cas.Store
-	auth               *agentAuth
-	csrf               string
-	cfg                Config
-	sealer             sealer.Sealer
-	ident              *identity.NodeIdentity
-	mux                *transport.Mux
-	manager            *pluginhost.Manager
-	mailbox            *mailbox.Store
-	router             *routing.Router
-	shaper             *routing.IdleUploadShaper
-	netProf            transport.ConnectivityProfile
-	casStore           *cas.Store
-	casSwarm           *cas.SwarmFetcher
-	gateway            *gateway.Gateway
-	ledger             *ledger.Service
-	fallback           *updater.FallbackClient
-	trust              *identity.TrustStore
-	community          *updater.IndexStore
-	official           *updater.OfficialIndexStore
-	revocations        *updater.RevocationStore
-	chunks             *updater.ChunkStore
-	slots              *updater.PluginSlotStore
-	started            time.Time
-	mu                 sync.RWMutex
+	imWorkspace             http.Handler
+	desktopPlugins          map[string]http.Handler
+	ensurePublicGroup       func(members ...string)
+	publicGroupMembers      func() []string
+	onInboundGroupMsg       func(groupID string, epoch uint64, sender, cipher string) (string, error)
+	onInboundSignedGroupMsg func(groupID, sender string, version int, epoch uint64, cipher, senderPub string, sentAt int64, senderSig string) (string, error)
+	serveGroupStream        func(ctx context.Context, conn net.Conn) error
+	publicDialFn            func(ctx context.Context, addr string) (net.Conn, error)
+	publicRoster            *publicRoster
+	publicGossipLn          net.Listener
+	publicLANConn           net.PacketConn
+	account                 *accountStore
+	offlineAPI              http.HandlerFunc
+	pollOffline             func(context.Context) (int, error)
+	agentCAS                *cas.Store
+	auth                    *agentAuth
+	csrf                    string
+	cfg                     Config
+	sealer                  sealer.Sealer
+	ident                   *identity.NodeIdentity
+	mux                     *transport.Mux
+	manager                 *pluginhost.Manager
+	mailbox                 *mailbox.Store
+	router                  *routing.Router
+	shaper                  *routing.IdleUploadShaper
+	netProf                 transport.ConnectivityProfile
+	casStore                *cas.Store
+	casSwarm                *cas.SwarmFetcher
+	gateway                 *gateway.Gateway
+	ledger                  *ledger.Service
+	fallback                *updater.FallbackClient
+	trust                   *identity.TrustStore
+	community               *updater.IndexStore
+	official                *updater.OfficialIndexStore
+	revocations             *updater.RevocationStore
+	chunks                  *updater.ChunkStore
+	slots                   *updater.PluginSlotStore
+	started                 time.Time
+	mu                      sync.RWMutex
 }
 
 func LoadConfig(path string) (Config, error) {

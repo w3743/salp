@@ -4,10 +4,8 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -63,17 +61,20 @@ func TestServiceRatchetDMStreamAndGroupInvite(t *testing.T) {
 		t.Fatalf("unexpected resp: %+v", resp)
 	}
 
-	// Late group invite over the same stream with signature verification.
+	// Late group invite over the same stream with GRPINV2 signature verification.
 	ownerPub, ownerPriv, _ := ed25519.GenerateKey(rand.Reader)
 	grpKey := make([]byte, 32)
 	_, _ = rand.Read(grpKey)
-	digest := sha256.Sum256([]byte(fmt.Sprintf("GRPINV:%s:%d:%d:%s:%s", "g1", 1, 1, "ev1", "bob")))
 	inv := GroupInvite{
 		GroupID: "g1", Name: "Core", Epoch: 1, Seq: 1, EventID: "ev1",
 		OwnerPub:  base64.RawURLEncoding.EncodeToString(ownerPub),
 		TargetPub: "bob", EpochKey: base64.RawURLEncoding.EncodeToString(grpKey),
-		Sig: base64.RawURLEncoding.EncodeToString(ed25519.Sign(ownerPriv, digest[:])),
 	}
+	sig, err := SignGroupInvite(ownerPriv, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv.Sig = sig
 	invRaw, _ := json.Marshal(inv)
 	invResp, err := WriteStreamFrame(c1, StreamFrame{Type: "group_invite", From: "alice", GroupID: "g1", Payload: invRaw})
 	if err != nil || invResp["ok"] != true {
@@ -126,13 +127,16 @@ func TestPublicGroupSharedKeyAndMembership(t *testing.T) {
 	ownerPub, ownerPriv, _ := ed25519.GenerateKey(rand.Reader)
 	fakeKey := make([]byte, 32)
 	_, _ = rand.Read(fakeKey)
-	digest := sha256.Sum256([]byte(fmt.Sprintf("GRPINV:%s:%d:%d:%s:%s", PublicGroupID, 2, 2, "hijack", "bob")))
 	inv := GroupInvite{
 		GroupID: PublicGroupID, Name: "Hijack", Epoch: 2, Seq: 2, EventID: "hijack",
 		OwnerPub:  base64.RawURLEncoding.EncodeToString(ownerPub),
 		TargetPub: "bob", EpochKey: base64.RawURLEncoding.EncodeToString(fakeKey),
-		Sig: base64.RawURLEncoding.EncodeToString(ed25519.Sign(ownerPriv, digest[:])),
 	}
+	sig, err := SignGroupInvite(ownerPriv, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv.Sig = sig
 	if err := bob.acceptGroupInvite(inv); err == nil {
 		t.Fatal("expected public group overwrite invite to be rejected")
 	}
