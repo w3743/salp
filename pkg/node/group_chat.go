@@ -1,9 +1,11 @@
 package node
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -15,7 +17,7 @@ import (
 const (
 	publicGroupChatKind   = "salp-public-chat-v1"
 	groupStreamProtocolID = "/salp/official/group/1.0"
-	groupBroadcastTimeout = 5 * time.Second
+	groupBroadcastTimeout = 8 * time.Second
 )
 
 type publicGroupChatFrame struct {
@@ -70,6 +72,7 @@ func (d *Node) broadcastGroupMessage(groupID string, epoch uint64, sender, ciphe
 		return
 	}
 	go func() {
+		defer recoverNodePanic("group-broadcast")
 		ctx, cancel := context.WithTimeout(context.Background(), groupBroadcastTimeout)
 		defer cancel()
 		if groupID == "public" {
@@ -115,6 +118,7 @@ func (d *Node) broadcastPublicGroupFrame(ctx context.Context, groupID string, ep
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer recoverNodePanic("public-group-dial")
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
@@ -129,7 +133,11 @@ func (d *Node) broadcastPublicGroupFrame(ctx context.Context, groupID string, ep
 			if dl, ok := ctx.Deadline(); ok {
 				_ = conn.SetDeadline(dl)
 			}
-			_, _ = conn.Write(payload)
+			if _, err := conn.Write(payload); err != nil {
+				return
+			}
+			// Wait for the 1-line JSON ACK so the peer receives the full frame before close/RST.
+			_, _ = bufio.NewReader(io.LimitReader(conn, 4096)).ReadBytes('\n')
 		}()
 	}
 	wg.Wait()
@@ -194,6 +202,7 @@ func (d *Node) broadcastPrivateGroupFrame(ctx context.Context, groupID string, e
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer recoverNodePanic("private-group-dial")
 			s, err := mux.OpenStream(ctx, peer, groupStreamProtocolID)
 			if err != nil {
 				return

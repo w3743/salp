@@ -56,19 +56,21 @@ type StreamFrame struct {
 
 // DMRecord stores a decrypted 1v1 message in plugin memory.
 type DMRecord struct {
-	PeerID string `json:"peer_id"`
-	From   string `json:"from"`
-	Text   string `json:"text"`
-	SentAt int64  `json:"sent_at"`
+	PeerID string           `json:"peer_id"`
+	From   string           `json:"from"`
+	Text   string           `json:"text"`
+	Image  *ImageAttachment `json:"image,omitempty"`
+	SentAt int64            `json:"sent_at"`
 }
 
 // GroupMessage stores a decrypted group message.
 type GroupMessage struct {
-	GroupID string `json:"group_id"`
-	Epoch   uint64 `json:"epoch"`
-	Sender  string `json:"sender"`
-	Text    string `json:"text"`
-	SentAt  int64  `json:"sent_at"`
+	GroupID string           `json:"group_id"`
+	Epoch   uint64           `json:"epoch"`
+	Sender  string           `json:"sender"`
+	Text    string           `json:"text"`
+	Image   *ImageAttachment `json:"image,omitempty"`
+	SentAt  int64            `json:"sent_at"`
 }
 
 // GroupInvite carries an authenticated group invitation with OwnerProof chain
@@ -144,10 +146,86 @@ type Service struct {
 	noise       map[string]*NoiseSession
 	groups      map[string]*GroupState
 	dms         []DMRecord
+	media       map[string][]byte
+	mediaOrder  []string
 	maxMsgs     int
 	changed     chan struct{}
 	viewers     chan struct{}
 	onGroupSend func(groupID string, epoch uint64, sender, cipher string)
+}
+
+const maxInMemoryMedia = 64
+
+func (s *Service) cacheMediaLocked(id string, raw []byte) {
+	if !isValidMediaID(id) || len(raw) == 0 {
+		return
+	}
+	if s.media == nil {
+		s.media = make(map[string][]byte)
+	}
+	if _, ok := s.media[id]; ok {
+		return
+	}
+	cp := make([]byte, len(raw))
+	copy(cp, raw)
+	s.media[id] = cp
+	s.mediaOrder = append(s.mediaOrder, id)
+	for len(s.mediaOrder) > maxInMemoryMedia {
+		evict := s.mediaOrder[0]
+		s.mediaOrder = s.mediaOrder[1:]
+		delete(s.media, evict)
+	}
+}
+
+func (s *Service) loadMedia(id string) ([]byte, error) {
+	if !isValidMediaID(id) {
+		return nil, errors.New("im: invalid media id")
+	}
+	s.mu.RLock()
+	if data, ok := s.media[id]; ok {
+		out := make([]byte, len(data))
+		copy(out, data)
+		s.mu.RUnlock()
+		return out, nil
+	}
+	store := s.store
+	s.mu.RUnlock()
+	if store == nil {
+		return nil, errors.New("im: media not found")
+	}
+	return store.LoadMedia(id)
+}
+
+func (s *Service) persistGroupsLocked() {
+	store := s.store
+	if store == nil {
+		return
+	}
+	list := make([]persistedGroup, 0, len(s.groups))
+	for _, g := range s.groups {
+		if g.GroupID == PublicGroupID {
+			continue
+		}
+		members := make([]string, 0, len(g.Members))
+		for id, active := range g.Members {
+			if active {
+				members = append(members, id)
+			}
+		}
+		sort.Strings(members)
+		list = append(list, persistedGroup{
+			GroupID:   g.GroupID,
+			Name:      g.Name,
+			OwnerID:   g.OwnerID,
+			Epoch:     g.Epoch,
+			Seq:       g.Seq,
+			EpochKey:  base64.RawURLEncoding.EncodeToString(g.EpochKey),
+			Members:   members,
+			CreatedAt: g.CreatedAt,
+		})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].GroupID < list[j].GroupID })
+	_ = store.SaveGroups(list)
 }
 
 // SetGroupBroadcastHook registers a callback invoked after a local group message
@@ -443,7 +521,22 @@ func (s *Service) DecryptDM(peerID string, env *RatchetEnvelope) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	s.appendDMLocked(DMRecord{PeerID: peerID, From: peerID, Text: string(pt), SentAt: time.Now().Unix()})
+	sentAt := time.Now().Unix()
+	text := string(pt)
+	s.appendDMLocked(DMRecord{PeerID: peerID, From: peerID, Text: text, SentAt: sentAt})
+	if s.store != nil {
+		sum := sha256.Sum256([]byte(env.Cipher))
+		msgID := fmt.Sprintf("dm:%s:%s:%x", peerID, env.Hdr.DHSender, sum[:8])
+		seq := uint64(env.Hdr.N) + 1
+		_, _ = s.store.RecordIncoming(PersistentMessage{
+			MessageID: msgID,
+			ConvID:    "dm:" + peerID,
+			Sender:    peerID,
+			Seq:       seq,
+			Text:      text,
+			SentAt:    sentAt,
+		})
+	}
 	return pt, nil
 }
 
@@ -534,6 +627,7 @@ func (s *Service) CreateGroup(groupID, name string) (*GroupState, error) {
 		CreatedAt: time.Now().Unix(),
 	}
 	s.groups[groupID] = g
+	s.persistGroupsLocked()
 	s.notifyLocked()
 	return g, nil
 }
@@ -575,7 +669,58 @@ func (s *Service) SealGroupMessage(groupID, sender, text string) (uint64, string
 	return epoch, ct, nil
 }
 
-// OpenGroupMessage decrypts and records a group message for groupID.
+// SealGroupImage validates raw image bytes, persists them locally, encrypts a
+// backward-compatible rich wire payload, records the message, and broadcasts it.
+func (s *Service) SealGroupImage(groupID, sender, caption, fileName string, raw []byte) (uint64, string, *ImageAttachment, error) {
+	meta, err := ValidateAndNormalizeImage(fileName, raw)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	caption = strings.TrimSpace(caption)
+	wire, err := encodeGroupPayload(caption, meta, raw)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	s.mu.Lock()
+	g, ok := s.groups[groupID]
+	if !ok {
+		s.mu.Unlock()
+		return 0, "", nil, fmt.Errorf("im: unknown group %q", groupID)
+	}
+	ct, err := SealGroupPayload(g.EpochKey, groupID, g.Epoch, wire)
+	if err != nil {
+		s.mu.Unlock()
+		return 0, "", nil, err
+	}
+	epoch := g.Epoch
+	if g.SeenIDs == nil {
+		g.SeenIDs = make(map[string]bool)
+	}
+	g.SeenIDs[groupMsgDedupKey(groupID, epoch, sender, ct)] = true
+	s.cacheMediaLocked(meta.ID, raw)
+	metaCopy := *meta
+	sentAt := time.Now().Unix()
+	g.Messages = append(g.Messages, GroupMessage{
+		GroupID: groupID, Epoch: epoch, Sender: sender, Text: caption, Image: &metaCopy, SentAt: sentAt,
+	})
+	if len(g.Messages) > s.maxMsgs {
+		g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
+	}
+	store := s.store
+	hook := s.onGroupSend
+	s.notifyLocked()
+	s.mu.Unlock()
+	if store != nil {
+		_ = store.SaveMedia(meta.ID, raw)
+		_, _ = store.RecordOutgoingWithImage(groupID, sender, caption, meta)
+	}
+	if hook != nil {
+		hook(groupID, epoch, sender, ct)
+	}
+	return epoch, ct, meta, nil
+}
+
+// OpenGroupMessage decrypts and records a group message (text or image) for groupID.
 func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 string) (string, error) {
 	s.mu.Lock()
 	g, ok := s.groups[groupID]
@@ -596,7 +741,7 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 		s.mu.Unlock()
 		return "", err
 	}
-	text := string(pt)
+	text, imgMeta, imgRaw := decodeGroupPayload(pt)
 	if g.SeenIDs == nil {
 		g.SeenIDs = make(map[string]bool)
 	}
@@ -606,9 +751,15 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 		return text, nil
 	}
 	g.SeenIDs[dedupKey] = true
+	var imgCopy *ImageAttachment
+	if imgMeta != nil && len(imgRaw) > 0 {
+		s.cacheMediaLocked(imgMeta.ID, imgRaw)
+		c := *imgMeta
+		imgCopy = &c
+	}
 	sentAt := time.Now().Unix()
 	g.Messages = append(g.Messages, GroupMessage{
-		GroupID: groupID, Epoch: epoch, Sender: sender, Text: text, SentAt: sentAt,
+		GroupID: groupID, Epoch: epoch, Sender: sender, Text: text, Image: imgCopy, SentAt: sentAt,
 	})
 	if len(g.Messages) > s.maxMsgs {
 		g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
@@ -617,6 +768,9 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 	s.notifyLocked()
 	s.mu.Unlock()
 	if store != nil {
+		if imgMeta != nil && len(imgRaw) > 0 {
+			_ = store.SaveMedia(imgMeta.ID, imgRaw)
+		}
 		ctSum := sha256.Sum256([]byte(ctB64))
 		msgID := fmt.Sprintf("%s:%x", makeMessageID(groupID, sender, epoch), ctSum[:8])
 		_, _ = store.RecordIncoming(PersistentMessage{
@@ -625,6 +779,7 @@ func (s *Service) OpenGroupMessage(groupID string, epoch uint64, sender, ctB64 s
 			Sender:    sender,
 			Seq:       epoch,
 			Text:      text,
+			Image:     imgMeta,
 			SentAt:    sentAt,
 		})
 	}
@@ -667,6 +822,7 @@ func (s *Service) RevokeGroupMember(groupID, memberID string) (uint64, error) {
 	g.EpochKey = newKey
 	g.Epoch++
 	g.Seq++
+	s.persistGroupsLocked()
 	s.notifyLocked()
 	return g.Epoch, nil
 }
@@ -811,6 +967,7 @@ func (s *Service) acceptGroupInvite(inv GroupInvite) error {
 		g.Epoch = inv.Epoch
 		g.Seq = inv.Seq
 		g.EpochKey = key
+		s.persistGroupsLocked()
 		s.notifyLocked()
 		return nil
 	}
@@ -825,6 +982,7 @@ func (s *Service) acceptGroupInvite(inv GroupInvite) error {
 		SeenIDs:   map[string]bool{inv.EventID: true},
 		CreatedAt: time.Now().Unix(),
 	}
+	s.persistGroupsLocked()
 	s.notifyLocked()
 	return nil
 }
@@ -849,14 +1007,45 @@ func (s *Service) GroupEpochKey(groupID string, epoch uint64) ([]byte, bool) {
 }
 
 // ConfigureStore attaches a durable on-disk MessageStore to the IM service so
-// sequenced messages, ACKs, and retry queues survive process restarts.
+// sequenced messages, private group metadata, DMs, media, ACKs, and retry queues
+// survive process restarts.
 func (s *Service) ConfigureStore(dir string) error {
 	store, err := OpenMessageStore(dir)
 	if err != nil {
 		return err
 	}
+	savedGroups, _ := store.LoadGroups()
 	s.mu.Lock()
 	s.store = store
+	for _, pg := range savedGroups {
+		if pg.GroupID == "" || pg.GroupID == PublicGroupID {
+			continue
+		}
+		if _, exists := s.groups[pg.GroupID]; exists {
+			continue
+		}
+		key, err := base64.RawURLEncoding.DecodeString(pg.EpochKey)
+		if err != nil || len(key) != 32 {
+			continue
+		}
+		members := make(map[string]bool, len(pg.Members))
+		for _, id := range pg.Members {
+			if id != "" {
+				members[id] = true
+			}
+		}
+		s.groups[pg.GroupID] = &GroupState{
+			GroupID:   pg.GroupID,
+			Name:      pg.Name,
+			OwnerID:   pg.OwnerID,
+			Epoch:     pg.Epoch,
+			Seq:       pg.Seq,
+			EpochKey:  key,
+			Members:   members,
+			SeenIDs:   make(map[string]bool),
+			CreatedAt: pg.CreatedAt,
+		}
+	}
 	for _, g := range s.groups {
 		if g.SeenIDs == nil {
 			g.SeenIDs = make(map[string]bool)
@@ -868,14 +1057,27 @@ func (s *Service) ConfigureStore(dir string) error {
 		type existingKey struct {
 			sender string
 			text   string
+			imgID  string
 			sentAt int64
 		}
 		existing := make(map[existingKey]bool, len(g.Messages))
 		for _, m := range g.Messages {
-			existing[existingKey{sender: m.Sender, text: m.Text, sentAt: m.SentAt}] = true
+			imgID := ""
+			if m.Image != nil {
+				imgID = m.Image.ID
+			}
+			existing[existingKey{sender: m.Sender, text: m.Text, imgID: imgID, sentAt: m.SentAt}] = true
 		}
 		for _, pm := range persisted {
-			k := existingKey{sender: pm.Sender, text: pm.Text, sentAt: pm.SentAt}
+			imgID := ""
+			var imgCopy *ImageAttachment
+			if pm.Image != nil {
+				c := *pm.Image
+				c.DataB64 = ""
+				imgID = c.ID
+				imgCopy = &c
+			}
+			k := existingKey{sender: pm.Sender, text: pm.Text, imgID: imgID, sentAt: pm.SentAt}
 			if existing[k] {
 				continue
 			}
@@ -885,6 +1087,7 @@ func (s *Service) ConfigureStore(dir string) error {
 				Epoch:   g.Epoch,
 				Sender:  pm.Sender,
 				Text:    pm.Text,
+				Image:   imgCopy,
 				SentAt:  pm.SentAt,
 			})
 		}
@@ -894,6 +1097,49 @@ func (s *Service) ConfigureStore(dir string) error {
 		if len(g.Messages) > s.maxMsgs {
 			g.Messages = g.Messages[len(g.Messages)-s.maxMsgs:]
 		}
+	}
+	type dmKey struct {
+		peerID string
+		from   string
+		text   string
+		sentAt int64
+	}
+	existingDMs := make(map[dmKey]bool, len(s.dms))
+	for _, d := range s.dms {
+		existingDMs[dmKey{peerID: d.PeerID, from: d.From, text: d.Text, sentAt: d.SentAt}] = true
+	}
+	for _, pm := range store.Messages("") {
+		if !strings.HasPrefix(pm.ConvID, "dm:") {
+			continue
+		}
+		peerID := strings.TrimPrefix(pm.ConvID, "dm:")
+		if peerID == "" {
+			continue
+		}
+		k := dmKey{peerID: peerID, from: pm.Sender, text: pm.Text, sentAt: pm.SentAt}
+		if existingDMs[k] {
+			continue
+		}
+		existingDMs[k] = true
+		var imgCopy *ImageAttachment
+		if pm.Image != nil {
+			c := *pm.Image
+			c.DataB64 = ""
+			imgCopy = &c
+		}
+		s.dms = append(s.dms, DMRecord{
+			PeerID: peerID,
+			From:   pm.Sender,
+			Text:   pm.Text,
+			Image:  imgCopy,
+			SentAt: pm.SentAt,
+		})
+	}
+	sort.SliceStable(s.dms, func(i, j int) bool {
+		return s.dms[i].SentAt < s.dms[j].SentAt
+	})
+	if len(s.dms) > s.maxMsgs {
+		s.dms = s.dms[len(s.dms)-s.maxMsgs:]
 	}
 	s.notifyLocked()
 	s.mu.Unlock()
@@ -966,6 +1212,56 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeIMJSON(w, map[string]any{"ok": true, "epoch": ep, "cipher": ct})
+	case path == "/api/groups/send-image" && r.Method == http.MethodPost:
+		var req struct {
+			GroupID  string `json:"group_id"`
+			FileName string `json:"file_name"`
+			Caption  string `json:"caption"`
+			DataB64  string `json:"data_base64"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		req.GroupID = strings.TrimSpace(req.GroupID)
+		if req.GroupID == "" || strings.TrimSpace(req.DataB64) == "" {
+			http.Error(w, "group_id and data_base64 required", http.StatusBadRequest)
+			return
+		}
+		raw, err := base64.StdEncoding.DecodeString(req.DataB64)
+		if err != nil {
+			http.Error(w, "invalid base64 image data", http.StatusBadRequest)
+			return
+		}
+		sender := "local"
+		if s.ident != nil {
+			sender = s.ident.PeerID
+		}
+		ep, ct, meta, err := s.SealGroupImage(req.GroupID, sender, req.Caption, req.FileName, raw)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeIMJSON(w, map[string]any{"ok": true, "epoch": ep, "cipher": ct, "image": meta})
+	case strings.HasPrefix(path, "/api/media/") && r.Method == http.MethodGet:
+		id := strings.TrimPrefix(path, "/api/media/")
+		if !isValidMediaID(id) {
+			http.Error(w, "invalid media id", http.StatusBadRequest)
+			return
+		}
+		data, err := s.loadMedia(id)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		mime := http.DetectContentType(data)
+		if mime == "application/octet-stream" {
+			mime = "image/png"
+		}
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(data)
 	case path == "/api/store/messages" && r.Method == http.MethodGet:
 		store := s.Store()
 		if store == nil {

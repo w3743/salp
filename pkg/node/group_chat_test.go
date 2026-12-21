@@ -5,7 +5,12 @@ package node
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +26,13 @@ type imBootstrapResp struct {
 		Messages []struct {
 			Sender string `json:"sender"`
 			Text   string `json:"text"`
-			SentAt int64  `json:"sent_at"`
+			Image  *struct {
+				ID       string `json:"id"`
+				FileName string `json:"file_name"`
+				Width    int    `json:"width"`
+				Height   int    `json:"height"`
+			} `json:"image,omitempty"`
+			SentAt int64 `json:"sent_at"`
 		} `json:"messages"`
 	} `json:"groups"`
 }
@@ -249,4 +260,167 @@ func (c *captureConn) Write(p []byte) (int, error) {
 		c.onWrite(append([]byte(nil), p...))
 	}
 	return c.Conn.Write(p)
+}
+
+func TestTwoNodePublicGroupImageEndToEndAndRestart(t *testing.T) {
+	ctx := context.Background()
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+
+	nodeA, err := New(Config{Mode: "desktop", Role: "leaf", DataDir: dirA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeB, err := New(Config{Mode: "desktop", Role: "leaf", DataDir: dirB})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nodeA.privateMu.Lock()
+	nodeA.initPublicRosterLocked()
+	nodeA.publicRoster.merge(time.Now(), publicPeerEntry{
+		PeerID:     nodeB.ident.PeerID,
+		FabricIPv4: "100.64.9.3",
+		SeenAt:     time.Now().Unix(),
+	})
+	nodeA.privateMu.Unlock()
+
+	nodeB.privateMu.Lock()
+	nodeB.initPublicRosterLocked()
+	rosterB := nodeB.publicRoster
+	nodeB.privateMu.Unlock()
+
+	lnB, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lnB.Close()
+	go func() {
+		for {
+			conn, err := lnB.Accept()
+			if err != nil {
+				return
+			}
+			go rosterB.handleConn(conn)
+		}
+	}()
+
+	var dialer net.Dialer
+	nodeA.privateMu.Lock()
+	nodeA.publicDialFn = func(ctx context.Context, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "tcp", lnB.Addr().String())
+	}
+	nodeA.privateMu.Unlock()
+
+	srvA := httptest.NewServer(nodeA.Handler())
+	defer srvA.Close()
+	srvB := httptest.NewServer(nodeB.Handler())
+	defer srvB.Close()
+
+	csrfA := fetchCSRF(t, srvA)
+	csrfB := fetchCSRF(t, srvB)
+
+	// Build a noisy >70 KiB PNG so the test also verifies frames exceeding the 64 KiB gossip limit.
+	img := image.NewRGBA(image.Rect(0, 0, 220, 140))
+	for y := 0; y < 140; y++ {
+		for x := 0; x < 220; x++ {
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8((x*37 + y*17) ^ (x * y)),
+				G: uint8((x*13 + y*53) ^ (x + y*3)),
+				B: uint8((x*71 + y*29) ^ (x*2 - y)),
+				A: 255,
+			})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	rawPNG := pngBuf.Bytes()
+	if len(rawPNG) <= 64*1024 {
+		t.Fatalf("expected test PNG > 64 KiB to exercise large chat frame path, got %d bytes", len(rawPNG))
+	}
+
+	body, _ := json.Marshal(map[string]string{
+		"group_id":    "public",
+		"file_name":   "large.png",
+		"caption":     "large image test",
+		"data_base64": base64.StdEncoding.EncodeToString(rawPNG),
+	})
+	req, err := http.NewRequest(http.MethodPost, srvA.URL+"/api/desktop/im/groups/send-image", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Salp-CSRF", csrfA)
+	resp, err := srvA.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST send-image status=%d", resp.StatusCode)
+	}
+
+	var gotMediaID string
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		bootB := getIMBootstrap(t, srvB, csrfB)
+		for _, g := range bootB.Groups {
+			if g.GroupID != "public" {
+				continue
+			}
+			for _, m := range g.Messages {
+				if m.Image != nil && m.Text == "large image test" {
+					gotMediaID = m.Image.ID
+				}
+			}
+		}
+		if gotMediaID != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for large image message on node B: %+v", bootB)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// Verify Node B serves exact image bytes via /api/desktop/im/media/<id>.
+	mReq, _ := http.NewRequest(http.MethodGet, srvB.URL+"/api/desktop/im/media/"+gotMediaID, nil)
+	mReq.Header.Set("X-Salp-CSRF", csrfB)
+	mResp, err := srvB.Client().Do(mReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotBytes, _ := io.ReadAll(mResp.Body)
+	mResp.Body.Close()
+	if mResp.StatusCode != http.StatusOK || !bytes.Equal(gotBytes, rawPNG) {
+		t.Fatalf("media mismatch on node B: status=%d len=%d want=%d", mResp.StatusCode, len(gotBytes), len(rawPNG))
+	}
+
+	// Restart Node B and confirm metadata + bytes remain accessible.
+	srvA.Close()
+	srvB.Close()
+	_ = nodeA.Close(ctx)
+	_ = nodeB.Close(ctx)
+
+	nodeB2, err := New(Config{Mode: "desktop", Role: "leaf", DataDir: dirB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nodeB2.Close(ctx)
+	srvB2 := httptest.NewServer(nodeB2.Handler())
+	defer srvB2.Close()
+	csrfB2 := fetchCSRF(t, srvB2)
+	mReq2, _ := http.NewRequest(http.MethodGet, srvB2.URL+"/api/desktop/im/media/"+gotMediaID, nil)
+	mReq2.Header.Set("X-Salp-CSRF", csrfB2)
+	mResp2, err := srvB2.Client().Do(mReq2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotBytes2, _ := io.ReadAll(mResp2.Body)
+	mResp2.Body.Close()
+	if mResp2.StatusCode != http.StatusOK || !bytes.Equal(gotBytes2, rawPNG) {
+		t.Fatalf("media mismatch after restart on node B2: status=%d len=%d want=%d", mResp2.StatusCode, len(gotBytes2), len(rawPNG))
+	}
 }

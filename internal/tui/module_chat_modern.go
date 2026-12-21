@@ -294,6 +294,16 @@ func renderWeChatSidebar(app *App, sideW, h int, m Messages) []string {
 					who = who[:8]
 				}
 				txt := strings.ReplaceAll(strings.ReplaceAll(last.Text, "\n", " "), "\r", "")
+				if last.Image != nil {
+					tag := pickStr(m, "[图片]", "[Image]")
+					if txt != "" {
+						txt = tag + " " + txt
+					} else if last.Image.FileName != "" {
+						txt = tag + " " + last.Image.FileName
+					} else {
+						txt = tag
+					}
+				}
 				if who != "" {
 					preview = who + ": " + txt
 				} else {
@@ -356,6 +366,30 @@ func renderWeChatSidebar(app *App, sideW, h int, m Messages) []string {
 	return side
 }
 
+func wrapMessageContent(app *App, msg IMMessage, maxW, maxImgRows int, m Messages) []string {
+	var lines []string
+	if msg.Image != nil {
+		label := fmt.Sprintf("🖼 %s (%dx%d)", msg.Image.FileName, msg.Image.Width, msg.Image.Height)
+		if msg.Image.Width == 0 || msg.Image.Height == 0 {
+			label = pickStr(m, "🖼 [图片]", "🖼 [Image]")
+		}
+		imgCols := max(10, min(maxW, 44))
+		if thumb := app.cachedImageLines(msg.Image, imgCols, maxImgRows); len(thumb) > 0 {
+			lines = append(lines, thumb...)
+		} else {
+			lines = append(lines, ansiMuted+pickStr(m, "[图片加载中…]", "[Loading image…]")+ansiReset)
+		}
+		lines = append(lines, ansiMuted+truncate(label, maxW)+ansiReset)
+	}
+	if strings.TrimSpace(msg.Text) != "" {
+		lines = append(lines, wrapText(msg.Text, maxW)...)
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "")
+	}
+	return lines
+}
+
 func renderWeChatMessages(app *App, c *Conversation, mainW, avail, leftCol int, m Messages) []string {
 	var msgLines []string
 	if len(c.Messages) == 0 {
@@ -378,7 +412,7 @@ func renderWeChatMessages(app *App, c *Conversation, mainW, avail, leftCol int, 
 			} else if len(who) > 12 {
 				who = who[:12]
 			}
-			wrapped := wrapText(msg.Text, maxBubbleTextW)
+			wrapped := wrapMessageContent(app, msg, maxBubbleTextW, 12, m)
 			innerW := 2
 			for _, wl := range wrapped {
 				if dw := displayWidth(wl); dw > innerW {
@@ -434,7 +468,7 @@ func renderWeChatMessages(app *App, c *Conversation, mainW, avail, leftCol int, 
 				suffix = " " + ansiMuted + m.Delivered + ansiReset
 			}
 			msgLines = append(msgLines, fmt.Sprintf("  %s%s%s %s%s%s%s", hdrColor+ansiBold, who, ansiReset, ansiMuted, ts, ansiReset, suffix))
-			for _, wl := range wrapText(msg.Text, max(8, mainW-4)) {
+			for _, wl := range wrapMessageContent(app, msg, max(8, mainW-4), 8, m) {
 				msgLines = append(msgLines, "    "+wl)
 			}
 		}

@@ -82,6 +82,9 @@ type App struct {
 	imState          IMBootstrap
 	convs            []Conversation
 	sentLocal        map[string][]IMMessage
+	imgBytes         map[string][]byte
+	imgOrder         []string
+	imgLines         map[string][]string
 	msgScroll        int
 	chatFocus        chatPane
 	layer            uiLayer
@@ -264,6 +267,8 @@ func NewApp(client *Client, out io.Writer, lang Lang) *App {
 		height:    30,
 		mouseOn:   true,
 		sentLocal: make(map[string][]IMMessage),
+		imgBytes:  make(map[string][]byte),
+		imgLines:  make(map[string][]string),
 		balances:  make(map[string]int64),
 	}
 }
@@ -290,7 +295,7 @@ func (a *App) addBodyHit(bodyLineIdx, x1, x2 int, fn func(ctx context.Context)) 
 }
 
 // RunLoop enters raw alternate-screen terminal mode with SGR mouse enabled.
-func (a *App) RunLoop(parentCtx context.Context) error {
+func (a *App) RunLoop(parentCtx context.Context) (retErr error) {
 	ctx, stop := signal.NotifyContext(parentCtx, syscall.SIGTERM)
 	defer stop()
 
@@ -301,9 +306,14 @@ func (a *App) RunLoop(parentCtx context.Context) error {
 	a.ts = ts
 	a.mouseOn = true
 	defer func() {
+		r := recover()
 		_, _ = io.WriteString(a.out, ansiReset+ansiMouseOff+ansiAltExit)
 		ts.restore()
 		a.ts = nil
+		if r != nil {
+			desktop.LogRecoveredPanic("tui", r)
+			retErr = fmt.Errorf("tui panic recovered: %v", r)
+		}
 	}()
 	_, _ = io.WriteString(a.out, ansiAltEnter+ansiMouseOn+ansiClearAll)
 
@@ -313,11 +323,16 @@ func (a *App) RunLoop(parentCtx context.Context) error {
 
 	keyCh := make(chan KeyEvent, 64)
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				desktop.LogRecoveredPanic("tui-stdin", r)
+			}
+			close(keyCh)
+		}()
 		buf := make([]byte, 256)
 		for {
 			n, err := os.Stdin.Read(buf)
 			if err != nil || n == 0 {
-				close(keyCh)
 				return
 			}
 			for _, ev := range decodeKeys(buf[:n]) {
@@ -380,7 +395,58 @@ func (a *App) refreshIM(ctx context.Context) {
 		return
 	}
 	a.imState = boot
+	a.fetchMissingImages(cctx)
 	a.rebuildConversations()
+}
+
+const (
+	maxCachedImages       = 48
+	maxCachedImageRenders = 96
+)
+
+func (a *App) fetchMissingImages(ctx context.Context) {
+	if a.client == nil {
+		return
+	}
+	if a.imgBytes == nil {
+		a.imgBytes = make(map[string][]byte)
+	}
+	fetched := 0
+	const maxPerRefresh = 4
+	tryFetch := func(img *IMImage) {
+		if img == nil || img.ID == "" || fetched >= maxPerRefresh {
+			return
+		}
+		if _, ok := a.imgBytes[img.ID]; ok {
+			return
+		}
+		data, err := a.client.IMMedia(ctx, img.ID)
+		if err != nil || len(data) == 0 {
+			return
+		}
+		a.imgBytes[img.ID] = data
+		a.imgOrder = append(a.imgOrder, img.ID)
+		for len(a.imgOrder) > maxCachedImages {
+			evict := a.imgOrder[0]
+			a.imgOrder = a.imgOrder[1:]
+			delete(a.imgBytes, evict)
+			prefix := evict + ":"
+			for k := range a.imgLines {
+				if strings.HasPrefix(k, prefix) {
+					delete(a.imgLines, k)
+				}
+			}
+		}
+		fetched++
+	}
+	for _, g := range a.imState.Groups {
+		for i := len(g.Messages) - 1; i >= 0; i-- {
+			tryFetch(g.Messages[i].Image)
+		}
+	}
+	for i := len(a.imState.DMs) - 1; i >= 0; i-- {
+		tryFetch(a.imState.DMs[i].Image)
+	}
 }
 
 func (a *App) rebuildConversations() {
@@ -408,11 +474,19 @@ func (a *App) rebuildConversations() {
 	for _, id := range a.imState.Peers {
 		getDM(id)
 	}
+	seenDM := make(map[string]bool, len(a.imState.DMs))
 	for _, m := range a.imState.DMs {
 		getDM(m.PeerID).Messages = append(getDM(m.PeerID).Messages, m)
+		seenDM[fmt.Sprintf("%s\x00%s\x00%s\x00%d", m.PeerID, m.Author(), m.Text, m.SentAt)] = true
 	}
 	for id, msgs := range a.sentLocal {
-		getDM(id).Messages = append(getDM(id).Messages, msgs...)
+		for _, m := range msgs {
+			key := fmt.Sprintf("%s\x00%s\x00%s\x00%d", id, m.Author(), m.Text, m.SentAt)
+			if seenDM[key] {
+				continue
+			}
+			getDM(id).Messages = append(getDM(id).Messages, m)
+		}
 	}
 
 	convs := make([]Conversation, 0, len(dmMap)+len(a.imState.Groups)+2)
@@ -1135,6 +1209,8 @@ func (a *App) execSlash(ctx context.Context, line string) {
 	case "/voice":
 		a.groupTab = 2
 		cmd = "/chat"
+	case "/image":
+		cmd = "/img"
 	}
 	for i, mod := range a.registry.All() {
 		if strings.EqualFold(mod.SlashName(), cmd) {

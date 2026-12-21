@@ -231,6 +231,32 @@ func (*chatModule) Actions(app *App) []Action {
 			},
 		},
 		{
+			ID: "chat.sendimage", Key: 'p',
+			Label: func(m Messages) string { return pickStr(m, "发送图片", "Send Image") },
+			Desc: func(m Messages) string {
+				return pickStr(m, "向当前群发送图片 (PNG/JPEG/GIF, ≤2MiB)", "Send image to current group (PNG/JPEG/GIF, ≤2MiB)")
+			},
+			Slash: "/img", Usage: "/img <local_path> [caption]",
+			Fields: []FormField{
+				{Key: "path", Label: func(m Messages) string { return pickStr(m, "图片路径", "Image Path") }, Placeholder: func(m Messages) string { return `C:\path\to\photo.png` }, Required: true},
+				{Key: "caption", Label: func(m Messages) string { return pickStr(m, "附言(可选)", "Caption (optional)") }, Placeholder: func(m Messages) string { return "" }},
+			},
+			Run: func(ctx context.Context, app *App, v map[string]string) error {
+				p := strings.Trim(v["path"], `"'`)
+				c := app.activeConv()
+				if c == nil || c.Kind != "group" {
+					return errors.New("select a group conversation to send images")
+				}
+				if err := app.client.SendGroupImage(ctx, c.ID, p, v["caption"]); err != nil {
+					return err
+				}
+				app.refreshIM(ctx)
+				app.msgScroll = 0
+				app.setToast(pickStr(app.lang.Catalog(), "图片已发送", "Image sent"), false)
+				return nil
+			},
+		},
+		{
 			ID: "chat.sync", Key: 's',
 			Label: func(m Messages) string { return m.ActSync },
 			Desc:  func(m Messages) string { return m.CmdDescSync },
@@ -301,6 +327,7 @@ func (cm *chatModule) BarActions(app *App) []Action {
 		}
 	default: // Messages
 		keep["chat.newgroup"] = true
+		keep["chat.sendimage"] = true
 		keep["chat.sync"] = true
 		keep["chat.copy"] = true
 		keep["chat.copyid"] = true

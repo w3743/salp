@@ -2,8 +2,12 @@ package im
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -226,5 +230,111 @@ func TestIMServiceSealAndOpenPersistToStore(t *testing.T) {
 	}
 	if msgs := restartedB.Store().Messages(PublicGroupID); len(msgs) != 1 || msgs[0].Text != "hello persisted group" {
 		t.Fatalf("expected single deduplicated incoming message on B, got %+v", msgs)
+	}
+}
+
+func makeTestPNG(w, h int, c color.RGBA) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
+func TestIMServiceImageSendOpenMediaAndRestart(t *testing.T) {
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	alice := NewService(nil)
+	bob := NewService(nil)
+	if err := alice.ConfigureStore(dirA); err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.ConfigureStore(dirB); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := makeTestPNG(16, 12, color.RGBA{R: 255, G: 80, B: 40, A: 255})
+	body, _ := json.Marshal(map[string]string{
+		"group_id":    PublicGroupID,
+		"file_name":   "sunset.png",
+		"caption":     "nice view",
+		"data_base64": base64.StdEncoding.EncodeToString(raw),
+	})
+	rr := httptest.NewRecorder()
+	alice.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/p/im/api/groups/send-image", bytes.NewReader(body)))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("send-image failed: code=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var sendResp struct {
+		OK     bool            `json:"ok"`
+		Epoch  uint64          `json:"epoch"`
+		Cipher string          `json:"cipher"`
+		Image  ImageAttachment `json:"image"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &sendResp); err != nil || !sendResp.OK || sendResp.Image.ID == "" {
+		t.Fatalf("unexpected send-image resp: err=%v body=%s", err, rr.Body.String())
+	}
+	if sendResp.Image.Width != 16 || sendResp.Image.Height != 12 || sendResp.Image.MimeType != "image/png" {
+		t.Fatalf("unexpected image metadata: %+v", sendResp.Image)
+	}
+
+	// Bob decrypts the ciphertext frame.
+	if _, err := bob.OpenGroupMessage(PublicGroupID, sendResp.Epoch, "alice", sendResp.Cipher); err != nil {
+		t.Fatalf("bob OpenGroupMessage: %v", err)
+	}
+
+	// Restart both services and verify metadata + raw media bytes survive.
+	reA := NewService(nil)
+	reB := NewService(nil)
+	if err := reA.ConfigureStore(dirA); err != nil {
+		t.Fatal(err)
+	}
+	if err := reB.ConfigureStore(dirB); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		svc  *Service
+	}{{"A", reA}, {"B", reB}} {
+		rr = httptest.NewRecorder()
+		tc.svc.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/p/im/api/media/"+sendResp.Image.ID, nil))
+		if rr.Code != http.StatusOK || !bytes.Equal(rr.Body.Bytes(), raw) {
+			t.Fatalf("%s: expected persisted media bytes code=%d len=%d want=%d", tc.name, rr.Code, rr.Body.Len(), len(raw))
+		}
+		msgs := tc.svc.Store().Messages(PublicGroupID)
+		if len(msgs) != 1 || msgs[0].Image == nil || msgs[0].Image.ID != sendResp.Image.ID || msgs[0].Text != "nice view" {
+			t.Fatalf("%s: unexpected hydrated messages: %+v", tc.name, msgs)
+		}
+	}
+}
+
+func TestMessageStoreChronologicalOrderAndPrivateGroupRestart(t *testing.T) {
+	dir := t.TempDir()
+	svc := NewService(nil)
+	if err := svc.ConfigureStore(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateGroup("team-1", "Team One"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = svc.Store().RecordIncoming(PersistentMessage{MessageID: "m2", ConvID: "team-1", Sender: "bob", Seq: 1, Text: "second", SentAt: 200})
+	_, _ = svc.Store().RecordIncoming(PersistentMessage{MessageID: "m1", ConvID: "team-1", Sender: "zoe", Seq: 1, Text: "first", SentAt: 100})
+
+	reloaded := NewService(nil)
+	if err := reloaded.ConfigureStore(dir); err != nil {
+		t.Fatal(err)
+	}
+	reloaded.mu.RLock()
+	g, ok := reloaded.groups["team-1"]
+	reloaded.mu.RUnlock()
+	if !ok || g.Name != "Team One" {
+		t.Fatalf("expected private group team-1 to persist across restart, got ok=%v g=%+v", ok, g)
+	}
+	if len(g.Messages) != 2 || g.Messages[0].Text != "first" || g.Messages[1].Text != "second" {
+		t.Fatalf("expected chronological order [first, second], got %+v", g.Messages)
 	}
 }
