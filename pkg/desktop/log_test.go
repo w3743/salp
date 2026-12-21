@@ -106,3 +106,40 @@ func TestLogRecoveredPanicWritesStackToLog(t *testing.T) {
 		t.Fatalf("expected stack trace in salp.log, got %q", text)
 	}
 }
+
+func TestRedirectLogToFileCreatesAndCleansCrashLog(t *testing.T) {
+	dir := t.TempDir()
+	crashPath := filepath.Join(dir, desktopCrashFileName)
+	cleanup, err := RedirectLogToFile(dir)
+	if err != nil {
+		t.Fatalf("RedirectLogToFile: %v", err)
+	}
+	if _, err := os.Stat(crashPath); err != nil {
+		t.Fatalf("expected salp-crash.log to be created: %v", err)
+	}
+	cleanup()
+	// Idempotent cleanup.
+	cleanup()
+}
+
+func TestRedirectLogToFileRotatesOversizedCrashLog(t *testing.T) {
+	dir := t.TempDir()
+	crashPath := filepath.Join(dir, desktopCrashFileName)
+	prevPath := filepath.Join(dir, desktopCrashPrevName)
+	oversized := bytes.Repeat([]byte("c"), maxDesktopLogBytes+64)
+	if err := os.WriteFile(crashPath, oversized, 0o600); err != nil {
+		t.Fatalf("seed oversized crash log: %v", err)
+	}
+	cleanup, err := RedirectLogToFile(dir)
+	if err != nil {
+		t.Fatalf("RedirectLogToFile: %v", err)
+	}
+	cleanup()
+	prevData, err := os.ReadFile(prevPath)
+	if err != nil {
+		t.Fatalf("expected rotated salp-crash.log.prev: %v", err)
+	}
+	if len(prevData) != len(oversized) {
+		t.Fatalf("rotated crash prev size = %d, want %d", len(prevData), len(oversized))
+	}
+}

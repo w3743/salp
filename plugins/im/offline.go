@@ -210,6 +210,17 @@ func (s *Service) DepositOffline(ctx context.Context, id string, text []byte) er
 	if len(failures) == len(replicas) {
 		return errors.Join(failures...)
 	}
+	selfID := ""
+	if s.ident != nil {
+		selfID = s.ident.PeerID
+	}
+	s.mu.Lock()
+	s.appendDMLocked(DMRecord{PeerID: id, From: selfID, Text: string(text), SentAt: now})
+	store := s.store
+	s.mu.Unlock()
+	if store != nil {
+		_, _ = store.RecordOutgoing("dm:"+id, selfID, string(text))
+	}
 	return nil
 }
 

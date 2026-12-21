@@ -12,22 +12,38 @@ import (
 	"time"
 )
 
-const messageStoreFile = "messages.json"
+const (
+	messageStoreFile = "messages.json"
+	groupStoreFile   = "groups.json"
+	mediaStoreDir    = "media"
+)
 
 // PersistentMessage is a sequenced, deduplicated, ACK-tracked chat message
 // persisted to disk so confirmed messages survive restarts with zero loss or
 // duplication.
 type PersistentMessage struct {
-	MessageID string `json:"message_id"`
-	ConvID    string `json:"conv_id"`
-	Sender    string `json:"sender"`
-	Seq       uint64 `json:"seq"`
-	Text      string `json:"text"`
-	SentAt    int64  `json:"sent_at"`
-	Outgoing  bool   `json:"outgoing,omitempty"`
-	Acked     bool   `json:"acked,omitempty"`
-	AckedAt   int64  `json:"acked_at,omitempty"`
-	Attempts  int    `json:"attempts,omitempty"`
+	MessageID string           `json:"message_id"`
+	ConvID    string           `json:"conv_id"`
+	Sender    string           `json:"sender"`
+	Seq       uint64           `json:"seq"`
+	Text      string           `json:"text"`
+	Image     *ImageAttachment `json:"image,omitempty"`
+	SentAt    int64            `json:"sent_at"`
+	Outgoing  bool             `json:"outgoing,omitempty"`
+	Acked     bool             `json:"acked,omitempty"`
+	AckedAt   int64            `json:"acked_at,omitempty"`
+	Attempts  int              `json:"attempts,omitempty"`
+}
+
+type persistedGroup struct {
+	GroupID   string   `json:"group_id"`
+	Name      string   `json:"name"`
+	OwnerID   string   `json:"owner_id"`
+	Epoch     uint64   `json:"epoch"`
+	Seq       uint64   `json:"seq"`
+	EpochKey  string   `json:"epoch_key"`
+	Members   []string `json:"members"`
+	CreatedAt int64    `json:"created_at"`
 }
 
 type messageStoreDisk struct {
@@ -95,10 +111,22 @@ func OpenMessageStore(dir string) (*MessageStore, error) {
 // RecordOutgoing assigns the next monotonic sequence number for (convID, sender),
 // creates an unacknowledged outgoing message, and persists it atomically.
 func (s *MessageStore) RecordOutgoing(convID, sender, text string) (PersistentMessage, error) {
+	return s.RecordOutgoingWithImage(convID, sender, text, nil)
+}
+
+// RecordOutgoingWithImage persists an outgoing message that may contain text,
+// an image attachment, or both.
+func (s *MessageStore) RecordOutgoingWithImage(convID, sender, text string, img *ImageAttachment) (PersistentMessage, error) {
 	convID = strings.TrimSpace(convID)
 	sender = strings.TrimSpace(sender)
-	if convID == "" || sender == "" || text == "" {
-		return PersistentMessage{}, errors.New("im: conv_id, sender, and text are required")
+	if convID == "" || sender == "" || (text == "" && img == nil) {
+		return PersistentMessage{}, errors.New("im: conv_id, sender, and text or image are required")
+	}
+	var imgCopy *ImageAttachment
+	if img != nil {
+		c := *img
+		c.DataB64 = ""
+		imgCopy = &c
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,6 +138,7 @@ func (s *MessageStore) RecordOutgoing(convID, sender, text string) (PersistentMe
 		Sender:    sender,
 		Seq:       seq,
 		Text:      text,
+		Image:     imgCopy,
 		SentAt:    time.Now().Unix(),
 		Outgoing:  true,
 		Attempts:  1,
@@ -130,8 +159,13 @@ func (s *MessageStore) RecordIncoming(msg PersistentMessage) (bool, error) {
 	msg.MessageID = strings.TrimSpace(msg.MessageID)
 	msg.ConvID = strings.TrimSpace(msg.ConvID)
 	msg.Sender = strings.TrimSpace(msg.Sender)
-	if msg.MessageID == "" || msg.ConvID == "" || msg.Sender == "" || msg.Seq == 0 {
+	if msg.MessageID == "" || msg.ConvID == "" || msg.Sender == "" || msg.Seq == 0 || (msg.Text == "" && msg.Image == nil) {
 		return false, errors.New("im: invalid incoming message")
+	}
+	if msg.Image != nil {
+		c := *msg.Image
+		c.DataB64 = ""
+		msg.Image = &c
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -216,7 +250,7 @@ func (s *MessageStore) PendingRetries(maxAttempts int) []PersistentMessage {
 	return out
 }
 
-// Messages returns all messages for convID sorted by sequence number and ID.
+// Messages returns all messages for convID sorted chronologically (SentAt, Seq, MessageID).
 func (s *MessageStore) Messages(convID string) []PersistentMessage {
 	convID = strings.TrimSpace(convID)
 	s.mu.Lock()
@@ -228,8 +262,8 @@ func (s *MessageStore) Messages(convID string) []PersistentMessage {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Sender != out[j].Sender {
-			return out[i].Sender < out[j].Sender
+		if out[i].SentAt != out[j].SentAt {
+			return out[i].SentAt < out[j].SentAt
 		}
 		if out[i].Seq != out[j].Seq {
 			return out[i].Seq < out[j].Seq
@@ -237,6 +271,108 @@ func (s *MessageStore) Messages(convID string) []PersistentMessage {
 		return out[i].MessageID < out[j].MessageID
 	})
 	return out
+}
+
+func (s *MessageStore) mediaDir() string {
+	return filepath.Join(filepath.Dir(s.path), mediaStoreDir)
+}
+
+// SaveMedia atomically writes validated image bytes under <dir>/media/<id>.
+func (s *MessageStore) SaveMedia(id string, data []byte) error {
+	if !isValidMediaID(id) {
+		return errors.New("im: invalid media id")
+	}
+	if len(data) == 0 || len(data) > MaxImageBytes {
+		return errors.New("im: invalid media size")
+	}
+	dir := s.mediaDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	dst := filepath.Join(dir, id)
+	if _, err := os.Stat(dst); err == nil {
+		return nil
+	}
+	return atomicWriteFile(dst, data, 0o600)
+}
+
+// LoadMedia reads media bytes stored under <dir>/media/<id>.
+func (s *MessageStore) LoadMedia(id string) ([]byte, error) {
+	if !isValidMediaID(id) {
+		return nil, errors.New("im: invalid media id")
+	}
+	return os.ReadFile(filepath.Join(s.mediaDir(), id))
+}
+
+// MediaPath returns the on-disk path for id if it exists and is valid.
+func (s *MessageStore) MediaPath(id string) (string, error) {
+	if !isValidMediaID(id) {
+		return "", errors.New("im: invalid media id")
+	}
+	p := filepath.Join(s.mediaDir(), id)
+	if _, err := os.Stat(p); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
+// SaveGroups atomically persists private group metadata alongside messages.json.
+func (s *MessageStore) SaveGroups(groups []persistedGroup) error {
+	raw, err := json.Marshal(groups)
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(filepath.Join(filepath.Dir(s.path), groupStoreFile), raw, 0o600)
+}
+
+// LoadGroups loads persisted private group metadata if present.
+func (s *MessageStore) LoadGroups() ([]persistedGroup, error) {
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(s.path), groupStoreFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []persistedGroup
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("im: corrupt group store: %w", err)
+	}
+	return out, nil
+}
+
+func atomicWriteFile(path string, raw []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".im-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // ConfirmedCount returns the number of acknowledged messages in convID.
@@ -258,35 +394,5 @@ func (s *MessageStore) flushLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".messages-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, s.path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return atomicWriteFile(s.path, raw, 0o600)
 }

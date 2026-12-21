@@ -3,6 +3,7 @@ package im
 import (
 	"net/http"
 	"sort"
+	"strings"
 )
 
 func (s *Service) ServeTerminal(w http.ResponseWriter, r *http.Request) {
@@ -16,6 +17,14 @@ func (s *Service) ServeTerminal(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/groups/send":
 		r = r.Clone(r.Context())
 		r.URL.Path = "/api/groups/send"
+		s.ServeHTTP(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/groups/send-image":
+		r = r.Clone(r.Context())
+		r.URL.Path = "/api/groups/send-image"
+		s.ServeHTTP(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/media/"):
+		r = r.Clone(r.Context())
+		r.URL.Path = "/api" + r.URL.Path
 		s.ServeHTTP(w, r)
 	default:
 		http.NotFound(w, r)

@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,18 +33,20 @@ const (
 	// presence discovery so peers on the same LAN find each other immediately.
 	PublicGroupLANPort uint16 = 17913
 
-	publicGroupGossipKind    = "salp-public-group-v1"
-	publicGroupLANKind       = "salp-public-lan-v1"
-	publicGroupMaxPeers      = 512
-	publicGroupMaxFrameBytes = 64 * 1024
-	publicGroupLANMaxBytes   = 2048
-	publicGroupPeerTTL       = 10 * time.Minute
-	publicGroupOnlineWindow  = 2 * time.Minute
-	publicGroupMaxSkew       = 2 * time.Minute
-	publicGroupGossipFanout  = 4
-	publicGroupRouteFanout   = 16
-	publicGroupSyncInterval  = 15 * time.Second
-	publicGroupLANInterval   = 3 * time.Second
+	publicGroupGossipKind        = "salp-public-group-v1"
+	publicGroupLANKind           = "salp-public-lan-v1"
+	publicGroupMaxPeers          = 512
+	publicGroupMaxFrameBytes     = 64 * 1024
+	publicGroupMaxChatFrameBytes = 4 << 20
+	publicGroupMaxConns          = 32
+	publicGroupLANMaxBytes       = 2048
+	publicGroupPeerTTL           = 10 * time.Minute
+	publicGroupOnlineWindow      = 2 * time.Minute
+	publicGroupMaxSkew           = 2 * time.Minute
+	publicGroupGossipFanout      = 4
+	publicGroupRouteFanout       = 16
+	publicGroupSyncInterval      = 15 * time.Second
+	publicGroupLANInterval       = 3 * time.Second
 )
 
 type publicPeerEntry struct {
@@ -383,10 +387,17 @@ func writePublicGroupFrame(conn net.Conn, frame publicGroupFrame) error {
 	return err
 }
 
+func recoverNodePanic(component string) {
+	if r := recover(); r != nil {
+		log.Printf("salp panic (%s): %v\n%s", component, r, debug.Stack())
+	}
+}
+
 func (r *publicRoster) handleConn(conn net.Conn) {
+	defer recoverNodePanic("public-roster-conn")
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
-	rd := bufio.NewReaderSize(io.LimitReader(conn, publicGroupMaxFrameBytes), publicGroupMaxFrameBytes)
+	rd := bufio.NewReaderSize(io.LimitReader(conn, publicGroupMaxChatFrameBytes), publicGroupMaxFrameBytes)
 	line, err := rd.ReadBytes('\n')
 	if err != nil {
 		return
@@ -397,22 +408,25 @@ func (r *publicRoster) handleConn(conn net.Conn) {
 	if err := json.Unmarshal(line, &env); err != nil {
 		return
 	}
+	if env.Kind == publicGroupChatKind {
+		r.mu.Lock()
+		handler := r.onChatFrame
+		r.mu.Unlock()
+		if handler != nil {
+			_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
+			handler(line, conn)
+		}
+		return
+	}
+	if len(line) > publicGroupMaxFrameBytes {
+		return
+	}
 	if env.Kind == updater.PeerUpdateFrameKind {
 		r.mu.Lock()
 		handler := r.onUpdateConn
 		r.mu.Unlock()
 		if handler != nil {
 			_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-			handler(line, conn)
-		}
-		return
-	}
-	if env.Kind == publicGroupChatKind {
-		r.mu.Lock()
-		handler := r.onChatFrame
-		r.mu.Unlock()
-		if handler != nil {
-			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 			handler(line, conn)
 		}
 		return
@@ -552,10 +566,12 @@ func startPublicLANPresenceLoop(
 		localPort = ua.Port
 	}
 	go func() {
+		defer recoverNodePanic("public-lan-closer")
 		<-ctx.Done()
 		_ = conn.Close()
 	}()
 	go func() {
+		defer recoverNodePanic("public-lan-reader")
 		buf := make([]byte, publicGroupLANMaxBytes+1)
 		lastReply := make(map[string]time.Time)
 		for {
@@ -618,12 +634,17 @@ func startPublicLANPresenceLoop(
 			}
 			if added && onNewPeer != nil {
 				if addr, err := fabricAddr(strings.TrimSpace(b.FabricIPv4)); err == nil {
-					go onNewPeer(addr.String())
+					targetIP := addr.String()
+					go func() {
+						defer recoverNodePanic("public-lan-exchange")
+						onNewPeer(targetIP)
+					}()
 				}
 			}
 		}
 	}()
 	go func() {
+		defer recoverNodePanic("public-lan-sender")
 		sendOnce := func() {
 			raw, err := json.Marshal(roster.buildLANBeacon(time.Now()))
 			if err != nil || len(raw) > publicGroupLANMaxBytes {
@@ -731,7 +752,9 @@ func (d *Node) startPublicGroupGossipLoop(ctx context.Context) {
 		d.publicGossipLn = ln
 		d.privateMu.Unlock()
 		go func() {
+			defer recoverNodePanic("public-gossip-accept")
 			defer ln.Close()
+			sem := make(chan struct{}, publicGroupMaxConns)
 			for {
 				conn, err := ln.Accept()
 				if err != nil {
@@ -740,7 +763,15 @@ func (d *Node) startPublicGroupGossipLoop(ctx context.Context) {
 					}
 					return
 				}
-				go roster.handleConn(conn)
+				select {
+				case sem <- struct{}{}:
+					go func(c net.Conn) {
+						defer func() { <-sem }()
+						roster.handleConn(c)
+					}(conn)
+				default:
+					_ = conn.Close()
+				}
 			}
 		}()
 	}
@@ -770,6 +801,7 @@ func (d *Node) startPublicGroupGossipLoop(ctx context.Context) {
 	}
 	seeds := parsePublicGroupSeeds(os.Getenv("SALP_PUBLIC_GROUP_SEEDS"), PublicGroupGossipPort)
 	go func() {
+		defer recoverNodePanic("public-gossip-loop")
 		round := func() {
 			cur := currentFabric()
 			if cur == nil {

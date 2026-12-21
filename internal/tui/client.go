@@ -349,13 +349,23 @@ type IMGroup struct {
 	Messages []IMMessage `json:"messages"`
 }
 
+type IMImage struct {
+	ID       string `json:"id,omitempty"`
+	FileName string `json:"file_name,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
+	Size     int    `json:"size,omitempty"`
+}
+
 type IMMessage struct {
-	PeerID    string `json:"peer_id,omitempty"`
-	From      string `json:"from,omitempty"`
-	Sender    string `json:"sender,omitempty"`
-	Text      string `json:"text"`
-	SentAt    int64  `json:"sent_at"`
-	Deposited bool   `json:"-"`
+	PeerID    string   `json:"peer_id,omitempty"`
+	From      string   `json:"from,omitempty"`
+	Sender    string   `json:"sender,omitempty"`
+	Text      string   `json:"text"`
+	Image     *IMImage `json:"image,omitempty"`
+	SentAt    int64    `json:"sent_at"`
+	Deposited bool     `json:"-"`
 }
 
 func (m IMMessage) Author() string {
@@ -402,6 +412,47 @@ func (c *Client) SendGroupMessage(ctx context.Context, groupID, text string) err
 		"group_id": groupID,
 		"text":     text,
 	}, nil)
+}
+
+const maxClientImageBytes = 2 << 20
+
+func (c *Client) SendGroupImage(ctx context.Context, groupID, localPath, caption string) error {
+	raw, err := os.ReadFile(localPath)
+	if err != nil {
+		return err
+	}
+	if len(raw) == 0 || len(raw) > maxClientImageBytes {
+		return fmt.Errorf("image must be between 1 byte and 2 MiB (got %d bytes)", len(raw))
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/desktop/im/groups/send-image", map[string]string{
+		"group_id":    groupID,
+		"file_name":   filepath.Base(localPath),
+		"caption":     strings.TrimSpace(caption),
+		"data_base64": base64.StdEncoding.EncodeToString(raw),
+	}, nil)
+}
+
+func (c *Client) IMMedia(ctx context.Context, id string) ([]byte, error) {
+	reqURL := strings.TrimRight(c.baseURL.String(), "/") + "/api/desktop/im/media/" + url.PathEscape(id)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.token == "" && c.csrf != "" {
+		req.Header.Set("X-Salp-CSRF", c.csrf)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("media HTTP %d", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxClientImageBytes+1024))
 }
 
 type DriveFile struct {
