@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -197,5 +198,101 @@ func TestSignedCommunityAgentTool(t *testing.T) {
 	m.AgentTools[0].Description = "tampered"
 	if _, err := pluginhost.VerifyPluginPackage(m, "", d.trust); err == nil {
 		t.Fatal("signed tool metadata was mutable")
+	}
+}
+
+func TestSignedCommunityAgentToolGoWasip1(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping cross-compile in short mode")
+	}
+	toolDir, err := filepath.Abs(filepath.Join("..", "..", "examples", "salp-tool-wasm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wasmOut := filepath.Join(t.TempDir(), "plugin.wasm")
+	cmd := exec.Command("go", "build", "-o", wasmOut, ".")
+	cmd.Dir = toolDir
+	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build salp-tool-wasm: %v\n%s", err, out)
+	}
+	artifact, err := os.ReadFile(wasmOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(Config{DataDir: t.TempDir(), RootPublicKeys: []string{base64.RawURLEncoding.EncodeToString(root)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close(context.Background())
+
+	pubID, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pp, _ := pubID.PublicKey()
+	pkey, _ := pubID.PrivateKey()
+	cert, err := identity.IssueAdmissionCert(identity.AdmissionCert{
+		SubjectPubKey: pubID.SignPublic,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
+	}, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(artifact)
+	m := &pb.PluginManifest{
+		PluginId:        "gotool",
+		Name:            "GoTool",
+		Version:         "0.1.0",
+		RuntimeType:     pb.RuntimeType_RUNTIME_WASM_SANDBOX,
+		PublisherPubkey: pp,
+		AdmissionCert:   cert,
+		ArtifactSha256:  hex.EncodeToString(sum[:]),
+		ArtifactSize:    uint64(len(artifact)),
+		ProtocolIds:     []string{"/pub/" + pluginhost.PublisherKeyPrefix(pp) + "/gotool/0.1.0/echo"},
+		AgentTools: []*pb.AgentTool{{
+			Name:        "echo",
+			Entry:       "echo",
+			Description: "Echo input JSON from real Go wasip1 module",
+			InputSchema: `{"type":"object"}`,
+			RiskLevel:   "read",
+		}},
+	}
+	if err := pluginhost.SignPluginManifestCommunity(m, pkey); err != nil {
+		t.Fatal(err)
+	}
+	pkgDir := t.TempDir()
+	raw, err := protojson.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "manifest.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "plugin.wasm"), artifact, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := httptest.NewServer(d.Handler())
+	defer s.Close()
+	agentRequest(t, s, "POST", "/api/plugins/install", d.auth.admin, map[string]string{"path": pkgDir}, 200)
+	_, specific := issueTestGrant(t, s, d.auth.admin, "10m", "readonly", "plugin:invoke:gotool")
+	for _, want := range []string{`{"value":42}`, `{"msg":"second"}`} {
+		var args map[string]any
+		_ = json.Unmarshal([]byte(want), &args)
+		got := agentRequest(t, s, "POST", "/api/plugins/invoke", specific, map[string]any{
+			"id":        "gotool",
+			"tool":      "echo",
+			"arguments": args,
+		}, 200)
+		if !bytes.Contains(got, []byte(want)) {
+			t.Fatalf("got %s want substring %s", got, want)
+		}
 	}
 }

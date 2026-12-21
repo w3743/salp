@@ -19,7 +19,7 @@ func streamWrite(handle, bufPtr, bufLen uint32) int32
 //go:wasmimport salp salp_stream_close
 func streamClose(handle uint32) int32
 
-//export salp_plugin_handle_stream
+//go:wasmexport salp_plugin_handle_stream
 func salp_plugin_handle_stream(handle uint32) int32 {
 	buf := make([]byte, 1024)
 	for {

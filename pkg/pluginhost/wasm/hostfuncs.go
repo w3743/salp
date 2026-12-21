@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/metacubex/wazero"
 	"github.com/metacubex/wazero/api"
 )
 
@@ -72,10 +73,10 @@ func writeGuest(mod api.Module, ptr, capacity uint32, data []byte) int32 {
 	return int32(len(data))
 }
 
-// registerHostModule registers the single shared "salp" host module whose
-// functions dispatch to the calling plugin's Host implementation.
-func registerHostModule(ctx context.Context, e *Engine) error {
-	builder := e.runtime.NewHostModuleBuilder(hostModuleName)
+// registerHostModule registers the "salp" host module on a plugin's isolated
+// wazero runtime, dispatching to that plugin's Host implementation.
+func registerHostModule(ctx context.Context, rt wazero.Runtime, e *Engine) error {
+	builder := rt.NewHostModuleBuilder(hostModuleName)
 	i32 := api.ValueTypeI32
 	add := func(name string, params []api.ValueType, fn api.GoModuleFunc) {
 		builder.NewFunctionBuilder().WithGoModuleFunction(fn, params, []api.ValueType{i32}).Export(name)
