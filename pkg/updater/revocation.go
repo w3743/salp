@@ -72,6 +72,9 @@ func VerifyPublisherRevocation(rec *PublisherRevocation, trust *identity.TrustSt
 	if rec == nil || trust == nil {
 		return fmt.Errorf("%w: nil record or trust store", ErrInvalidIndex)
 	}
+	if now.IsZero() {
+		now = time.Now()
+	}
 	if rec.PluginID == "" || rec.Version == "" || len(rec.AdmissionCert) == 0 || len(rec.Signature) == 0 {
 		return fmt.Errorf("%w: incomplete revocation record", ErrInvalidIndex)
 	}
@@ -109,9 +112,6 @@ func VerifyPublisherRevocation(rec *PublisherRevocation, trust *identity.TrustSt
 		return fmt.Errorf("%w: revocation signature", ErrInvalidIndex)
 	}
 	ts := time.Unix(rec.TimestampUnix, 0)
-	if now.IsZero() {
-		now = time.Now()
-	}
 	if ts.After(now.Add(24*time.Hour)) || ts.Before(now.Add(-365*24*time.Hour)) {
 		return fmt.Errorf("%w: revocation timestamp outside window", ErrInvalidIndex)
 	}
