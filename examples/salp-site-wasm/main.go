@@ -1,5 +1,7 @@
+//go:build wasip1
+
 // Package main demonstrates a community decentralized full-stack website running
-// inside Salp's wazero WASM sandbox (build with TinyGo: tinygo build -o plugin.wasm -target=wasm .).
+// inside Salp's wazero WASM sandbox (Go 1.24+: GOOS=wasip1 GOARCH=wasm go build -o plugin.wasm .).
 // Dynamic routes read/write isolated PluginKV while static assets are served from multi-terminal CAS.
 package main
 
@@ -36,16 +38,25 @@ func bytesPtr(b []byte) (uint32, uint32) {
 	return uint32(uintptr(unsafe.Pointer(&b[0]))), uint32(len(b))
 }
 
-//export salp_alloc
+var liveAllocs = map[uint32][]byte{}
+
+//go:wasmexport salp_alloc
 func salpAlloc(size uint32) uint32 {
 	if size == 0 {
 		return 0
 	}
 	buf := make([]byte, size)
-	return uint32(uintptr(unsafe.Pointer(&buf[0])))
+	ptr := uint32(uintptr(unsafe.Pointer(&buf[0])))
+	liveAllocs[ptr] = buf
+	return ptr
 }
 
-//export salp_on_http_request
+//go:wasmexport salp_free
+func salpFree(ptr, _ uint32) {
+	delete(liveAllocs, ptr)
+}
+
+//go:wasmexport salp_on_http_request
 func salpOnHTTPRequest(reqID, methodPtr, methodLen, pathPtr, pathLen, _ uint32, _ uint32) int32 {
 	_ = methodPtr
 	_ = methodLen

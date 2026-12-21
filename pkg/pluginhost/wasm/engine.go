@@ -12,7 +12,7 @@ import (
 
 	"github.com/metacubex/wazero"
 	"github.com/metacubex/wazero/api"
-	"github.com/metacubex/wazero/imports/wasi_snapshot_preview1"
+	"github.com/metacubex/wazero/sys"
 )
 
 func neg32(v int32) uint64 { return uint64(v) }
@@ -37,39 +37,51 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-// Engine owns a wazero runtime and instantiated plugin modules.
-type Engine struct {
-	cfg Config
+type pluginInstance struct {
+	rt       wazero.Runtime
+	compiled wazero.CompiledModule
+	mod      api.Module
+	ctx      context.Context
+	cancel   context.CancelFunc
+	// callSem serializes calls into a single module instance because Go wasip1
+	// linear memory and runtime state are single-threaded.
+	callSem chan struct{}
+}
 
-	mu        sync.Mutex
-	runtime   wazero.Runtime
-	modules   map[string]map[string]api.Module // pluginID -> instance name -> module
-	compiled  map[string]wazero.CompiledModule
-	hostsMu   sync.RWMutex
-	hosts     map[string]Host
-	hostReady bool
-	closed    bool
+// Engine owns isolated per-plugin wazero runtimes sharing a compilation cache.
+// A slow or spinning plugin cannot hold a global engine lock across
+// compilation, instantiation, execution, or teardown.
+type Engine struct {
+	cfg   Config
+	cache wazero.CompilationCache
+
+	mu       sync.Mutex
+	plugins  map[string]*pluginInstance
+	starting map[string]context.CancelFunc
+	closed   bool
+
+	hostsMu sync.RWMutex
+	hosts   map[string]Host
+}
+
+func (e *Engine) runtimeConfig() wazero.RuntimeConfig {
+	// WithCloseOnContextDone forces wazero to insert periodic close/context
+	// checks so Config.Timeout and caller deadlines interrupt pure-guest loops.
+	return wazero.NewRuntimeConfig().
+		WithMemoryLimitPages(e.cfg.MaxMemoryPages).
+		WithCloseOnContextDone(true).
+		WithCompilationCache(e.cache)
 }
 
 // NewEngine creates a sandbox engine. No filesystem or network mounts are
 // configured on the runtime or module configs.
 func NewEngine(cfg Config) (*Engine, error) {
 	cfg = cfg.withDefaults()
-	ctx := context.Background()
-	rConfig := wazero.NewRuntimeConfig().WithMemoryLimitPages(cfg.MaxMemoryPages)
-	rt := wazero.NewRuntimeWithConfig(ctx, rConfig)
-	// WASI is provided without preopened directories, arguments or environment
-	// variables, so plugins compiled for wasip1 can run without host filesystem
-	// or process-state access.
-	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
-		_ = rt.Close(ctx)
-		return nil, fmt.Errorf("wasm: init wasi: %w", err)
-	}
 	return &Engine{
 		cfg:      cfg,
-		runtime:  rt,
-		modules:  make(map[string]map[string]api.Module),
-		compiled: make(map[string]wazero.CompiledModule),
+		cache:    wazero.NewCompilationCache(),
+		plugins:  make(map[string]*pluginInstance),
+		starting: make(map[string]context.CancelFunc),
 		hosts:    make(map[string]Host),
 	}, nil
 }
@@ -87,11 +99,16 @@ func (e *Engine) Validate(wasmBytes []byte) error {
 		return errors.New("wasm: empty module")
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.closed {
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
 		return errors.New("wasm: engine closed")
 	}
-	compiled, err := e.runtime.CompileModule(context.Background(), wasmBytes)
+	ctx, cancel := withDefaultTimeout(context.Background(), e.cfg.Timeout)
+	defer cancel()
+	rt := wazero.NewRuntimeWithConfig(ctx, e.runtimeConfig())
+	defer rt.Close(context.Background())
+	compiled, err := rt.CompileModule(ctx, wasmBytes)
 	if err != nil {
 		return fmt.Errorf("wasm: compile: %w", err)
 	}
@@ -99,8 +116,10 @@ func (e *Engine) Validate(wasmBytes []byte) error {
 	return nil
 }
 
-// Instantiate compiles and instantiates a plugin module with the Salp host
-// functions injected. The module has no filesystem mounts.
+// Instantiate compiles and instantiates a plugin module inside its own isolated
+// wazero runtime with the Salp host functions injected. The module has no
+// filesystem mounts. If ctx has no earlier deadline, instantiation and _start
+// execution are bounded by Config.Timeout.
 func (e *Engine) Instantiate(ctx context.Context, pluginID string, wasmBytes []byte, host Host) error {
 	if e == nil {
 		return errors.New("wasm: nil engine")
@@ -108,87 +127,198 @@ func (e *Engine) Instantiate(ctx context.Context, pluginID string, wasmBytes []b
 	if pluginID == "" || len(wasmBytes) == 0 {
 		return errors.New("wasm: plugin id and module required")
 	}
+	pluginCtx, pluginCancel := context.WithCancel(context.Background())
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.closed {
+		e.mu.Unlock()
+		pluginCancel()
 		return errors.New("wasm: engine closed")
 	}
-	if _, exists := e.modules[pluginID]; exists {
+	if _, exists := e.plugins[pluginID]; exists {
+		e.mu.Unlock()
+		pluginCancel()
 		return fmt.Errorf("wasm: plugin %q already instantiated", pluginID)
 	}
-	if !e.hostReady {
-		if err := registerHostModule(ctx, e); err != nil {
-			return err
-		}
-		e.hostReady = true
+	if _, busy := e.starting[pluginID]; busy {
+		e.mu.Unlock()
+		pluginCancel()
+		return fmt.Errorf("wasm: plugin %q already instantiating", pluginID)
 	}
+	e.starting[pluginID] = pluginCancel
+	e.mu.Unlock()
+
+	cleanupStart := func() {
+		e.mu.Lock()
+		delete(e.starting, pluginID)
+		e.mu.Unlock()
+	}
+
+	instCtx, instCancel := withDefaultTimeout(ctx, e.cfg.Timeout)
+	stopAfter := context.AfterFunc(pluginCtx, instCancel)
+	defer func() {
+		stopAfter()
+		instCancel()
+	}()
+
+	rt := wazero.NewRuntimeWithConfig(instCtx, e.runtimeConfig())
+	if err := instantiateWASI(instCtx, rt); err != nil {
+		_ = rt.Close(context.Background())
+		pluginCancel()
+		cleanupStart()
+		return err
+	}
+	if err := registerHostModule(instCtx, rt, e); err != nil {
+		_ = rt.Close(context.Background())
+		pluginCancel()
+		cleanupStart()
+		return fmt.Errorf("wasm: init host: %w", err)
+	}
+
+	// Register host before _start/_initialize runs so plugins can call host
+	// functions (e.g. salp_http_register_site) during initialization.
 	e.hostsMu.Lock()
 	e.hosts[pluginID] = host
 	e.hostsMu.Unlock()
-	compiled, err := e.runtime.CompileModule(ctx, wasmBytes)
+	dropHost := func() {
+		e.hostsMu.Lock()
+		delete(e.hosts, pluginID)
+		e.hostsMu.Unlock()
+	}
+
+	compiled, err := rt.CompileModule(instCtx, wasmBytes)
 	if err != nil {
+		dropHost()
+		_ = rt.Close(context.Background())
+		pluginCancel()
+		cleanupStart()
 		return fmt.Errorf("wasm: compile: %w", err)
 	}
-	modCfg := wazero.NewModuleConfig().WithName("salp-plugin-" + pluginID)
-	// Deliberately no WithDir/WithFS: zero host filesystem mounts.
-	mod, err := e.runtime.InstantiateModule(ctx, compiled, modCfg)
+	mod, err := instantiateModuleWithWASIStart(instCtx, rt, compiled, "salp-plugin-"+pluginID)
 	if err != nil {
-		_ = compiled.Close(ctx)
+		dropHost()
+		_ = compiled.Close(context.Background())
+		_ = rt.Close(context.Background())
+		pluginCancel()
+		cleanupStart()
 		return fmt.Errorf("wasm: instantiate: %w", err)
 	}
-	e.compiled[pluginID] = compiled
-	e.modules[pluginID] = map[string]api.Module{mod.Name(): mod}
+
+	pi := &pluginInstance{
+		rt:       rt,
+		compiled: compiled,
+		mod:      mod,
+		ctx:      pluginCtx,
+		cancel:   pluginCancel,
+		callSem:  make(chan struct{}, 1),
+	}
+	e.mu.Lock()
+	delete(e.starting, pluginID)
+	if e.closed || pluginCtx.Err() != nil {
+		e.mu.Unlock()
+		dropHost()
+		_ = mod.Close(context.Background())
+		_ = compiled.Close(context.Background())
+		_ = rt.Close(context.Background())
+		pluginCancel()
+		return fmt.Errorf("wasm: instantiate canceled for plugin %q", pluginID)
+	}
+	e.plugins[pluginID] = pi
+	e.mu.Unlock()
 	return nil
 }
 
-// ClosePlugin closes and forgets all instances of a plugin.
+// ClosePlugin closes and forgets a plugin and interrupts any active call or
+// in-flight instantiation for that plugin.
 func (e *Engine) ClosePlugin(pluginID string) error {
 	if e == nil {
 		return nil
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	ctx := context.Background()
-	var firstErr error
-	for name, mod := range e.modules[pluginID] {
-		if err := mod.Close(ctx); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		delete(e.modules[pluginID], name)
-	}
-	delete(e.modules, pluginID)
+	pi := e.plugins[pluginID]
+	delete(e.plugins, pluginID)
+	startCancel := e.starting[pluginID]
+	delete(e.starting, pluginID)
+	e.mu.Unlock()
+
 	e.hostsMu.Lock()
 	delete(e.hosts, pluginID)
 	e.hostsMu.Unlock()
-	if c := e.compiled[pluginID]; c != nil {
-		if err := c.Close(ctx); err != nil && firstErr == nil {
+
+	if startCancel != nil {
+		startCancel()
+	}
+	if pi == nil {
+		return nil
+	}
+	pi.cancel()
+	return closePluginInstance(context.Background(), pi)
+}
+
+func closePluginInstance(ctx context.Context, pi *pluginInstance) error {
+	var firstErr error
+	if pi.mod != nil {
+		// Use ExitCodeContextCanceled instead of Close (exit code 0) so an
+		// in-flight call interrupted by teardown is never mistaken for a clean
+		// Go wasip1 proc_exit(0).
+		if err := pi.mod.CloseWithExitCode(ctx, sys.ExitCodeContextCanceled); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		delete(e.compiled, pluginID)
+	}
+	if pi.compiled != nil {
+		if err := pi.compiled.Close(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if pi.rt != nil {
+		if err := pi.rt.Close(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	return firstErr
 }
 
-// Close shuts down all plugins and the wazero runtime.
+// Close shuts down all plugins, interrupts any active calls or instantiations,
+// and closes the shared compilation cache.
 func (e *Engine) Close(ctx context.Context) error {
 	if e == nil {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.closed {
+		e.mu.Unlock()
 		return nil
 	}
 	e.closed = true
-	for id := range e.modules {
-		for _, mod := range e.modules[id] {
-			_ = mod.Close(ctx)
+	plugins := e.plugins
+	starting := e.starting
+	e.plugins = make(map[string]*pluginInstance)
+	e.starting = make(map[string]context.CancelFunc)
+	cache := e.cache
+	e.mu.Unlock()
+
+	e.hostsMu.Lock()
+	e.hosts = make(map[string]Host)
+	e.hostsMu.Unlock()
+
+	for _, cancel := range starting {
+		cancel()
+	}
+	for _, pi := range plugins {
+		pi.cancel()
+	}
+	var firstErr error
+	for _, pi := range plugins {
+		if err := closePluginInstance(ctx, pi); err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
-	for _, c := range e.compiled {
-		_ = c.Close(ctx)
+	if cache != nil {
+		if err := cache.Close(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	e.modules = make(map[string]map[string]api.Module)
-	e.compiled = make(map[string]wazero.CompiledModule)
-	return e.runtime.Close(ctx)
+	return firstErr
 }

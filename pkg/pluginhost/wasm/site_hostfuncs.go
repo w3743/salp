@@ -133,20 +133,19 @@ func registerSiteAndCASFunctions(e *Engine, add func(name string, params []api.V
 
 // DispatchHTTP invokes a sandboxed WASM plugin's exported "salp_on_http_request"
 // handler so community developers can host full dynamic websites inside wazero.
+// All guest invocations (salp_alloc, salp_on_http_request, salp_free) share the
+// bounded call context so Config.Timeout and plugin teardown interrupt loops.
 func (e *Engine) DispatchHTTP(ctx context.Context, pluginID string, reqID uint32, method, path string, body []byte) error {
 	if e == nil {
 		return errors.New("wasm: nil engine")
 	}
 	e.mu.Lock()
-	var mod api.Module
-	for _, m := range e.modules[pluginID] {
-		mod = m
-		break
-	}
+	pi := e.plugins[pluginID]
 	e.mu.Unlock()
-	if mod == nil {
+	if pi == nil || pi.mod == nil {
 		return fmt.Errorf("wasm: plugin %q not running", pluginID)
 	}
+	mod := pi.mod
 
 	handler := mod.ExportedFunction("salp_on_http_request")
 	if handler == nil {
@@ -157,11 +156,32 @@ func (e *Engine) DispatchHTTP(ctx context.Context, pluginID string, reqID uint32
 		return fmt.Errorf("wasm: plugin %q exports no linear memory", pluginID)
 	}
 
+	callCtx, cancel := withDefaultTimeout(ctx, e.cfg.Timeout)
+	stopAfter := context.AfterFunc(pi.ctx, cancel)
+	defer func() {
+		stopAfter()
+		cancel()
+	}()
+
+	select {
+	case pi.callSem <- struct{}{}:
+		defer func() { <-pi.callSem }()
+	case <-callCtx.Done():
+		return fmt.Errorf("wasm: salp_on_http_request waiting for plugin %q: %w", pluginID, callCtx.Err())
+	}
+
 	totalLen := uint32(len(method) + len(path) + len(body))
 	var basePtr uint32 = 1024
 	var freeFn api.Function
 	if allocFn := mod.ExportedFunction("salp_alloc"); allocFn != nil && totalLen > 0 {
-		res, err := allocFn.Call(ctx, uint64(totalLen))
+		res, err := allocFn.Call(callCtx, uint64(totalLen))
+		if pi.ctx.Err() != nil {
+			if err == nil {
+				err = pi.ctx.Err()
+			}
+			return fmt.Errorf("wasm: salp_alloc canceled: %w", err)
+		}
+		err = tolerateGoWasip1Close(err)
 		if err != nil || len(res) == 0 {
 			return fmt.Errorf("wasm: salp_alloc failed: %w", err)
 		}
@@ -170,7 +190,9 @@ func (e *Engine) DispatchHTTP(ctx context.Context, pluginID string, reqID uint32
 	}
 	if freeFn != nil && totalLen > 0 {
 		defer func() {
-			_, _ = freeFn.Call(ctx, uint64(basePtr), uint64(totalLen))
+			if callCtx.Err() == nil {
+				_, _ = freeFn.Call(callCtx, uint64(basePtr), uint64(totalLen))
+			}
 		}()
 	}
 
@@ -187,8 +209,6 @@ func (e *Engine) DispatchHTTP(ctx context.Context, pluginID string, reqID uint32
 		return errors.New("wasm: failed writing HTTP body into guest memory")
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, e.cfg.Timeout)
-	defer cancel()
 	res, err := handler.Call(
 		callCtx,
 		uint64(reqID),
@@ -196,11 +216,17 @@ func (e *Engine) DispatchHTTP(ctx context.Context, pluginID string, reqID uint32
 		uint64(pPtr), uint64(len(path)),
 		uint64(bPtr), uint64(len(body)),
 	)
-	if err != nil {
-		return fmt.Errorf("wasm: salp_on_http_request trap: %w", err)
-	}
 	if len(res) > 0 && int32(uint32(res[0])) < 0 {
 		return fmt.Errorf("wasm: salp_on_http_request returned error %d", int32(uint32(res[0])))
+	}
+	if pi.ctx.Err() != nil {
+		if err == nil {
+			err = pi.ctx.Err()
+		}
+		return fmt.Errorf("wasm: salp_on_http_request canceled: %w", err)
+	}
+	if err = tolerateGoWasip1Close(err); err != nil {
+		return fmt.Errorf("wasm: salp_on_http_request trap: %w", err)
 	}
 	return nil
 }

@@ -10,8 +10,12 @@
 
 ## 构建与发布
 
+需要 Go 1.24+（仓库要求 Go 1.26）。导出函数必须使用 `//go:wasmexport`（不能使用 `//export`），且 `main()` 必须快速返回（不要阻塞在循环、`time.Sleep` 或 `select{}` 上）：
+
 ```bash
-tinygo build -o plugin.wasm -target=wasm .
+GOOS=wasip1 GOARCH=wasm go build -o plugin.wasm .
 salp plugin pack --dir . --id myblog --version 1.0.0
 salp plugin publish --dir .
 ```
+
+宿主兼容标准 `go build`（空/非阻塞 `main()`，`_start` 以 `proc_exit(0)` 退出后保持模块可用）以及 `-buildmode=c-shared` reactor 模式（`_initialize`）。注意 PluginKV 当前为内存易失存储。
