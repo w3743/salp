@@ -147,24 +147,42 @@ func renderModernChat(app *App, w, h int) []string {
 	if c == nil {
 		right = append(right, "", ansiMuted+"  "+m.NoConversations+ansiReset)
 	} else {
-		// Row 0: Conversation Header
+		// Row 0: Conversation Header (clickable group name to open Group Management; clicking ID copies it)
 		headerStyle := ansiBold
 		if app.chatFocus == chatContent {
 			headerStyle = ansiAccentBg
 		}
-		header := headerStyle + " " + truncate(c.Name, mainW/2) + " " + ansiReset
-		if c.Key == "group:public" {
-			if len(c.Members) > 0 {
-				header += ansiMuted + fmt.Sprintf("  (%d · Epoch %d)", len(c.Members), c.Epoch) + ansiReset
+		headerName := truncate(c.Name, mainW/2)
+		if c.Kind == "group" {
+			nameBtn := " " + headerName + " ⚙ "
+			nw := displayWidth(nameBtn)
+			convCopy := *c
+			app.addBodyHit(0, sideW+4, sideW+4+nw-1, func(_ context.Context) {
+				app.openGroupManageView(&convCopy)
+			})
+			header := headerStyle + nameBtn + ansiReset
+			if c.Key == "group:public" {
+				if len(c.Members) > 0 {
+					header += ansiMuted + fmt.Sprintf("  (%d · Epoch %d)", len(c.Members), c.Epoch) + ansiReset
+				}
+			} else {
+				header += ansiMuted + fmt.Sprintf("  (%s · %d · Epoch %d)", m.GroupTag, len(c.Members), c.Epoch) + ansiReset
 			}
-		} else if c.Kind == "group" {
-			header += ansiMuted + fmt.Sprintf("  (%s · %d · Epoch %d)", m.GroupTag, len(c.Members), c.Epoch) + ansiReset
-		} else if c.Online {
-			header += ansiGreen + "  ● " + m.Online + ansiReset
+			right = append(right, header)
 		} else {
-			header += ansiMuted + "  ○ " + m.DMNotReady + ansiReset
+			convID := c.ID
+			nw := displayWidth(" " + headerName + " ")
+			app.addBodyHit(0, sideW+4, sideW+4+nw-1, func(_ context.Context) {
+				app.copyText(convID)
+			})
+			header := headerStyle + " " + headerName + " " + ansiReset
+			if c.Online {
+				header += ansiGreen + "  ● " + m.Online + ansiReset
+			} else {
+				header += ansiMuted + "  ○ " + m.DMNotReady + ansiReset
+			}
+			right = append(right, header)
 		}
-		right = append(right, header)
 
 		// Row 1: Modern clickable sub-tabs with live counts
 		driveCount := len(activeDriveFiles(app))
@@ -250,11 +268,17 @@ func renderWeChatSidebar(app *App, sideW, h int, m Messages) []string {
 	if app.chatFocus == chatConversations {
 		sideStyle = ansiAccentBg
 	}
+	newBtn := pickStr(m, "+新建", "+New")
+	newBtnW := displayWidth(newBtn) + 2
+	hdrMaxW := max(6, sideW-newBtnW)
 	hdr := fmt.Sprintf(" %s (%d)", m.Conversations, len(app.convs))
 	if sideW >= 24 {
 		hdr = fmt.Sprintf(" 💬 %s (%d)", m.Conversations, len(app.convs))
 	}
-	side = append(side, sideStyle+padRight(hdr, sideW)+ansiReset)
+	app.addBodyHit(0, sideW-newBtnW+1, sideW, func(_ context.Context) {
+		app.openCreateGroupView()
+	})
+	side = append(side, sideStyle+padRight(hdr, hdrMaxW)+ansiReset+ansiAccentBg+" "+newBtn+" "+ansiReset)
 	if len(app.convs) == 0 {
 		side = append(side, ansiMuted+padRight(" "+m.NoConversations, sideW)+ansiReset)
 	} else if h >= 16 && app.width >= 72 && sideW >= 22 {
@@ -267,6 +291,11 @@ func renderWeChatSidebar(app *App, sideW, h int, m Messages) []string {
 			rowIdx := len(side)
 			onClick := func(_ context.Context) {
 				app.chatFocus = chatConversations
+				if idx == app.selectedIndex("chat") && c.Kind == "group" {
+					convCopy := c
+					app.openGroupManageView(&convCopy)
+					return
+				}
 				app.moveConversation(idx - app.selectedIndex("chat"))
 			}
 			app.addBodyHit(rowIdx, 1, sideW, onClick)
@@ -340,6 +369,11 @@ func renderWeChatSidebar(app *App, sideW, h int, m Messages) []string {
 			idx := i
 			app.addBodyHit(len(side), 1, sideW, func(_ context.Context) {
 				app.chatFocus = chatConversations
+				if idx == app.selectedIndex("chat") && c.Kind == "group" {
+					convCopy := c
+					app.openGroupManageView(&convCopy)
+					return
+				}
 				app.moveConversation(idx - app.selectedIndex("chat"))
 			})
 			dot, dotColor := "○", ansiMuted
@@ -392,16 +426,22 @@ func wrapMessageContent(app *App, msg IMMessage, maxW, maxImgRows int, m Message
 
 func renderWeChatMessages(app *App, c *Conversation, mainW, avail, leftCol int, m Messages) []string {
 	var msgLines []string
+	var msgCopyText []string // parallel slice: message text to copy when row is clicked
+	appendMsgLine := func(line, copyText string) {
+		msgLines = append(msgLines, line)
+		msgCopyText = append(msgCopyText, copyText)
+	}
 	if len(c.Messages) == 0 {
-		msgLines = append(msgLines, "", ansiMuted+centerText(m.NoMessages, mainW)+ansiReset)
+		appendMsgLine("", "")
+		appendMsgLine(ansiMuted+centerText(m.NoMessages, mainW)+ansiReset, "")
 	} else if mainW >= 36 {
-		// Modern WeChat-style left/right chat bubbles
+		// Modern WeChat-style left/right chat bubbles (click bubble to copy text)
 		prevDay := ""
 		maxBubbleTextW := max(12, min(mainW-10, mainW*2/3))
 		for _, msg := range c.Messages {
 			d := formatDay(msg.SentAt, m)
 			if d != prevDay {
-				msgLines = append(msgLines, ansiMuted+centerText("── "+d+" ──", mainW)+ansiReset)
+				appendMsgLine(ansiMuted+centerText("── "+d+" ──", mainW)+ansiReset, "")
 				prevDay = d
 			}
 			ts := time.Unix(msg.SentAt, 0).Format("15:04")
@@ -412,6 +452,7 @@ func renderWeChatMessages(app *App, c *Conversation, mainW, avail, leftCol int, 
 			} else if len(who) > 12 {
 				who = who[:12]
 			}
+			copyVal := msg.Text
 			wrapped := wrapMessageContent(app, msg, maxBubbleTextW, 12, m)
 			innerW := 2
 			for _, wl := range wrapped {
@@ -426,20 +467,20 @@ func renderWeChatMessages(app *App, c *Conversation, mainW, avail, leftCol int, 
 					hdr = m.Delivered + "  " + hdr
 				}
 				pad := max(0, mainW-displayWidth(hdr)-2)
-				msgLines = append(msgLines, strings.Repeat(" ", pad)+ansiMuted+hdr+ansiReset)
+				appendMsgLine(strings.Repeat(" ", pad)+ansiMuted+hdr+ansiReset, copyVal)
 				boxPad := strings.Repeat(" ", max(0, mainW-boxW-2))
-				msgLines = append(msgLines, boxPad+ansiGreen+"╭"+strings.Repeat("─", innerW+2)+"╮"+ansiReset)
+				appendMsgLine(boxPad+ansiGreen+"╭"+strings.Repeat("─", innerW+2)+"╮"+ansiReset, copyVal)
 				for _, wl := range wrapped {
-					msgLines = append(msgLines, boxPad+ansiGreen+"│ "+ansiReset+padRight(wl, innerW)+ansiGreen+" │"+ansiReset)
+					appendMsgLine(boxPad+ansiGreen+"│ "+ansiReset+padRight(wl, innerW)+ansiGreen+" │"+ansiReset, copyVal)
 				}
-				msgLines = append(msgLines, boxPad+ansiGreen+"╰"+strings.Repeat("─", innerW+2)+"╯"+ansiReset)
+				appendMsgLine(boxPad+ansiGreen+"╰"+strings.Repeat("─", innerW+2)+"╯"+ansiReset, copyVal)
 			} else {
-				msgLines = append(msgLines, "  "+ansiAccent+ansiBold+who+ansiReset+" "+ansiMuted+ts+ansiReset)
-				msgLines = append(msgLines, "  "+ansiMuted+"╭"+strings.Repeat("─", innerW+2)+"╮"+ansiReset)
+				appendMsgLine("  "+ansiAccent+ansiBold+who+ansiReset+" "+ansiMuted+ts+ansiReset, copyVal)
+				appendMsgLine("  "+ansiMuted+"╭"+strings.Repeat("─", innerW+2)+"╮"+ansiReset, copyVal)
 				for _, wl := range wrapped {
-					msgLines = append(msgLines, "  "+ansiMuted+"│ "+ansiReset+padRight(wl, innerW)+ansiMuted+" │"+ansiReset)
+					appendMsgLine("  "+ansiMuted+"│ "+ansiReset+padRight(wl, innerW)+ansiMuted+" │"+ansiReset, copyVal)
 				}
-				msgLines = append(msgLines, "  "+ansiMuted+"╰"+strings.Repeat("─", innerW+2)+"╯"+ansiReset)
+				appendMsgLine("  "+ansiMuted+"╰"+strings.Repeat("─", innerW+2)+"╯"+ansiReset, copyVal)
 			}
 		}
 	} else {
@@ -448,7 +489,7 @@ func renderWeChatMessages(app *App, c *Conversation, mainW, avail, leftCol int, 
 		for _, msg := range c.Messages {
 			d := formatDay(msg.SentAt, m)
 			if d != prevDay {
-				msgLines = append(msgLines, ansiMuted+"  ── "+d+" ──"+ansiReset)
+				appendMsgLine(ansiMuted+"  ── "+d+" ──"+ansiReset, "")
 				prevDay = d
 			}
 			ts := time.Unix(msg.SentAt, 0).Format("15:04")
@@ -467,9 +508,10 @@ func renderWeChatMessages(app *App, c *Conversation, mainW, avail, leftCol int, 
 			if out && msg.Deposited {
 				suffix = " " + ansiMuted + m.Delivered + ansiReset
 			}
-			msgLines = append(msgLines, fmt.Sprintf("  %s%s%s %s%s%s%s", hdrColor+ansiBold, who, ansiReset, ansiMuted, ts, ansiReset, suffix))
+			copyVal := msg.Text
+			appendMsgLine(fmt.Sprintf("  %s%s%s %s%s%s%s", hdrColor+ansiBold, who, ansiReset, ansiMuted, ts, ansiReset, suffix), copyVal)
 			for _, wl := range wrapMessageContent(app, msg, max(8, mainW-4), 8, m) {
-				msgLines = append(msgLines, "    "+wl)
+				appendMsgLine("    "+wl, copyVal)
 			}
 		}
 	}
@@ -485,6 +527,14 @@ func renderWeChatMessages(app *App, c *Conversation, mainW, avail, leftCol int, 
 	end := len(msgLines) - app.msgScroll
 	start := max(0, end-msgAvail)
 	visible := append([]string(nil), msgLines[start:end]...)
+	for i := 0; i < len(visible); i++ {
+		if txt := msgCopyText[start+i]; txt != "" {
+			tCopy := txt
+			app.addBodyHit(3+i, leftCol, leftCol+mainW-1, func(_ context.Context) {
+				app.copyText(tCopy)
+			})
+		}
+	}
 	if composeH == 0 {
 		return visible
 	}
@@ -493,15 +543,12 @@ func renderWeChatMessages(app *App, c *Conversation, mainW, avail, leftCol int, 
 	}
 
 	rawInput := string(app.input)
+	draft := rawInput
 	isSlash := strings.HasPrefix(rawInput, "/")
-	draft := ""
-	if !isSlash {
-		draft = rawInput
-	}
-	focused := app.chatFocus == chatCompose && !isSlash
+	focused := app.chatFocus == chatCompose || isSlash
 	var placeholder string
 	if c.Kind == "group" {
-		placeholder = pickStr(m, "给 "+truncate(c.Name, 14)+" 发消息… (Enter 发送)", "Message "+truncate(c.Name, 14)+"… (Enter to send)")
+		placeholder = pickStr(m, "给 "+truncate(c.Name, 14)+" 发消息… (Enter 发送, Ctrl+V 粘贴图片)", "Message "+truncate(c.Name, 14)+"… (Enter send, Ctrl+V paste image)")
 	} else if c.Online {
 		placeholder = pickStr(m, "发送给 "+truncate(c.Name, 14)+"… (Enter 发送)", "Message "+truncate(c.Name, 14)+"… (Enter to send)")
 	} else {

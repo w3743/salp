@@ -33,6 +33,7 @@ const (
 	KeyCtrlL
 	KeyCtrlR
 	KeyCtrlU
+	KeyCtrlV
 	KeyCtrlW
 	KeyAltDigit
 	KeyMouseLeft
@@ -69,6 +70,9 @@ func decodeKeys(buf []byte) []KeyEvent {
 			buf = buf[1:]
 		case b == 0x15: // Ctrl+U
 			out = append(out, KeyEvent{Kind: KeyCtrlU})
+			buf = buf[1:]
+		case b == 0x16: // Ctrl+V (paste text or image)
+			out = append(out, KeyEvent{Kind: KeyCtrlV})
 			buf = buf[1:]
 		case b == 0x17: // Ctrl+W
 			out = append(out, KeyEvent{Kind: KeyCtrlW})

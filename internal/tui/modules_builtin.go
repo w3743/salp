@@ -19,6 +19,7 @@ func RegisterBuiltinModules(reg *Registry) {
 	reg.Register(&ledgerModule{})
 	reg.Register(&pluginsModule{})
 	reg.Register(&opsModule{})
+	reg.Register(&devicesModule{})
 	reg.Register(&accountModule{})
 }
 
@@ -326,11 +327,10 @@ func (cm *chatModule) BarActions(app *App) []Action {
 			keep["group.voice"] = true
 		}
 	default: // Messages
-		keep["chat.newgroup"] = true
-		keep["chat.sendimage"] = true
-		keep["chat.sync"] = true
-		keep["chat.copy"] = true
-		keep["chat.copyid"] = true
+		// Actions (new group, send image, sync mailbox, copy message/ID) were moved out of
+		// the bottom bar: click group name to manage, "+New" in sidebar to create, Ctrl+V to
+		// paste images, click message bubble or ID directly to copy, and sync runs automatically.
+		return nil
 	}
 	var out []Action
 	for _, a := range all {
@@ -634,64 +634,8 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 		lines = append(lines, "  "+formatNetworkPathLine(app.networkPath, m))
 	}
 
-	// Joined devices list (local node + discovered public peers + group members)
-	type deviceEntry struct {
-		id     string
-		tag    string
-		online bool
-	}
-	var devices []deviceEntry
-	seenDev := map[string]bool{}
-	if app.connected && peer != "" {
-		tag := m.DeviceSelfTag
-		if app.status.FabricIPv4 != "" {
-			tag += " · " + app.status.FabricIPv4
-		}
-		if app.status.FabricListenPort > 0 {
-			tag += fmt.Sprintf(" · :%d", app.status.FabricListenPort)
-		}
-		devices = append(devices, deviceEntry{id: peer, tag: tag, online: true})
-		seenDev[peer] = true
-	}
-	for _, pp := range app.status.PublicPeers {
-		if pp.PeerID == "" || seenDev[pp.PeerID] {
-			continue
-		}
-		seenDev[pp.PeerID] = true
-		tag := m.DevicePeerTag
-		if pp.FabricIPv4 != "" {
-			tag += " · " + pp.FabricIPv4
-		} else if pp.LANAddr != "" {
-			tag += " · " + pp.LANAddr
-		}
-		devices = append(devices, deviceEntry{id: pp.PeerID, tag: tag, online: pp.Online})
-	}
-	for _, id := range app.status.PublicGroupMembers {
-		if id != "" && !seenDev[id] {
-			seenDev[id] = true
-			devices = append(devices, deviceEntry{id: id, tag: m.DevicePeerTag, online: true})
-		}
-	}
-	peerSet := map[string]bool{}
-	for _, p := range app.imState.Peers {
-		peerSet[p] = true
-		if p != "" && !seenDev[p] {
-			seenDev[p] = true
-			devices = append(devices, deviceEntry{id: p, tag: m.DevicePeerTag, online: true})
-		}
-	}
-	for _, g := range app.imState.Groups {
-		for _, mem := range g.Members {
-			if mem != "" && !seenDev[mem] {
-				seenDev[mem] = true
-				online := peerSet[mem]
-				if g.GroupID == "public" {
-					online = true
-				}
-				devices = append(devices, deviceEntry{id: mem, tag: m.DevicePeerTag, online: online})
-			}
-		}
-	}
+	devices := buildJoinedDevices(app)
+	onlineCount, offlineCount := countDeviceStatus(devices)
 	acts := nm.menuActions(app)
 	outLines := []string(nil)
 	if app.lastOutput != "" {
@@ -700,43 +644,29 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 			outLines = []string{outLines[0], truncate(strings.Join(outLines[1:], " "), max(10, w-4))}
 		}
 	}
-	reserveForOut := 0
-	if len(outLines) > 0 {
-		reserveForOut = 2 + len(outLines) // blank + title + lines
-	}
-	reserveForActs := 2 + len(acts) // blank + sectionTitle + acts
 
-	lines = append(lines, "", ansiBold+"  "+fmt.Sprintf(m.DevicesTitleFmt, len(devices))+ansiReset)
+	// Only show device count on the Network home page so 1000+ devices never flood it.
+	// Clicking this row jumps directly to the full Devices tab.
+	devLine := fmt.Sprintf("  %s", ansiBold+fmt.Sprintf(m.DevicesTitleFmt, len(devices))+ansiReset)
 	if len(devices) == 0 {
-		lines = append(lines, ansiMuted+"  "+m.NoDevices+ansiReset)
+		devLine += ansiMuted + "  " + m.NoDevices + ansiReset
 	} else {
-		maxDevRows := len(devices)
-		if h > 0 {
-			budget := h - len(lines) - reserveForOut - reserveForActs
-			if budget < len(devices) {
-				maxDevRows = max(2, budget-1) // keep room for "… and N more" line
-				if maxDevRows > len(devices) {
-					maxDevRows = len(devices)
-				}
-			}
+		devLine += ansiGreen + fmt.Sprintf("  ● %s %d", pickStr(m, "在线", "online"), onlineCount) + ansiReset
+		if offlineCount > 0 {
+			devLine += ansiMuted + fmt.Sprintf("  ·  ○ %s %d", pickStr(m, "离线/历史", "offline"), offlineCount) + ansiReset
 		}
-		for i := 0; i < maxDevRows; i++ {
-			dev := devices[i]
-			devID := dev.id
-			app.addBodyHit(len(lines), 1, w, func(_ context.Context) {
-				app.copyText(devID)
-			})
-			dot := ansiMuted + "○" + ansiReset
-			if dev.online {
-				dot = ansiGreen + "●" + ansiReset
-			}
-			maxIDW := max(12, w-displayWidth(dev.tag)-9)
-			lines = append(lines, fmt.Sprintf("  %s %s  %s[%s]%s", dot, ansiAccent+truncate(dev.id, maxIDW)+ansiReset, ansiMuted, dev.tag, ansiReset))
-		}
-		if hidden := len(devices) - maxDevRows; hidden > 0 {
-			lines = append(lines, ansiMuted+pickStr(m, fmt.Sprintf("  … 还有 %d 台设备", hidden), fmt.Sprintf("  … and %d more devices", hidden))+ansiReset)
-		}
+		devLine += ansiAccent + pickStr(m, "  [查看全部 →]", "  [View all →]") + ansiReset
 	}
+	lines = append(lines, "")
+	app.addBodyHit(len(lines), 1, w, func(_ context.Context) {
+		if idx := app.registry.IndexByID("devices"); idx >= 0 {
+			app.active = idx
+			app.topSel = idx
+			app.actSel = 0
+			app.layer = layerBody
+		}
+	})
+	lines = append(lines, devLine)
 
 	if len(outLines) > 0 {
 		outText := app.lastOutput

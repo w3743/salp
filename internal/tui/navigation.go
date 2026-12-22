@@ -376,10 +376,10 @@ func (a *App) chatHint(m Messages) string {
 		case 2:
 			return pickStr(m, "语音 · ←→ 切子页 · ↑↓ 选成员（顶端↑子页签，底部↓操作栏） · Enter 加入/开关麦", "Voice: ←→ tabs · ↑↓ select (↑ sub-tabs, ↓ actions) · Enter join/mute")
 		default:
-			return pickStr(m, "消息 · ←→ 切子页 · ↑↓ 滚动（底部↓输入） · 鼠标点击", "Messages: ←→ tabs · ↑↓ scroll (↓ input) · click")
+			return pickStr(m, "消息 · 点击消息复制 · 点群名管理 · Ctrl+V 粘贴图片 · ↑↓ 滚动", "Messages: click msg to copy · click group name to manage · Ctrl+V image")
 		}
 	default:
-		return pickStr(m, "输入 · ←→ 移光标 · ↑ 回消息区 · ↓ 操作栏 · Enter 发送", "Input: ←→ cursor · ↑ messages · ↓ actions · Enter send")
+		return pickStr(m, "输入 · Enter 发送 · Ctrl+V 粘贴文本/图片 · ↑ 回消息区", "Input: Enter send · Ctrl+V paste text/image · ↑ messages")
 	}
 }
 
