@@ -141,9 +141,9 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 	ctx := context.Background()
 	app.Refresh(ctx)
 
-	// 1. Verify all 6 built-in modules render cleanly in both languages
-	if app.Registry().Count() != 6 {
-		t.Fatalf("expected 6 built-in modules, got %d", app.Registry().Count())
+	// 1. Verify all 7 built-in modules render cleanly in both languages
+	if app.Registry().Count() != 7 {
+		t.Fatalf("expected 7 built-in modules, got %d", app.Registry().Count())
 	}
 	for _, lang := range []Lang{LangZH, LangEN} {
 		app.lang = lang
@@ -229,13 +229,11 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 		t.Fatal("group navigation escaped to another module")
 	}
 
-	// 3. Verify arrow-key path to New Group via bottom action bar: Enter -> type name -> Enter
-	app.chatFocus = chatActionBar
-	app.actSel = 0
+	// 3. Verify dedicated Create Group view opened by clicking "+新建" in sidebar header
 	app.Render()
-	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
-	if app.form == nil {
-		t.Fatal("expected selecting New Group from action bar to open visual modal form")
+	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseLeft, X: app.chatSidebarWidth() - 2, Y: 3})
+	if app.groupMgr == nil || app.groupMgr.mode != groupMgrCreate {
+		t.Fatal("expected clicking +新建 in sidebar to open dedicated Create Group view")
 	}
 	app.Render()
 	for _, r := range "研发组" {
@@ -243,7 +241,7 @@ func TestVisualPaletteModalFormAndExtensibility(t *testing.T) {
 	}
 	app.HandleKey(ctx, KeyEvent{Kind: KeyEnter})
 	if createdGroup != "研发组" {
-		t.Fatalf("expected visual modal form to create group '研发组', got %q", createdGroup)
+		t.Fatalf("expected dedicated Create Group view to create group '研发组', got %q", createdGroup)
 	}
 
 	// 3. Verify direct chat send (select DM conversation since group:public is pinned at index 0)

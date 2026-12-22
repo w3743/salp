@@ -252,19 +252,28 @@ func TestNetworkJoinedDevicesAndMergedGroupStats(t *testing.T) {
 	app.tokens = []TokenInfo{{ID: "t1"}}
 
 	netMod := app.Registry().At(app.Registry().IndexByID("network"))
+	devMod := app.Registry().At(app.Registry().IndexByID("devices"))
 
 	zh := strings.Join(netMod.Render(app, 100, 30), "\n")
 	if !strings.Contains(zh, "入网设备 (3)") {
 		t.Fatalf("expected 入网设备 (3) in ZH render, got:\n%s", zh)
 	}
-	if !strings.Contains(zh, "peer-b") || !strings.Contains(zh, "peer-c") || !strings.Contains(zh, "●") {
-		t.Fatalf("expected discovered peers peer-b and peer-c with online dot in ZH render, got:\n%s", zh)
+	if strings.Contains(zh, "peer-b") || strings.Contains(zh, "peer-c") {
+		t.Fatalf("expected Network home page to NOT list all devices inline, got:\n%s", zh)
+	}
+	if !strings.Contains(zh, "在线 2") || !strings.Contains(zh, "离线/历史 1") {
+		t.Fatalf("expected honest online/offline counts in ZH render, got:\n%s", zh)
 	}
 	if !strings.Contains(zh, "群 1 (网盘 1 · 语音 1)  ·  插件 1  ·  API 令牌 1") {
 		t.Fatalf("expected merged ZH group stats, got:\n%s", zh)
 	}
 	if strings.Contains(zh, "·  网盘") || strings.Contains(zh, "·  语音") {
 		t.Fatalf("expected standalone Drive/Voice stats removed in ZH render, got:\n%s", zh)
+	}
+
+	devZH := strings.Join(devMod.Render(app, 100, 30), "\n")
+	if !strings.Contains(devZH, "peer-b") || !strings.Contains(devZH, "peer-c") || !strings.Contains(devZH, "●") || !strings.Contains(devZH, "○") {
+		t.Fatalf("expected Devices tab to list peer-b (online ●) and peer-c (offline ○), got:\n%s", devZH)
 	}
 
 	app.lang = LangEN
@@ -630,8 +639,11 @@ func TestModernChatUXFixes(t *testing.T) {
 	app.selIdx["chat"] = 0
 	out.Reset()
 	app.Render()
-	if !strings.Contains(out.String(), "发送给群 公共群") {
-		t.Fatalf("expected group compose placeholder, got:\n%s", out.String())
+	if !strings.Contains(out.String(), "给 公共群 发消息") {
+		t.Fatalf("expected single group compose placeholder, got:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "❯ ") {
+		t.Fatalf("expected redundant bottom ❯ input prompt to be removed in group chat, got:\n%s", out.String())
 	}
 	app.selIdx["chat"] = 1
 	out.Reset()
@@ -701,8 +713,8 @@ func TestWholeInterfacePolish(t *testing.T) {
 	if !strings.Contains(netJoined, "SALP-DEVICE-CODE-XYZ-123456") {
 		t.Fatalf("expected lastOutput visible in 80x18 Network Home, got:\n%s", netJoined)
 	}
-	if !strings.Contains(netJoined, "还有") {
-		t.Fatalf("expected overflow device summary in 80x18 Network Home, got:\n%s", netJoined)
+	if !strings.Contains(netJoined, "入网设备 (9)") || !strings.Contains(netJoined, "查看全部") {
+		t.Fatalf("expected compact device count summary in 80x18 Network Home, got:\n%s", netJoined)
 	}
 	for _, act := range netMod.(*networkModule).menuActions(app) {
 		if !strings.Contains(netJoined, act.Label(app.lang.Catalog())) {
@@ -833,10 +845,11 @@ func TestInlineGroupChatComposeBox(t *testing.T) {
 
 	ctx := context.Background()
 	// Click inside the compose box input area to focus chatCompose.
-	// bodyH = 28 - 6 = 22, avail = 19, composeH = 3, msgAvail = 16
-	// composeRow = 3 + 16 = 19 (body line index), terminal row = 3 + 19 + 1 = 23 (middle line).
+	// With single compose box & empty action bar removed: chromeH = 3 (topBar + divider + footer)
+	// bodyH = 28 - 3 = 25, avail = 22, composeH = 3, msgAvail = 19
+	// composeRow = 3 + 19 = 22 (body line index), terminal row = 3 + 22 + 1 = 26 (middle line).
 	sideW := app.chatSidebarWidth()
-	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseLeft, X: sideW + 8, Y: 23})
+	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseLeft, X: sideW + 8, Y: 26})
 	if app.chatFocus != chatCompose {
 		t.Fatalf("expected clicking compose box to focus chatCompose, got %v", app.chatFocus)
 	}
@@ -864,7 +877,7 @@ func TestInlineGroupChatComposeBox(t *testing.T) {
 	mainW := app.width - sideW - 3
 	sendW := displayWidth("[发送]")
 	sendX := sideW + 4 + mainW - 2 - sendW
-	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseLeft, X: sendX, Y: 23})
+	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseLeft, X: sendX, Y: 26})
 	if sentGroupID != "public" || sentText != "点击发送" {
 		t.Fatalf("expected clicking [发送] to send group message, got group=%q text=%q", sentGroupID, sentText)
 	}

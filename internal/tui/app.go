@@ -108,21 +108,23 @@ type App struct {
 	lastAccountOut   string
 	lastOutput       string
 
-	input    []rune
-	cursor   int
-	showHelp bool
-	palette  *paletteState
-	form     *modalForm
-	cmdSel   int
-	actSel   int
-	groupTab int // 0=Messages, 1=Drive, 2=Voice
-	hits     []hitZone
-	ts       *termState
-	mouseOn  bool
-	toast    string
-	toastErr bool
-	toastAt  time.Time
-	quit     bool
+	input        []rune
+	cursor       int
+	showHelp     bool
+	palette      *paletteState
+	form         *modalForm
+	groupMgr     *groupMgrState
+	deviceFilter int // 0=all, 1=online, 2=offline
+	cmdSel       int
+	actSel       int
+	groupTab     int // 0=Messages, 1=Drive, 2=Voice
+	hits         []hitZone
+	ts           *termState
+	mouseOn      bool
+	toast        string
+	toastErr     bool
+	toastAt      time.Time
+	quit         bool
 }
 
 // Run is the CLI entry point for `salp tui`.
@@ -730,9 +732,6 @@ func (a *App) handleMouse(ctx context.Context, ev KeyEvent) {
 			}
 		}
 		// Clicking outside overlays dismisses help or palette.
-		if a.onModule("chat") && a.form == nil && a.palette == nil && !a.showHelp && ev.Y == max(12, a.height)-1 && a.groupTab == 0 {
-			a.chatFocus = chatCompose
-		}
 		if a.showHelp {
 			a.showHelp = false
 		} else if a.palette != nil {
@@ -744,6 +743,10 @@ func (a *App) handleMouse(ctx context.Context, ev KeyEvent) {
 			delta = -1
 		}
 		if a.form != nil || a.showHelp {
+			return
+		}
+		if a.groupMgr != nil {
+			a.groupMgr.scroll = max(0, a.groupMgr.scroll+delta)
 			return
 		}
 		if a.palette != nil {
@@ -796,6 +799,10 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 	}
 	if a.form != nil {
 		a.handleFormKey(ctx, ev)
+		return
+	}
+	if a.groupMgr != nil {
+		a.handleGroupMgrKey(ctx, ev)
 		return
 	}
 	if a.palette != nil {
@@ -857,6 +864,9 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 			a.cursor = 0
 			a.cmdSel = 0
 		}
+	case KeyCtrlV:
+		a.handlePaste(ctx)
+		return
 	case KeyCtrlU:
 		a.input = nil
 		a.cursor = 0
@@ -1060,6 +1070,9 @@ func (a *App) handleFormKey(ctx context.Context, ev KeyEvent) {
 		if len(cur) > 0 {
 			f.values[f.focused] = cur[:len(cur)-1]
 		}
+	case KeyCtrlV:
+		a.handlePaste(ctx)
+		return
 	case KeyCtrlU:
 		f.values[f.focused] = nil
 	case KeyEnter:
@@ -1268,7 +1281,7 @@ func (a *App) Render() {
 
 	// Row 1: Top bar (clickable tabs + status refresh + language switch)
 	a.renderTopBar(&buf, w, m)
-	overlay := a.form != nil || a.palette != nil || a.showHelp
+	overlay := a.form != nil || a.groupMgr != nil || a.palette != nil || a.showHelp
 	if overlay {
 		a.hits = a.hits[:0]
 	}
@@ -1276,14 +1289,28 @@ func (a *App) Render() {
 	// Row 2: Divider
 	buf.WriteString(ansiMuted + strings.Repeat("─", w) + ansiReset + ansiClearLine + "\r\n")
 
+	mod := a.activeModule()
+	isChat := mod != nil && mod.ID() == "chat"
+	hideBottomInput := isChat && a.groupTab == 0 && !overlay
+	barActs := a.visibleBarActions(mod)
+	hideBar := !overlay && len(barActs) == 0 && hideBottomInput
+
 	matches := a.matchingCommands()
 	popupH := len(matches)
-	if a.form != nil || a.palette != nil || a.showHelp {
+	if overlay {
 		popupH = 0
 	} else if popupH > 6 {
 		popupH = 6
 	}
-	bodyH := h - 6 - popupH
+	// Layout rows: topBar(1) + topDivider(1) + body + popup + optional actionBar(1) + optional bottomInput(2) + footer(1)
+	chromeH := 3 + popupH // topBar + topDivider + footer + popup
+	if !hideBar {
+		chromeH++ // actionBar row
+	}
+	if !hideBottomInput {
+		chromeH += 2 // divider + bottom ❯ input row
+	}
+	bodyH := h - chromeH
 	if bodyH < 3 {
 		bodyH = 3
 		popupH = 0
@@ -1293,12 +1320,14 @@ func (a *App) Render() {
 	switch {
 	case a.form != nil:
 		bodyLines = a.buildFormLines(w, bodyH, m)
+	case a.groupMgr != nil:
+		bodyLines = a.buildGroupMgrLines(w, bodyH, m)
 	case a.palette != nil:
 		bodyLines = a.buildPaletteLines(w, bodyH, m)
 	case a.showHelp:
 		bodyLines = a.buildHelpLines(w, bodyH, m)
 	default:
-		if mod := a.activeModule(); mod != nil {
+		if mod != nil {
 			bodyLines = mod.Render(a, w, bodyH)
 		}
 	}
@@ -1336,42 +1365,30 @@ func (a *App) Render() {
 	}
 
 	// Clickable Visual Action Bar
-	actionRow := 3 + bodyH + popupH
-	if overlay {
-		buf.WriteString(ansiClearLine + "\r\n")
-	} else {
-		a.renderActionBar(&buf, actionRow, w, m)
-	}
-
-	// Input divider
-	buf.WriteString(ansiMuted + strings.Repeat("─", w) + ansiReset + ansiClearLine + "\r\n")
-
-	// Pi-style bottom input prompt
-	prompt := "❯ "
-	inputStr := string(a.input)
-	mod := a.activeModule()
-	isChat := mod != nil && mod.ID() == "chat"
-	promptStyle := ansiAccent + ansiBold
-	if isChat && a.chatFocus != chatCompose {
-		promptStyle = ansiMuted
-	}
-	if inputStr == "" {
-		ph := m.CmdPlaceholder
-		if isChat && a.groupTab == 0 {
-			c := a.activeConv()
-			if c != nil && c.Kind == "dm" && c.Online {
-				ph = pickStr(m, "发送给 "+truncate(c.Name, 16)+"… (Enter 发送，/ 命令)", "Message "+truncate(c.Name, 16)+"… (Enter to send, / for commands)")
-			} else if c != nil && c.Kind == "dm" && !c.Online {
-				ph = pickStr(m, "对方离线，等待上线后可发私聊，或输入 / 命令…", "Peer offline — wait until online to DM, or type / for commands…")
-			} else if c != nil && c.Kind != "dm" {
-				ph = pickStr(m, "发送给群 "+truncate(c.Name, 16)+"… (Enter 发送，/ 命令)", "Message group "+truncate(c.Name, 16)+"… (Enter to send, / for commands)")
-			} else {
-				ph = m.ChatPlaceholder
-			}
+	if !hideBar {
+		actionRow := 3 + bodyH + popupH
+		if overlay {
+			buf.WriteString(ansiClearLine + "\r\n")
+		} else {
+			a.renderActionBar(&buf, actionRow, w, m)
 		}
-		buf.WriteString(promptStyle + prompt + ansiReset + ansiMuted + truncate(ph, w-3) + ansiReset + ansiClearLine + "\r\n")
-	} else {
-		buf.WriteString(promptStyle + prompt + ansiReset + truncate(inputStr, w-3) + ansiClearLine + "\r\n")
+	}
+
+	// Pi-style bottom input prompt (hidden in Group Messages view, which already has its own single compose box).
+	if !hideBottomInput {
+		buf.WriteString(ansiMuted + strings.Repeat("─", w) + ansiReset + ansiClearLine + "\r\n")
+		prompt := "❯ "
+		inputStr := string(a.input)
+		promptStyle := ansiAccent + ansiBold
+		if isChat && a.chatFocus != chatCompose {
+			promptStyle = ansiMuted
+		}
+		if inputStr == "" {
+			ph := m.CmdPlaceholder
+			buf.WriteString(promptStyle + prompt + ansiReset + ansiMuted + truncate(ph, w-3) + ansiReset + ansiClearLine + "\r\n")
+		} else {
+			buf.WriteString(promptStyle + prompt + ansiReset + truncate(inputStr, w-3) + ansiClearLine + "\r\n")
+		}
 	}
 
 	// Footer status bar
@@ -1397,11 +1414,13 @@ func (a *App) Render() {
 	}
 	buf.WriteString(footerStyle + padRight(" "+footer, w) + ansiReset + ansiClearLine)
 
-	cursorCol := 3 + displayWidth(string(a.input[:a.cursor]))
-	if cursorCol > w {
-		cursorCol = w
+	if !hideBottomInput {
+		cursorCol := 3 + displayWidth(string(a.input[:a.cursor]))
+		if cursorCol > w {
+			cursorCol = w
+		}
+		fmt.Fprintf(&buf, "\x1b[%d;%dH", h-1, cursorCol)
 	}
-	fmt.Fprintf(&buf, "\x1b[%d;%dH", h-1, cursorCol)
 	buf.WriteString(ansiSyncEnd)
 
 	_, _ = a.out.Write(buf.Bytes())
