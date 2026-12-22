@@ -177,14 +177,47 @@ func (d *Node) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
-	defer cancel()
-	st, err := d.checkAndStageUpdate(ctx)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+	if d.startupUpdater == nil {
+		http.Error(w, "startup updater not enabled", http.StatusBadGateway)
 		return
 	}
-	writeJSON(w, st)
+	// Run the check/download detached from the HTTP request context so short UI
+	// timeouts (e.g. TUI 8s action timeout) cannot cancel chunk downloads mid-flight
+	// and silently leave LastError empty.
+	d.updateMu.Lock()
+	alreadyChecking := d.updateStatus.Checking
+	snap := d.updateStatus
+	d.updateMu.Unlock()
+	if alreadyChecking {
+		writeJSON(w, snap)
+		return
+	}
+	done := make(chan struct {
+		st  UpdateStatus
+		err error
+	}, 1)
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+		defer cancel()
+		st, err := d.checkAndStageUpdate(bgCtx)
+		done <- struct {
+			st  UpdateStatus
+			err error
+		}{st: st, err: err}
+	}()
+	select {
+	case res := <-done:
+		if res.err != nil {
+			http.Error(w, res.err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, res.st)
+	case <-r.Context().Done():
+		// Client stopped waiting; report the in-progress status snapshot honestly.
+		writeJSON(w, d.updateStatusSnapshot())
+	case <-time.After(120 * time.Second):
+		writeJSON(w, d.updateStatusSnapshot())
+	}
 }
 
 func (d *Node) handleUpdateApply(w http.ResponseWriter, r *http.Request) {

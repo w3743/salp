@@ -1207,10 +1207,16 @@ func (*opsModule) Actions(app *App) []Action {
 					return err
 				}
 				app.Refresh(ctx)
-				if res.StagedVersion != "" {
+				if res.Checking {
+					app.setToast(pickStr(app.lang.Catalog(),
+						"正在检查/下载更新，请稍候…",
+						"Checking/downloading update, please wait…"), false)
+				} else if res.StagedVersion != "" {
 					app.setToast(pickStr(app.lang.Catalog(),
 						fmt.Sprintf("发现并暂存更新 %s，请在下方选择「应用更新」", res.StagedVersion),
 						fmt.Sprintf("Staged update %s — select Apply Update below", res.StagedVersion)), false)
+				} else if res.LastError != "" {
+					app.setToast(app.lang.Catalog().ErrPrefix+res.LastError, true)
 				} else {
 					app.setToast(pickStr(app.lang.Catalog(), "当前已是最新版本", "Already up to date"), false)
 				}
