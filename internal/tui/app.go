@@ -16,6 +16,7 @@ import (
 
 	"github.com/w3743/salp/pkg/desktop"
 	"github.com/w3743/salp/pkg/node"
+	"github.com/w3743/salp/pkg/updater"
 )
 
 // ANSI styling constants (256-color safe across Windows Terminal, macOS, Linux, SSH).
@@ -147,9 +148,31 @@ func Run(args []string) int {
 	}
 	if *apiURL == "" && !*noAutoNode {
 		probeCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-		_, probeErr := client.Status(probeCtx)
+		st, probeErr := client.Status(probeCtx)
 		cancel()
-		if probeErr != nil {
+		needStart := probeErr != nil
+		if probeErr == nil && updater.IsNewerVersion(releaseVersion, st.Version) {
+			// A newer salp executable was launched while an older local daemon still owns
+			// the port: ask the old daemon to exit cleanly so we can launch the new version.
+			rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = client.FetchCSRF(rctx)
+			restartErr := client.RestartForUpdate(rctx)
+			rcancel()
+			if restartErr == nil {
+				deadline := time.Now().Add(4 * time.Second)
+				for time.Now().Before(deadline) {
+					time.Sleep(150 * time.Millisecond)
+					pctx, pcancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+					_, err := client.Status(pctx)
+					pcancel()
+					if err != nil {
+						needStart = true
+						break
+					}
+				}
+			}
+		}
+		if needStart {
 			if embeddedURL, stopNode, startErr := startEmbeddedNode(); startErr == nil {
 				defer stopNode()
 				if c2, cErr := NewClient(embeddedURL, *token); cErr == nil {

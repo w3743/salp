@@ -1172,7 +1172,24 @@ func currentRelayRatioDefault(app *App) string {
 func (*opsModule) Actions(app *App) []Action {
 	u := app.status.Update
 	var updateAct Action
-	if u != nil && u.StagedVersion != "" {
+	if u != nil && u.NeedsRestart {
+		updateAct = Action{
+			ID: "ops.update.restart", Key: 'u',
+			Label: func(m Messages) string { return pickStr(m, "重启生效", "Restart Now") },
+			Desc: func(m Messages) string {
+				return pickStr(m, "优雅重启本地节点以启用新版本", "Gracefully restart local node to activate the new version")
+			},
+			Run: func(ctx context.Context, app *App, _ map[string]string) error {
+				if err := app.client.RestartForUpdate(ctx); err != nil {
+					return err
+				}
+				app.setToast(pickStr(app.lang.Catalog(),
+					"已通知节点重启，请重新打开 Salp 连接新版本",
+					"Node restart requested — reopen Salp to connect to the new version"), false)
+				return nil
+			},
+		}
+	} else if u != nil && u.StagedVersion != "" {
 		updateAct = Action{
 			ID: "ops.update.apply", Key: 'u',
 			Label: func(m Messages) string { return pickStr(m, "应用更新", "Apply Update") },

@@ -98,6 +98,7 @@ type Node struct {
 	updateMu       sync.Mutex
 	updateStatus   UpdateStatus
 	executablePath func() (string, error)
+	stopFn         func()
 
 	fabric              transport.OverlayBackend
 	stopFabric          func()
@@ -510,6 +511,14 @@ func (d *Node) RunListener(ctx context.Context, ln net.Listener, wrap func(http.
 	defer ln.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	d.updateMu.Lock()
+	d.stopFn = cancel
+	d.updateMu.Unlock()
+	defer func() {
+		d.updateMu.Lock()
+		d.stopFn = nil
+		d.updateMu.Unlock()
+	}()
 	handler := d.Handler()
 	if wrap != nil {
 		handler = wrap(handler)
@@ -667,6 +676,7 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/update/check", d.handleUpdateCheck)
 	mux.HandleFunc("/api/update/apply", d.handleUpdateApply)
 	mux.HandleFunc("/api/update/rollback", d.handleUpdateRollback)
+	mux.HandleFunc("/api/update/restart", d.handleUpdateRestart)
 	mux.HandleFunc("/api/plugins", d.handlePlugins)
 	mux.HandleFunc("/api/plugins/install", d.handlePluginInstall)
 	mux.HandleFunc("/api/plugins/grant", d.handlePluginGrant)
