@@ -305,6 +305,33 @@ func TestTUIUpdateBannerAndOpsActions(t *testing.T) {
 	netMod := app.Registry().At(app.Registry().IndexByID("network"))
 	opsMod := app.Registry().At(app.Registry().IndexByID("ops"))
 
+	// 3. Verify ops.update.check shows "checking" instead of "up to date" when Checking=true.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/update/check":
+			_ = json.NewEncoder(w).Encode(UpdateStatus{Enabled: true, CurrentVersion: "v0.0.9", Checking: true})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer srv.Close()
+	cCheck, err := NewClient(srv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appCheck := NewApp(cCheck, &bytes.Buffer{}, LangZH)
+	appCheck.status.Update = &UpdateStatus{Enabled: true, CurrentVersion: "v0.0.9"}
+	for _, act := range opsMod.Actions(appCheck) {
+		if act.ID == "ops.update.check" {
+			if err := act.Run(context.Background(), appCheck, nil); err != nil {
+				t.Fatalf("ops.update.check returned error: %v", err)
+			}
+		}
+	}
+	if !strings.Contains(appCheck.toast, "正在检查") {
+		t.Fatalf("expected checking toast instead of up-to-date, got %q", appCheck.toast)
+	}
+
 	// Default state: ops offers check update, hides rollback from bar.
 	bar := app.visibleBarActions(opsMod)
 	if !containsID(bar, "ops.update.check") {
