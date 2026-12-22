@@ -85,10 +85,10 @@ type Service struct {
 	nowFn        func() time.Time
 }
 
-// NewService creates a ledger plugin service backed by l (or a new Ledger).
+// NewService creates a ledger plugin service backed by l (or a new Ledger with DefaultInitialBalance).
 func NewService(l *Ledger) *Service {
 	if l == nil {
-		l = NewLedger()
+		l = NewLedgerWithInitial(DefaultInitialBalance)
 	}
 	return &Service{
 		Ledger:       l,
@@ -526,20 +526,27 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"peer": peer, "balance": s.Ledger.Balance(peer)})
 	case path == "/api/credit" && r.Method == http.MethodPost:
+		http.Error(w, "direct credit disabled; contribution units start at 100 and move only via transfer", http.StatusForbidden)
+	case path == "/api/transfer" && r.Method == http.MethodPost:
 		var req struct {
-			Peer   string `json:"peer"`
+			From   string `json:"from"`
+			To     string `json:"to"`
 			Amount int64  `json:"amount"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil || req.Peer == "" {
-			http.Error(w, "invalid credit request", http.StatusBadRequest)
+		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil || req.From == "" || req.To == "" || req.Amount <= 0 {
+			http.Error(w, "invalid transfer request", http.StatusBadRequest)
 			return
 		}
-		if err := s.Ledger.Credit(req.Peer, req.Amount); err != nil {
+		if err := s.Ledger.Transfer(req.From, req.To, req.Amount); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "balance": s.Ledger.Balance(req.Peer)})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":           true,
+			"from_balance": s.Ledger.Balance(req.From),
+			"to_balance":   s.Ledger.Balance(req.To),
+		})
 	default:
 		http.NotFound(w, r)
 	}

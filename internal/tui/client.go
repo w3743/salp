@@ -618,6 +618,19 @@ func (c *Client) LedgerCredit(ctx context.Context, peer string, amount int64) (i
 	return out.Balance, err
 }
 
+func (c *Client) LedgerTransfer(ctx context.Context, from, to string, amount int64) (fromBal, toBal int64, err error) {
+	var out struct {
+		FromBalance int64 `json:"from_balance"`
+		ToBalance   int64 `json:"to_balance"`
+	}
+	err = c.doJSON(ctx, http.MethodPost, "/api/desktop/ledger/api/transfer", map[string]any{
+		"from":   from,
+		"to":     to,
+		"amount": amount,
+	}, &out)
+	return out.FromBalance, out.ToBalance, err
+}
+
 type PluginInfo struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`

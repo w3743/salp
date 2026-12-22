@@ -14,9 +14,9 @@ type deviceEntry struct {
 	isSelf bool
 }
 
-// buildJoinedDevices merges local node, active PublicPeers (with real TTL/heartbeat
-// online status), and historical group/IM members (marked offline honestly instead
-// of hardcoded online).
+// buildJoinedDevices returns ONLY currently online devices (local node + active
+// PublicPeers with live heartbeat). Historical/offline members are intentionally
+// not retained or displayed so 10,000+ transient devices never consume storage.
 func buildJoinedDevices(app *App) []deviceEntry {
 	m := app.lang.Catalog()
 	peer := app.status.PeerID
@@ -44,7 +44,7 @@ func buildJoinedDevices(app *App) []deviceEntry {
 		seen[peer] = true
 	}
 	for _, pp := range app.status.PublicPeers {
-		if pp.PeerID == "" || seen[pp.PeerID] {
+		if pp.PeerID == "" || !pp.Online || seen[pp.PeerID] {
 			continue
 		}
 		seen[pp.PeerID] = true
@@ -56,30 +56,8 @@ func buildJoinedDevices(app *App) []deviceEntry {
 			id:     pp.PeerID,
 			tag:    m.DevicePeerTag,
 			addr:   addr,
-			online: pp.Online,
+			online: true,
 		})
-	}
-	addOffline := func(id string) {
-		if id == "" || seen[id] {
-			return
-		}
-		seen[id] = true
-		devices = append(devices, deviceEntry{
-			id:     id,
-			tag:    m.DevicePeerTag,
-			online: false,
-		})
-	}
-	for _, id := range app.status.PublicGroupMembers {
-		addOffline(id)
-	}
-	for _, p := range app.imState.Peers {
-		addOffline(p)
-	}
-	for _, g := range app.imState.Groups {
-		for _, mem := range g.Members {
-			addOffline(mem)
-		}
 	}
 	return devices
 }
@@ -95,32 +73,8 @@ func countDeviceStatus(devices []deviceEntry) (online, offline int) {
 	return online, offline
 }
 
-func filteredJoinedDevices(app *App) []deviceEntry {
-	all := buildJoinedDevices(app)
-	switch app.deviceFilter {
-	case 1:
-		out := make([]deviceEntry, 0, len(all))
-		for _, d := range all {
-			if d.online {
-				out = append(out, d)
-			}
-		}
-		return out
-	case 2:
-		out := make([]deviceEntry, 0, len(all))
-		for _, d := range all {
-			if !d.online {
-				out = append(out, d)
-			}
-		}
-		return out
-	default:
-		return all
-	}
-}
-
-// devicesModule lists all joined devices with scrolling and online/offline filters
-// so the Network home screen stays compact even with 1000+ devices.
+// devicesModule lists currently online devices with scrolling so the Network
+// home screen stays compact even with thousands of peers.
 type devicesModule struct{}
 
 func (*devicesModule) ID() string              { return "devices" }
@@ -137,31 +91,10 @@ func (*devicesModule) Refresh(ctx context.Context, app *App) {
 		app.networkPath = np
 	}
 }
-func (*devicesModule) ItemCount(app *App) int { return len(filteredJoinedDevices(app)) }
+func (*devicesModule) ItemCount(app *App) int { return len(buildJoinedDevices(app)) }
 
 func (dm *devicesModule) Actions(app *App) []Action {
 	return []Action{
-		{
-			ID: "devices.filter", Key: 'f',
-			Label: func(m Messages) string {
-				switch app.deviceFilter {
-				case 1:
-					return pickStr(m, "筛选: 在线", "Filter: Online")
-				case 2:
-					return pickStr(m, "筛选: 离线", "Filter: Offline")
-				default:
-					return pickStr(m, "筛选: 全部", "Filter: All")
-				}
-			},
-			Desc: func(m Messages) string {
-				return pickStr(m, "切换全部/在线/离线设备筛选", "Cycle All / Online / Offline device filter")
-			},
-			Run: func(_ context.Context, app *App, _ map[string]string) error {
-				app.deviceFilter = (app.deviceFilter + 1) % 3
-				app.selIdx["devices"] = 0
-				return nil
-			},
-		},
 		{
 			ID: "devices.copy", Key: 'y',
 			Label: func(m Messages) string { return m.ActCopyID },
@@ -169,7 +102,7 @@ func (dm *devicesModule) Actions(app *App) []Action {
 				return pickStr(m, "复制选中设备的节点 ID", "Copy selected device PeerID")
 			},
 			Run: func(_ context.Context, app *App, _ map[string]string) error {
-				list := filteredJoinedDevices(app)
+				list := buildJoinedDevices(app)
 				sel := app.selectedIndex("devices")
 				if sel >= 0 && sel < len(list) {
 					app.copyText(list[sel].id)
@@ -194,7 +127,7 @@ func (dm *devicesModule) Actions(app *App) []Action {
 
 func (dm *devicesModule) BarActions(app *App) []Action {
 	var out []Action
-	hasItems := len(filteredJoinedDevices(app)) > 0
+	hasItems := len(buildJoinedDevices(app)) > 0
 	for _, a := range dm.Actions(app) {
 		if a.ID == "devices.copy" && !hasItems {
 			continue
@@ -205,45 +138,21 @@ func (dm *devicesModule) BarActions(app *App) []Action {
 }
 
 func (*devicesModule) FooterHint(_ *App, m Messages) string {
-	return pickStr(m, "↑↓/滚轮 浏览设备 · 点击行复制节点 ID · 顶栏切页签 · 自动刷新中", "↑↓/Wheel scroll · Click row to copy PeerID · Auto-refreshing")
+	return pickStr(m, "↑↓/滚轮 浏览在线设备 · 点击行复制节点 ID · 不保留历史离线设备 · 自动刷新中", "↑↓/Wheel scroll online devices · Click to copy PeerID · No history saved")
 }
 
 func (*devicesModule) Render(app *App, w, h int) []string {
 	m := app.lang.Catalog()
-	all := buildJoinedDevices(app)
-	onlineCount, offlineCount := countDeviceStatus(all)
-	list := filteredJoinedDevices(app)
+	list := buildJoinedDevices(app)
 
-	title := fmt.Sprintf(" %s", fmt.Sprintf(m.DevicesTitleFmt, len(all)))
+	title := fmt.Sprintf(" %s", fmt.Sprintf(m.DevicesTitleFmt, len(list)))
 	stats := pickStr(m,
-		fmt.Sprintf("  ● 在线 %d  ·  ○ 离线/历史 %d  ·  自动刷新", onlineCount, offlineCount),
-		fmt.Sprintf("  ● %d online  ·  ○ %d offline/history  ·  Auto-refresh", onlineCount, offlineCount))
-	lines := []string{ansiBold + ansiAccent + title + ansiReset + ansiMuted + stats + ansiReset}
-
-	// Clickable filter pills
-	filterLabels := []string{
-		pickStr(m, fmt.Sprintf("全部 (%d)", len(all)), fmt.Sprintf("All (%d)", len(all))),
-		pickStr(m, fmt.Sprintf("在线 (%d)", onlineCount), fmt.Sprintf("Online (%d)", onlineCount)),
-		pickStr(m, fmt.Sprintf("离线/历史 (%d)", offlineCount), fmt.Sprintf("Offline (%d)", offlineCount)),
+		fmt.Sprintf("  ● 当前在线 %d  ·  仅显示在线设备（不保存历史） · 自动刷新", len(list)),
+		fmt.Sprintf("  ● %d online  ·  Live only (no history saved) · Auto-refresh", len(list)))
+	lines := []string{
+		ansiBold + ansiAccent + title + ansiReset + ansiMuted + stats + ansiReset,
+		ansiMuted + truncate(strings.Repeat("─", max(10, w-2)), w) + ansiReset,
 	}
-	var pillBar string
-	col := 3
-	for i, lbl := range filterLabels {
-		idx := i
-		pw := displayWidth(lbl) + 2
-		app.addBodyHit(len(lines), col, col+pw-1, func(_ context.Context) {
-			app.deviceFilter = idx
-			app.selIdx["devices"] = 0
-		})
-		if app.deviceFilter == i {
-			pillBar += ansiAccentBg + " " + lbl + " " + ansiReset + " "
-		} else {
-			pillBar += ansiKeyBadge + " " + lbl + " " + ansiReset + " "
-		}
-		col += pw + 1
-	}
-	lines = append(lines, "  "+pillBar)
-	lines = append(lines, ansiMuted+truncate(strings.Repeat("─", max(10, w-2)), w)+ansiReset)
 
 	if len(list) == 0 {
 		lines = append(lines, "", ansiMuted+"  "+m.NoDevices+ansiReset)
@@ -271,19 +180,12 @@ func (*devicesModule) Render(app *App, w, h int) []string {
 			app.selIdx["devices"] = idx
 			app.copyText(devID)
 		})
-		dot := ansiMuted + "○" + ansiReset
-		statusWord := pickStr(m, "离线/历史", "offline")
-		if dev.online {
-			dot = ansiGreen + "●" + ansiReset
-			statusWord = pickStr(m, "在线", "online")
-		}
 		tag := dev.tag
 		if dev.addr != "" {
 			tag += " · " + dev.addr
 		}
-		tag += " · " + statusWord
 		maxIDW := max(12, w-displayWidth(tag)-10)
-		row := fmt.Sprintf("%s %s  %s[%s]%s", dot, truncate(dev.id, maxIDW), ansiMuted, tag, ansiReset)
+		row := fmt.Sprintf("%s●%s %s  %s[%s]%s", ansiGreen, ansiReset, truncate(dev.id, maxIDW), ansiMuted, tag, ansiReset)
 		if i == sel && app.layer == layerBody {
 			lines = append(lines, ansiSelBg+"▸ "+padRight(row, max(10, w-2))+ansiReset)
 		} else {
@@ -294,8 +196,8 @@ func (*devicesModule) Render(app *App, w, h int) []string {
 		lines = append(lines, "")
 	}
 	pos := pickStr(m,
-		fmt.Sprintf("  显示 %d–%d / 共 %d 台设备 · 点击行复制节点 ID", start+1, end, len(list)),
-		fmt.Sprintf("  Showing %d–%d of %d devices · Click row to copy PeerID", start+1, end, len(list)))
+		fmt.Sprintf("  显示 %d–%d / 共 %d 台在线设备 · 点击行复制节点 ID", start+1, end, len(list)),
+		fmt.Sprintf("  Showing %d–%d of %d online devices · Click row to copy PeerID", start+1, end, len(list)))
 	lines = append(lines, ansiMuted+truncate(pos, max(10, w-2))+ansiReset)
 	return lines
 }
