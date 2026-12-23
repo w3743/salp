@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"strings"
 	"syscall"
 	"testing"
@@ -293,6 +294,31 @@ func TestBootSharedFabricAutoListenAndNearbyAPI(t *testing.T) {
 	}
 	if n3.fabricListenPort != DefaultAutoListenPorts[0] {
 		t.Fatalf("expected port %d, got %d", DefaultAutoListenPorts[0], n3.fabricListenPort)
+	}
+
+	// Autolisten state persists across simulated restarts.
+	persistDir := t.TempDir()
+	pn := &Node{cfg: Config{Mode: "desktop", DataDir: persistDir}, ident: testDevice(t)}
+	rr = httptest.NewRecorder()
+	pn.configureDesktopAutoListen(rr, httptest.NewRequest(http.MethodPost, "/api/network/autolisten", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for persist autolisten, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	rawState, err := os.ReadFile(autolistenStatePath(persistDir))
+	if err != nil {
+		t.Fatalf("autolisten state file: %v", err)
+	}
+	var st autolistenState
+	if err := json.Unmarshal(rawState, &st); err != nil {
+		t.Fatalf("decode autolisten state: %v", err)
+	}
+	if !st.Autolisten || st.Port != DefaultAutoListenPorts[0] {
+		t.Fatalf("unexpected autolisten state: %+v", st)
+	}
+	rn := &Node{cfg: Config{Mode: "desktop", DataDir: persistDir}, ident: testDevice(t)}
+	rn.restoreAutoListenIfPersisted(context.Background())
+	if rn.fabricListenPort != DefaultAutoListenPorts[0] {
+		t.Fatalf("expected restored port %d, got %d", DefaultAutoListenPorts[0], rn.fabricListenPort)
 	}
 
 	// Exhausted candidate range returns ErrAutoListenExhausted.
