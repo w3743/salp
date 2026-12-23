@@ -1,6 +1,8 @@
 package voice
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -133,5 +135,52 @@ func TestVoiceIngestRejectsServerMutedSender(t *testing.T) {
 	}
 	if svc.RoomView("room-m").LatestSeq != 1 {
 		t.Fatalf("expected room latestSeq=1 after unmute, got %d", svc.RoomView("room-m").LatestSeq)
+	}
+}
+
+func TestVoiceFrameSignature(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	senderPub := base64.RawURLEncoding.EncodeToString(pub)
+	roomKey := []byte("0123456789abcdef0123456789abcdef")
+	svc := NewService(senderPub, "Alice", func(groupID string, epoch uint64) ([]byte, bool) {
+		return roomKey, true
+	})
+	svc.Join("room-1", senderPub, "Alice", "owner")
+	padded, bucket, err := PadCBR("audio/ogg", []byte("opus-packet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Now().Unix()
+	ct, err := SealPayload(roomKey, "room-1", 1, 7, senderPub, ts, padded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := VoiceFrame{
+		Seq: 7, GroupID: "room-1", SenderPub: senderPub, SenderName: "Alice",
+		KeyEpoch: 1, CipherB64: ct, BucketSize: bucket, Timestamp: ts,
+	}
+	// Unsigned legacy frames stay accepted.
+	if _, err := svc.IngestFrame(base); err != nil {
+		t.Fatalf("unsigned frame rejected: %v", err)
+	}
+	// Signed frames verify.
+	signed := SignFrame(base, priv)
+	if _, err := svc.IngestFrame(signed); err != nil {
+		t.Fatalf("signed frame rejected: %v", err)
+	}
+	// Tampered frame (seq changed after signing) fails verification.
+	tampered := signed
+	tampered.Seq = 8
+	if _, err := svc.IngestFrame(tampered); err == nil {
+		t.Fatal("tampered signed frame accepted")
+	}
+	// Wrong signer fails verification.
+	_, other, _ := ed25519.GenerateKey(nil)
+	badSig := SignFrame(base, other)
+	if _, err := svc.IngestFrame(badSig); err == nil {
+		t.Fatal("frame signed by foreign key accepted")
 	}
 }
