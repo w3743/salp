@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
@@ -257,5 +259,27 @@ func TestVoiceRoomFrameSignedVerification(t *testing.T) {
 	n.handleVoiceRoomFrame(uline, nil)
 	if v := n.voiceRoom.RoomView("room-3"); len(v.Participants) != 1 {
 		t.Fatalf("unsigned frame not applied: %+v", v.Participants)
+	}
+}
+
+func TestStatusExposesVoiceStrictFlags(t *testing.T) {
+	n, err := New(Config{Mode: "desktop", Role: "leaf", DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close(t.Context()) })
+	t.Setenv("SALP_VOICE_STRICT_SIG", "1")
+	t.Setenv("SALP_VOICE_STRICT_REPLAY", "0")
+	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/status", nil)
+	r.RemoteAddr = "127.0.0.1:10101"
+	r.Header.Set("X-Salp-CSRF", n.csrf)
+	w := httptest.NewRecorder()
+	n.Handler().ServeHTTP(w, r)
+	var out map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["voice_strict_sig"] != true || out["voice_strict_replay"] != false {
+		t.Fatalf("flag exposure mismatch: %+v", out)
 	}
 }

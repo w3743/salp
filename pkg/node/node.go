@@ -780,6 +780,8 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{
 		"role":                  d.cfg.Role,
 		"version":               d.cfg.RunningVersion,
+		"voice_strict_sig":      os.Getenv("SALP_VOICE_STRICT_SIG") == "1",
+		"voice_strict_replay":   os.Getenv("SALP_VOICE_STRICT_REPLAY") == "1",
 		"update":                d.updateStatusSnapshot(),
 		"peer_id":               d.ident.PeerID,
 		"account_id":            accountID,
