@@ -339,3 +339,45 @@ func TestBootSharedFabricAutoListenAndNearbyAPI(t *testing.T) {
 		t.Fatalf("expected ErrAutoListenExhausted, got %v", err)
 	}
 }
+
+type countingCloseBackend struct {
+	mockAutoListenBackend
+	closes *int
+}
+
+func (c countingCloseBackend) Close() error { *c.closes++; return nil }
+
+func TestBootSharedFabricAutoListenReplacesAutoInstance(t *testing.T) {
+	orig := sharedFabricBackend
+	t.Cleanup(func() { sharedFabricBackend = orig })
+	closes := 0
+	mk := func() transport.OverlayBackend {
+		return countingCloseBackend{
+			mockAutoListenBackend{start: func(_ context.Context, cfg transport.GlobalMeshConfig) error { return nil }},
+			&closes,
+		}
+	}
+	sharedFabricBackend = mk
+	dir := t.TempDir()
+	n := &Node{cfg: Config{Mode: "desktop", DataDir: dir}, ident: testDevice(t)}
+	n.fabricAuto = true
+	n.fabric = borrowedFabric{OverlayBackend: mk(), ctx: context.Background()}
+	stopped := 0
+	n.stopFabric = func() { stopped++ }
+	port, err := n.bootSharedFabricAutoListen(context.Background(), n.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopped != 1 {
+		t.Fatalf("auto instance not stopped: %d", stopped)
+	}
+	if n.fabric == nil {
+		t.Fatal("fabric not re-booted")
+	}
+	if n.fabricAuto {
+		t.Fatal("fabricAuto should be false after autolisten boot")
+	}
+	if port == 0 {
+		t.Fatal("no port bound")
+	}
+}
