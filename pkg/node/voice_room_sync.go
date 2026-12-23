@@ -2,10 +2,13 @@ package node
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"time"
 
+	"github.com/w3743/salp/pkg/identity"
 	"github.com/w3743/salp/plugins/voice"
 )
 
@@ -18,6 +21,30 @@ const publicGroupVoiceRoomKind = "salp-voice-room-v1"
 type publicVoiceRoomFrame struct {
 	Kind string              `json:"kind"`
 	View voice.VoiceRoomView `json:"view"`
+	// SenderPub/SenderSig bind the frame to a roster member's device key
+	// (mirrors the chat v2 trust pattern). Unsigned frames stay tolerated:
+	// room state is observation data, not crypto trust.
+	SenderPub string `json:"sender_pub,omitempty"`
+	SenderSig string `json:"sender_sig,omitempty"`
+}
+
+func canonicalVoiceRoomBytes(view voice.VoiceRoomView) []byte {
+	b, _ := json.Marshal(view)
+	return b
+}
+
+// signVoiceRoomFrame attaches the node identity signature and public key.
+func (d *Node) signVoiceRoomFrame(fr *publicVoiceRoomFrame) {
+	if d.ident == nil || d.ident.SignPrivate == "" || d.ident.SignPublic == "" {
+		return
+	}
+	privRaw, err := base64.RawURLEncoding.DecodeString(d.ident.SignPrivate)
+	if err != nil || len(privRaw) != ed25519.PrivateKeySize {
+		return
+	}
+	fr.SenderPub = d.ident.SignPublic
+	fr.SenderSig = base64.RawURLEncoding.EncodeToString(
+		ed25519.Sign(ed25519.PrivateKey(privRaw), canonicalVoiceRoomBytes(fr.View)))
 }
 
 func (r *publicRoster) setVoiceRoomFrameHandler(fn func(firstLine []byte, conn net.Conn)) {
@@ -35,6 +62,32 @@ func (d *Node) handleVoiceRoomFrame(line []byte, conn net.Conn) {
 	}
 	if fr.View.GroupID == "" || d.voiceRoom == nil {
 		return
+	}
+	if fr.SenderSig != "" {
+		pubRaw, err := base64.RawURLEncoding.DecodeString(fr.SenderPub)
+		if err != nil || len(pubRaw) != ed25519.PublicKeySize {
+			return
+		}
+		sig, err := base64.RawURLEncoding.DecodeString(fr.SenderSig)
+		if err != nil {
+			return
+		}
+		if !ed25519.Verify(ed25519.PublicKey(pubRaw), canonicalVoiceRoomBytes(fr.View), sig) {
+			return
+		}
+		if d.publicRoster != nil {
+			senderID := identity.PeerIDFromPublic(ed25519.PublicKey(pubRaw))
+			member := false
+			for _, id := range d.publicRoster.memberIDs() {
+				if id == senderID {
+					member = true
+					break
+				}
+			}
+			if !member {
+				return
+			}
+		}
 	}
 	d.voiceRoom.ApplyRemoteRoomState(fr.View.GroupID, fr.View)
 }
@@ -59,7 +112,9 @@ func (d *Node) broadcastVoiceRoomState(groupID string, view voice.VoiceRoomView)
 		if roster == nil {
 			return
 		}
-		raw, err := json.Marshal(publicVoiceRoomFrame{Kind: publicGroupVoiceRoomKind, View: view})
+		fr := publicVoiceRoomFrame{Kind: publicGroupVoiceRoomKind, View: view}
+		d.signVoiceRoomFrame(&fr)
+		raw, err := json.Marshal(fr)
 		if err != nil {
 			return
 		}

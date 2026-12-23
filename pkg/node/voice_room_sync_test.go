@@ -3,6 +3,8 @@ package node
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/w3743/salp/pkg/identity"
 	"github.com/w3743/salp/plugins/voice"
 )
 
@@ -196,5 +199,63 @@ func TestVoiceRoomBroadcastPerPeerChain(t *testing.T) {
 		}
 	case <-time.After(8 * time.Second):
 		t.Fatal("broadcast frame never arrived (per-peer chain failed)")
+	}
+}
+
+func TestVoiceRoomFrameSignedVerification(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.RawURLEncoding.EncodeToString(pub)
+	privB64 := base64.RawURLEncoding.EncodeToString(priv)
+	peerID := identity.PeerIDFromPublic(pub)
+	n, err := New(Config{Mode: "desktop", Role: "leaf", DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.voiceRoom == nil {
+		n.voiceRoom = voice.NewService("self-pub", "Self", func(groupID string, epoch uint64) ([]byte, bool) {
+			return []byte("0123456789abcdef0123456789abcdef"), true
+		})
+	}
+	n.ident = &identity.NodeIdentity{PeerID: peerID, SignPublic: pubB64, SignPrivate: privB64}
+	n.publicRoster = newPublicRoster("self", "100.1.1.1", 8810, nil)
+	now := time.Now()
+	n.publicRoster.mergeEntries(now, publicPeerEntry{PeerID: peerID, LANAddr: "127.0.0.1", SeenAt: now.Unix()})
+
+	view := voice.VoiceRoomView{GroupID: "room-1", Participants: []voice.VoiceParticipant{{SignPub: "pub-x", Alias: "X"}}}
+	fr := publicVoiceRoomFrame{Kind: publicGroupVoiceRoomKind, View: view}
+	n.signVoiceRoomFrame(&fr)
+	line, err := json.Marshal(fr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.handleVoiceRoomFrame(line, nil)
+	if v := n.voiceRoom.RoomView("room-1"); len(v.Participants) != 1 || v.Participants[0].Alias != "X" {
+		t.Fatalf("signed frame not applied: %+v", v.Participants)
+	}
+
+	// Tampered view after signing is rejected.
+	tampered := fr
+	tampered.View.Participants[0].Alias = "Y"
+	tline, err := json.Marshal(tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.handleVoiceRoomFrame(tline, nil)
+	if v := n.voiceRoom.RoomView("room-2"); len(v.Participants) != 0 {
+		t.Fatalf("tampered frame created unexpected state: %+v", v.Participants)
+	}
+
+	// Unsigned frames stay tolerated (lenient default).
+	unsigned := publicVoiceRoomFrame{Kind: publicGroupVoiceRoomKind, View: voice.VoiceRoomView{GroupID: "room-3", Participants: []voice.VoiceParticipant{{SignPub: "pub-z", Alias: "Z"}}}}
+	uline, err := json.Marshal(unsigned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.handleVoiceRoomFrame(uline, nil)
+	if v := n.voiceRoom.RoomView("room-3"); len(v.Participants) != 1 {
+		t.Fatalf("unsigned frame not applied: %+v", v.Participants)
 	}
 }
