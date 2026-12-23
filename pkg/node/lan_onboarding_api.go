@@ -90,6 +90,9 @@ func (d *Node) restoreAutoListenIfPersisted(ctx context.Context) {
 	if d.cfg.Mode != "desktop" || d.cfg.DataDir == "" {
 		return
 	}
+	if os.Getenv("SALP_DISABLE_LAN_DISCOVERY") == "1" {
+		return
+	}
 	raw, err := os.ReadFile(autolistenStatePath(d.cfg.DataDir))
 	if err != nil {
 		return
@@ -98,6 +101,8 @@ func (d *Node) restoreAutoListenIfPersisted(ctx context.Context) {
 	if json.Unmarshal(raw, &st) != nil || !st.Autolisten {
 		return
 	}
+	d.privateMu.Lock()
+	defer d.privateMu.Unlock()
 	if (d.fabric != nil && !d.fabricAuto) || d.mux != nil {
 		return
 	}
