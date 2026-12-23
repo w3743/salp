@@ -240,4 +240,29 @@ func TestVoiceRoomStateGossip(t *testing.T) {
 			t.Fatal("remote server-mute not mirrored")
 		}
 	}
+	// Both directions mirror: un-mute (false,true) flips the flag back.
+	if err := svc1.SetMute("room-1", "owner", "pub-b", false, true); err != nil {
+		t.Fatal(err)
+	}
+	svc2.ApplyRemoteRoomState("room-1", captured[3])
+	for _, p := range svc2.RoomView("room-1").Participants {
+		if p.SignPub == "pub-b" && p.ServerMuted {
+			t.Fatal("remote un-mute not mirrored")
+		}
+	}
+	// Departures converge: last-view-wins replacement removes X.
+	svc1.Join("room-1", "pub-c", "C", "member")
+	svc1.Leave("room-1", "pub-c")
+	svc2.ApplyRemoteRoomState("room-1", captured[5])
+	for _, p := range svc2.RoomView("room-1").Participants {
+		if p.SignPub == "pub-c" {
+			t.Fatal("departed participant not converged")
+		}
+	}
+	if !svc2.RoomView("room-1").Joined {
+		t.Fatal("expected surviving participant still joined after convergence")
+	}
+	if len(captured) != 6 {
+		t.Fatalf("sink fired %d times, want 6", len(captured))
+	}
 }
