@@ -777,8 +777,10 @@ func TestWholeInterfacePolish(t *testing.T) {
 
 	// 4. Chinese toasts in Network / Ops are localized (no hardcoded English).
 	ctx := context.Background()
+	var joinAct Action
 	for _, act := range netMod.(*networkModule).menuActions(app) {
 		if act.ID == "net.join" {
+			joinAct = act
 			if err := act.Run(ctx, app, map[string]string{"invite": "SALP-PRIVATE1:test"}); err != nil {
 				t.Fatalf("net.join failed: %v", err)
 			}
@@ -787,6 +789,17 @@ func TestWholeInterfacePolish(t *testing.T) {
 	}
 	if !strings.HasPrefix(app.toast, "已加入私有网络") || !strings.Contains(app.toast, "probe: connected") {
 		t.Fatalf("expected localized ZH join toast with probe suffix, got %q", app.toast)
+	}
+	if strings.Count(app.toast, "（probe:") != 1 {
+		t.Fatalf("probe suffix accumulated across runs, got %q", app.toast)
+	}
+	// Second run on the SAME action object must not accumulate: the netRun
+	// closure captures okZH/okEN by reference, so toasts must be local copies.
+	if err := joinAct.Run(ctx, app, map[string]string{"invite": "SALP-PRIVATE1:test2"}); err != nil {
+		t.Fatalf("net.join second run failed: %v", err)
+	}
+	if strings.Count(app.toast, "（probe:") != 1 {
+		t.Fatalf("probe suffix accumulated on second run, got %q", app.toast)
 	}
 	opsMod := app.Registry().At(app.Registry().IndexByID("ops"))
 	for _, act := range opsMod.Actions(app) {
