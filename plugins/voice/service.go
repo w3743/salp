@@ -36,6 +36,37 @@ type voiceRoom struct {
 	participants map[string]VoiceParticipant
 	frames       []VoiceDecodedFrame
 	latestSeq    uint64
+	remoteView   *VoiceRoomView
+}
+
+// ApplyRemoteRoomState merges a peer's room-state broadcast into the local
+// room table (observation side of the room-state gossip sync). Remote mute
+// flags and roster entries are mirrored; local decisions keep their authority.
+func (s *Service) ApplyRemoteRoomState(groupID string, view VoiceRoomView) {
+	if groupID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rm := s.getOrCreateRoomLocked(groupID)
+	cp := view
+	rm.remoteView = &cp
+	for _, vp := range view.Participants {
+		if vp.SignPub == "" {
+			continue
+		}
+		p := rm.participants[vp.SignPub]
+		p.SignPub = vp.SignPub
+		if vp.Alias != "" {
+			p.Alias = vp.Alias
+		}
+		if vp.Role != "" {
+			p.Role = vp.Role
+		}
+		p.Muted = vp.Muted
+		p.ServerMuted = vp.ServerMuted
+		rm.participants[vp.SignPub] = p
+	}
 }
 
 // Service implements the official Salp Voice plugin runtime (BuiltinPlugin +
@@ -46,6 +77,17 @@ type Service struct {
 	keyResolver RoomKeyResolver
 	selfPub     string
 	selfAlias   string
+	// roomStateSink, when set, receives the local room view after every
+	// local Join/Leave/SetMute so the node can gossip room state over the
+	// group channel (item 1 of the #39 scope).
+	roomStateSink func(groupID string, view VoiceRoomView)
+}
+
+// SetRoomStateSink registers the outbound room-state gossip hook.
+func (s *Service) SetRoomStateSink(fn func(groupID string, view VoiceRoomView)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.roomStateSink = fn
 }
 
 // NewService creates a voice plugin service.
@@ -63,7 +105,6 @@ func (s *Service) Manifest() *pb.PluginManifest { return Manifest() }
 // Join adds or updates a participant in a group voice room.
 func (s *Service) Join(groupID, signPub, alias, role string) VoiceRoomView {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rm := s.getOrCreateRoomLocked(groupID)
 	now := time.Now().Unix()
 	p := rm.participants[signPub]
@@ -81,38 +122,53 @@ func (s *Service) Join(groupID, signPub, alias, role string) VoiceRoomView {
 	}
 	p.LastActive = now
 	rm.participants[signPub] = p
-	return s.roomViewLocked(rm)
+	view := s.roomViewLocked(rm)
+	sink := s.roomStateSink
+	s.mu.Unlock()
+	if sink != nil {
+		sink(groupID, view)
+	}
+	return view
 }
 
 // Leave removes a participant from a group voice room and deletes empty rooms.
 func (s *Service) Leave(groupID, signPub string) VoiceRoomView {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rm, ok := s.rooms[groupID]
 	if !ok {
+		s.mu.Unlock()
 		return VoiceRoomView{GroupID: groupID}
 	}
 	delete(rm.participants, signPub)
 	if len(rm.participants) == 0 {
 		delete(s.rooms, groupID)
+		s.mu.Unlock()
 		return VoiceRoomView{GroupID: groupID}
 	}
-	return s.roomViewLocked(rm)
+	view := s.roomViewLocked(rm)
+	sink := s.roomStateSink
+	s.mu.Unlock()
+	if sink != nil {
+		sink(groupID, view)
+	}
+	return view
 }
 
 // SetMute updates mute state; moderatorRank must outrank target if server-muting.
 func (s *Service) SetMute(groupID, actorRole, targetPub string, muted, serverMute bool) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rm, ok := s.rooms[groupID]
 	if !ok {
+		s.mu.Unlock()
 		return errors.New("voice: unknown room")
 	}
 	p, ok := rm.participants[targetPub]
 	if !ok {
+		s.mu.Unlock()
 		return errors.New("voice: participant not in room")
 	}
 	if serverMute && RoleRank(actorRole) <= RoleRank(p.Role) && actorRole != "root" {
+		s.mu.Unlock()
 		return errors.New("voice: insufficient role rank to server-mute")
 	}
 	if serverMute {
@@ -121,6 +177,12 @@ func (s *Service) SetMute(groupID, actorRole, targetPub string, muted, serverMut
 		p.Muted = muted
 	}
 	rm.participants[targetPub] = p
+	view := s.roomViewLocked(rm)
+	sink := s.roomStateSink
+	s.mu.Unlock()
+	if sink != nil {
+		sink(groupID, view)
+	}
 	return nil
 }
 
