@@ -259,6 +259,25 @@ func TestBootSharedFabricAutoListenAndNearbyAPI(t *testing.T) {
 		t.Fatalf("unexpected nearby response: %+v", resp)
 	}
 
+	// Empty registry must carry an operator hint instead of a bare empty list.
+	n.ensureLANOnboardRegistry().Clear()
+	rr = httptest.NewRecorder()
+	n.handleNearbyCandidates(rr, httptest.NewRequest(http.MethodGet, "/api/network/nearby", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for empty nearby, got %d", rr.Code)
+	}
+	var resp2 struct {
+		ListenPort uint16                `json:"listen_port"`
+		Candidates []LANOnboardCandidate `json:"candidates"`
+		Hint       string                `json:"hint"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp2); err != nil {
+		t.Fatalf("decode empty nearby response: %v", err)
+	}
+	if len(resp2.Candidates) != 0 || resp2.Hint == "" {
+		t.Fatalf("expected empty candidates with hint, got %q", rr.Body.String())
+	}
+
 	// Exhausted candidate range returns ErrAutoListenExhausted.
 	sharedFabricBackend = func() transport.OverlayBackend {
 		return mockAutoListenBackend{start: func(_ context.Context, _ transport.GlobalMeshConfig) error {

@@ -106,8 +106,20 @@ func (d *Node) handleNearbyCandidates(w http.ResponseWriter, r *http.Request) {
 	reg := d.ensureLANOnboardRegistry()
 	port := d.fabricListenPort
 	d.privateMu.Unlock()
-	writeJSON(w, map[string]any{
+	cands := reg.Candidates(time.Now())
+	resp := map[string]any{
 		"listen_port": port,
-		"candidates":  reg.Candidates(time.Now()),
-	})
+		"candidates":  cands,
+	}
+	// Operator diagnostic: an empty list is otherwise indistinguishable from
+	// "discovery broken". Port-0 nodes emit beacons receivers drop (the
+	// auto-listener is configure-before-join via /api/network/autolisten).
+	if len(cands) == 0 {
+		if port == 0 {
+			resp["hint"] = "autolisten not configured on this node: on a desktop node run POST /api/network/autolisten before joining to bind 11010-11012; beacons from nodes with listen_port 0 are dropped by receivers"
+		} else {
+			resp["hint"] = "no valid-port peer beacon seen on this subnet yet; peers must run with autolisten configured (POST /api/network/autolisten before join)"
+		}
+	}
+	writeJSON(w, resp)
 }
