@@ -339,3 +339,45 @@ func TestVoiceReplayWindow(t *testing.T) {
 	}
 	_ = priv
 }
+
+func TestVoiceStrictReplayMonotonicSeq(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	senderPub := base64.RawURLEncoding.EncodeToString(pub)
+	roomKey := []byte("0123456789abcdef0123456789abcdef")
+	svc := NewService(senderPub, "Alice", func(groupID string, epoch uint64) ([]byte, bool) {
+		return roomKey, true
+	})
+	svc.Join("room-1", senderPub, "Alice", "owner")
+	padded, bucket, err := PadCBR("audio/ogg", []byte("opus-packet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Now().Unix()
+	ct7, err := SealPayload(roomKey, "room-1", 1, 7, senderPub, ts, padded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct8, err := SealPayload(roomKey, "room-1", 1, 8, senderPub, ts, padded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f7 := VoiceFrame{Seq: 7, GroupID: "room-1", SenderPub: senderPub, SenderName: "Alice", KeyEpoch: 1, CipherB64: ct7, BucketSize: bucket, Timestamp: ts}
+	f8 := VoiceFrame{Seq: 8, GroupID: "room-1", SenderPub: senderPub, SenderName: "Alice", KeyEpoch: 1, CipherB64: ct8, BucketSize: bucket, Timestamp: ts}
+	t.Setenv("SALP_VOICE_STRICT_REPLAY", "1")
+	if _, err := svc.IngestFrame(f7); err != nil {
+		t.Fatalf("first seq rejected: %v", err)
+	}
+	if _, err := svc.IngestFrame(f7); err == nil {
+		t.Fatal("strict replay accepted duplicate seq")
+	}
+	if _, err := svc.IngestFrame(f8); err != nil {
+		t.Fatalf("advancing seq rejected: %v", err)
+	}
+	t.Setenv("SALP_VOICE_STRICT_REPLAY", "0")
+	if _, err := svc.IngestFrame(f8); err != nil {
+		t.Fatalf("lenient mode rejected duplicate seq: %v", err)
+	}
+}
