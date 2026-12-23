@@ -362,9 +362,26 @@ func (*networkModule) Refresh(ctx context.Context, app *App) {
 	}
 }
 
+// appendProbeSuffix renders the link-truth suffix (connected/latency or
+// down/stage) for a probe result map; empty strings when inconclusive.
+func appendProbeSuffix(msgZH, msgEN string, pr map[string]any) (string, string) {
+	if up, _ := pr["connected"].(bool); up {
+		return msgZH + fmt.Sprintf("（probe: connected %v ms）", pr["latency_ms"]),
+			msgEN + fmt.Sprintf(" (probe: connected %v ms)", pr["latency_ms"])
+	}
+	if st, _ := pr["stage"].(string); st != "" {
+		return msgZH + fmt.Sprintf("（probe: link down stage=%s）", st),
+			msgEN + fmt.Sprintf(" (probe: link down stage=%s)", st)
+	}
+	return msgZH, msgEN
+}
+
 func (nm *networkModule) menuActions(app *App) []Action {
 	netRun := func(endpoint string, build func(map[string]string) map[string]string, okZH, okEN string) func(context.Context, *App, map[string]string) error {
 		return func(ctx context.Context, app *App, v map[string]string) error {
+			// Local copies: the closure captures okZH/okEN by reference, so
+			// mutating them would accumulate suffixes across repeated runs.
+			msgZH, msgEN := okZH, okEN
 			res, err := app.client.NetworkPost(ctx, endpoint, build(v))
 			if err != nil {
 				return err
@@ -376,21 +393,18 @@ func (nm *networkModule) menuActions(app *App) []Action {
 			} else {
 				app.lastOutput = fmt.Sprintf("%v", res)
 			}
-			// F3: joined is config state; probe once right after join so the
-			// operator sees link truth (connected/stage) instead of guessing.
+			// F3: joined is config state; surface link truth right after join.
+			// Prefer the node-side link_probe already carried in the join
+			// response; only fall back to an explicit probe for older nodes.
 			if endpoint == "/api/join" {
-				if pr, perr := app.client.NetworkPost(ctx, "/api/network/probe", map[string]string{}); perr == nil {
-					if up, _ := pr["connected"].(bool); up {
-						okZH += fmt.Sprintf("（probe: connected %v ms）", pr["latency_ms"])
-						okEN += fmt.Sprintf(" (probe: connected %v ms)", pr["latency_ms"])
-					} else if st, _ := pr["stage"].(string); st != "" {
-						okZH += fmt.Sprintf("（probe: link down stage=%s）", st)
-						okEN += fmt.Sprintf(" (probe: link down stage=%s)", st)
-					}
+				if lp, ok := res["link_probe"].(map[string]any); ok {
+					msgZH, msgEN = appendProbeSuffix(msgZH, msgEN, lp)
+				} else if pr, perr := app.client.NetworkPost(ctx, "/api/network/probe", map[string]string{}); perr == nil {
+					msgZH, msgEN = appendProbeSuffix(msgZH, msgEN, pr)
 				}
 			}
 			app.Refresh(ctx)
-			app.setToast(pickStr(app.lang.Catalog(), okZH, okEN), false)
+			app.setToast(pickStr(app.lang.Catalog(), msgZH, msgEN), false)
 			return nil
 		}
 	}
