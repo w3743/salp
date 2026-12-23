@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"net/url"
@@ -96,6 +97,13 @@ func (a *Adapter) Start(ctx context.Context, cfg transport.GlobalMeshConfig) err
 	a.instance = instance
 	a.peers = append([]string(nil), cfg.Peers...)
 	a.started = true
+	// Surface easytier core events (peering, listener, route) in the salp log:
+	// the collapsed probe stages and silent virtual mesh hid the failure mode.
+	go func() {
+		for ev := range instance.Events() {
+			log.Printf("SALPDEBUG easytier event kind=%s: %s", ev.Kind, ev.Message)
+		}
+	}()
 	return nil
 }
 
