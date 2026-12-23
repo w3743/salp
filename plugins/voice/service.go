@@ -3,6 +3,7 @@ package voice
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -128,6 +129,9 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 	if frame.GroupID == "" || frame.SenderPub == "" || frame.CipherB64 == "" {
 		return nil, errors.New("voice: incomplete frame")
 	}
+	if err := verifyFrameSig(frame); err != nil {
+		return nil, err
+	}
 	s.mu.RLock()
 	if rm, ok := s.rooms[frame.GroupID]; ok {
 		if p, exists := rm.participants[frame.SenderPub]; exists && p.ServerMuted {
@@ -172,6 +176,34 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 	}
 	s.mu.Unlock()
 	return &dec, nil
+}
+
+// SignFrame attaches an Ed25519 signature over the canonical frame bytes so
+// receivers can verify authorship. Producers sign before SendStreamFrame.
+func SignFrame(f VoiceFrame, priv ed25519.PrivateKey) VoiceFrame {
+	f.SigB64 = base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, CanonicalFrameBytes(f)))
+	return f
+}
+
+// verifyFrameSig checks SigB64 against SenderPub over the canonical bytes.
+// Unsigned frames stay accepted for now (strict rejection is a follow-up flag)
+// so live pre-signature connections keep working.
+func verifyFrameSig(f VoiceFrame) error {
+	if f.SigB64 == "" {
+		return nil
+	}
+	pubRaw, err := base64.RawURLEncoding.DecodeString(f.SenderPub)
+	if err != nil || len(pubRaw) != ed25519.PublicKeySize {
+		return errors.New("voice: bad sender public key")
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(f.SigB64)
+	if err != nil {
+		return errors.New("voice: bad frame signature")
+	}
+	if !ed25519.Verify(ed25519.PublicKey(pubRaw), CanonicalFrameBytes(f), sig) {
+		return errors.New("voice: frame signature mismatch")
+	}
+	return nil
 }
 
 // RoomView returns a snapshot of a voice room.
