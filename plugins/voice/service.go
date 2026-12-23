@@ -471,9 +471,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Alias   string `json:"alias"`
 			Role    string `json:"role"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil || req.GroupID == "" || req.SignPub == "" {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil || req.GroupID == "" {
 			http.Error(w, "invalid join request", http.StatusBadRequest)
 			return
+		}
+		if req.SignPub == "" {
+			req.SignPub = s.selfPub
 		}
 		view := s.Join(req.GroupID, req.SignPub, req.Alias, req.Role)
 		w.Header().Set("Content-Type", "application/json")
@@ -483,9 +486,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			GroupID string `json:"group_id"`
 			SignPub string `json:"sign_pub"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil || req.GroupID == "" || req.SignPub == "" {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil || req.GroupID == "" {
 			http.Error(w, "invalid leave request", http.StatusBadRequest)
 			return
+		}
+		if req.SignPub == "" {
+			req.SignPub = s.selfPub
 		}
 		view := s.Leave(req.GroupID, req.SignPub)
 		w.Header().Set("Content-Type", "application/json")
@@ -496,9 +502,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			SignPub string `json:"sign_pub"`
 			Muted   bool   `json:"muted"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil || req.GroupID == "" || req.SignPub == "" {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil || req.GroupID == "" {
 			http.Error(w, "invalid mute request", http.StatusBadRequest)
 			return
+		}
+		if req.SignPub == "" {
+			req.SignPub = s.selfPub
 		}
 		if err := s.SetMute(req.GroupID, "member", req.SignPub, req.Muted, false); err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
