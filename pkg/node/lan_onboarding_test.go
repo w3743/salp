@@ -278,6 +278,23 @@ func TestBootSharedFabricAutoListenAndNearbyAPI(t *testing.T) {
 		t.Fatalf("expected empty candidates with hint, got %q", rr.Body.String())
 	}
 
+	// Autolisten must stay configurable on a node whose private network was
+	// restored eagerly at startup (the one-shot gate regression).
+	sharedFabricBackend = func() transport.OverlayBackend {
+		return mockAutoListenBackend{start: func(_ context.Context, _ transport.GlobalMeshConfig) error { return nil }}
+	}
+	n3 := &Node{ident: testDevice(t)}
+	n3.cfg.Mode = "desktop"
+	n3.privateNet = &privateNetwork{}
+	rr = httptest.NewRecorder()
+	n3.configureDesktopAutoListen(rr, httptest.NewRequest(http.MethodPost, "/api/network/autolisten", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for autolisten atop restored private net, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	if n3.fabricListenPort != DefaultAutoListenPorts[0] {
+		t.Fatalf("expected port %d, got %d", DefaultAutoListenPorts[0], n3.fabricListenPort)
+	}
+
 	// Exhausted candidate range returns ErrAutoListenExhausted.
 	sharedFabricBackend = func() transport.OverlayBackend {
 		return mockAutoListenBackend{start: func(_ context.Context, _ transport.GlobalMeshConfig) error {

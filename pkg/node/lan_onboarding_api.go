@@ -59,8 +59,13 @@ func (d *Node) bootSharedFabricAutoListen(ctx context.Context, cfg Config) (uint
 // Must hold privateMu. Starts a LAN-only shared fabric listener on the first
 // available port in DefaultAutoListenPorts without requiring manual addresses.
 func (d *Node) configureDesktopAutoListen(w http.ResponseWriter, r *http.Request) {
-	if d.cfg.Mode != "desktop" || (d.fabric != nil && !d.fabricAuto) || d.privateNet != nil || d.mux != nil {
-		http.Error(w, "auto-listen is only available before joining on an unconfigured desktop", 409)
+	// The original pre-join-only gate made autolisten effectively one-shot per
+	// data directory: restorePrivateNetwork re-joins eagerly on every restart,
+	// so a joined desktop node could never (re)configure it. The shared-fabric
+	// conditions (manual fabric, or an overlay mux already up) are sufficient;
+	// the private network coexists with the shared-fabric listener.
+	if d.cfg.Mode != "desktop" || (d.fabric != nil && !d.fabricAuto) || d.mux != nil {
+		http.Error(w, "auto-listen needs an unconfigured desktop shared fabric", 409)
 		return
 	}
 	if d.fabric != nil && d.fabricAuto && d.stopFabric != nil {
@@ -116,9 +121,9 @@ func (d *Node) handleNearbyCandidates(w http.ResponseWriter, r *http.Request) {
 	// auto-listener is configure-before-join via /api/network/autolisten).
 	if len(cands) == 0 {
 		if port == 0 {
-			resp["hint"] = "autolisten not configured on this node: on a desktop node run POST /api/network/autolisten before joining to bind 11010-11012; beacons from nodes with listen_port 0 are dropped by receivers"
+			resp["hint"] = "autolisten not configured on this node: on a desktop node run POST /api/network/autolisten to bind 11010-11012; beacons from nodes with listen_port 0 are dropped by receivers"
 		} else {
-			resp["hint"] = "no valid-port peer beacon seen on this subnet yet; peers must run with autolisten configured (POST /api/network/autolisten before join)"
+			resp["hint"] = "no valid-port peer beacon seen on this subnet yet; peers must run with autolisten configured (POST /api/network/autolisten)"
 		}
 	}
 	writeJSON(w, resp)

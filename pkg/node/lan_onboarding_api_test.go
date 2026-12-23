@@ -28,12 +28,39 @@ func TestConfigureDesktopAutoListenHTTPPaths(t *testing.T) {
 		t.Fatalf("expected 409 for non-desktop mode, got %d body=%s", rr.Code, rr.Body.String())
 	}
 
-	// Already joined desktop returns 409.
+	// Already joined desktop remains configurable: restorePrivateNetwork is
+	// eager, so a pre-join-only gate made autolisten one-shot per data dir.
+	sharedFabricBackend = func() transport.OverlayBackend {
+		return mockAutoListenBackend{start: func(_ context.Context, cfg transport.GlobalMeshConfig) error {
+			if len(cfg.Listeners) == 1 && cfg.Listeners[0] == "tcp://0.0.0.0:11010" {
+				return fmt.Errorf("bind tcp 0.0.0.0:11010: %w", syscall.EADDRINUSE)
+			}
+			return nil
+		}}
+	}
 	joined := &Node{cfg: Config{Mode: "desktop"}, ident: testDevice(t), privateNet: &privateNetwork{}}
 	rr = httptest.NewRecorder()
 	joined.handlePrivateNetwork(rr, httptest.NewRequest(http.MethodPost, "/api/network/autolisten", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for already-joined desktop, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	var joinedResp struct {
+		Configured bool   `json:"configured"`
+		ListenPort uint16 `json:"listen_port"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &joinedResp); err != nil {
+		t.Fatalf("decode joined response: %v", err)
+	}
+	if !joinedResp.Configured || joinedResp.ListenPort != 11011 {
+		t.Fatalf("unexpected joined response: %+v", joinedResp)
+	}
+
+	// Manual shared fabric (overlay mux up) still returns 409.
+	manual := &Node{cfg: Config{Mode: "desktop"}, ident: testDevice(t), mux: &transport.Mux{}}
+	rr = httptest.NewRecorder()
+	manual.handlePrivateNetwork(rr, httptest.NewRequest(http.MethodPost, "/api/network/autolisten", nil))
 	if rr.Code != http.StatusConflict {
-		t.Fatalf("expected 409 for already-joined desktop, got %d body=%s", rr.Code, rr.Body.String())
+		t.Fatalf("expected 409 for manual shared fabric, got %d body=%s", rr.Code, rr.Body.String())
 	}
 
 	// Desktop fallback from 11010 (EADDRINUSE) to 11011 succeeds with 200.
