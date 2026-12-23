@@ -437,3 +437,20 @@ func TestVoiceRemoteApplyEmptyViewDeletesRoom(t *testing.T) {
 		t.Fatal("empty remote view left room behind (leave parity broken)")
 	}
 }
+
+func TestVoiceLeaveEmptyRoomBroadcastsEmptyView(t *testing.T) {
+	svc := NewService("self-pub", "Self", func(groupID string, epoch uint64) ([]byte, bool) {
+		return []byte("0123456789abcdef0123456789abcdef"), true
+	})
+	var got []VoiceRoomView
+	svc.SetRoomStateSink(func(groupID string, view VoiceRoomView) { got = append(got, view) })
+	svc.Join("room-1", "pub-a", "A", "owner")
+	svc.Leave("room-1", "pub-a")
+	if len(got) != 2 {
+		t.Fatalf("sink fired %d times, want 2 (join + empty-room leave)", len(got))
+	}
+	last := got[len(got)-1]
+	if last.GroupID != "room-1" || len(last.Participants) != 0 {
+		t.Fatalf("empty-room leave did not broadcast empty view: %+v", last)
+	}
+}

@@ -156,8 +156,15 @@ func (s *Service) Leave(groupID, signPub string) VoiceRoomView {
 	delete(rm.participants, signPub)
 	if len(rm.participants) == 0 {
 		delete(s.rooms, groupID)
+		empty := VoiceRoomView{GroupID: groupID}
+		sink := s.roomStateSink
 		s.mu.Unlock()
-		return VoiceRoomView{GroupID: groupID}
+		// Broadcast the empty view so peers delete the room too (leave
+		// parity, round 68: without this peers keep the stale room).
+		if sink != nil {
+			sink(groupID, empty)
+		}
+		return empty
 	}
 	view := s.roomViewLocked(rm)
 	sink := s.roomStateSink
