@@ -424,3 +424,20 @@ func checkSharedFabricTCPTunnel(t *testing.T, owner, guest, stranger *Node, targ
 		t.Fatalf("loopback service received %d requests; want exactly one", n)
 	}
 }
+
+func TestFabricSettingsEmptyRelaysDoNotShadowEnv(t *testing.T) {
+	t.Setenv("SALP_PUBLIC_RELAYS", "tcp://192.0.2.1:11010")
+	f := fabricSettings{IPv4: "100.64.0.1"}
+	cfg := f.apply(Config{})
+	if len(cfg.Peers) != 1 || cfg.Peers[0] != "tcp://192.0.2.1:11010" {
+		t.Fatalf("empty sealed relays did not fall back to env: %v", cfg.Peers)
+	}
+	if cfg.SharedFabricIPv4 != "100.64.0.1" {
+		t.Fatalf("ipv4 lost: %q", cfg.SharedFabricIPv4)
+	}
+	f2 := fabricSettings{IPv4: "100.64.0.1", Relays: "tcp://198.51.100.9:11010"}
+	cfg2 := f2.apply(Config{})
+	if len(cfg2.Peers) != 1 || cfg2.Peers[0] != "tcp://198.51.100.9:11010" {
+		t.Fatalf("explicit sealed relays not honored: %v", cfg2.Peers)
+	}
+}

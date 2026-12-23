@@ -122,6 +122,13 @@ func fabricSettingsPath(dir string) string { return filepath.Join(dir, "shared-f
 
 func (f fabricSettings) apply(cfg Config) Config {
 	cfg.SharedFabricIPv4 = f.IPv4
+	if strings.TrimSpace(f.Relays) == "" {
+		// Sealed settings without relays must not shadow the operator env /
+		// default relay list: round 50 showed a re-created sealed file with an
+		// empty Relays field silently killing the configured star relays.
+		cfg.Peers = publicRelays()
+		return cfg
+	}
 	cfg.Peers = strings.FieldsFunc(f.Relays, func(r rune) bool { return r == '\n' || r == '\r' })
 	for i, s := range cfg.Peers {
 		cfg.Peers[i] = strings.Trim(s, " ")
