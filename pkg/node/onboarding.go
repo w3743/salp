@@ -540,16 +540,21 @@ func (d *Node) probeLinkWith(ctx context.Context, n *privateNetwork, mux *transp
 	peer := identity.PeerIDFromPublic(seedPub[:]) + "@" + dest.String()
 	stream, err := mux.OpenStream(ctx, peer, transport.ProbeProtocolID)
 	if err != nil {
+		// The stage collapses every overlay/admission failure; log the real
+		// reason so field diagnosis does not guess.
+		log.Printf("SALPDEBUG probe open-stream peer=%s: %v", peer, err)
 		return map[string]any{"connected": false, "stage": "overlay_or_admission"}
 	}
 	defer stream.Close()
 	priv, err := d.ident.PrivateKey()
 	if err != nil {
+		log.Printf("SALPDEBUG probe private key: %v", err)
 		return map[string]any{"connected": false, "stage": "invalid_identity"}
 	}
 	defer clear(priv)
 	res, err := transport.PingDropPeer(ctx, stream, priv, seedPub[:])
 	if err != nil {
+		log.Printf("SALPDEBUG probe signed ping: %v", err)
 		return map[string]any{"connected": false, "stage": "signed_probe"}
 	}
 	return map[string]any{"connected": true, "latency_ms": res.LatencyMs}
