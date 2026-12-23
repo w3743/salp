@@ -31,6 +31,13 @@ func (d *Node) ensureLANOnboardRegistry() *LANOnboardRegistry {
 // and underlying conflict error. It only advances on confirmed address-in-use
 // conflicts and never terminates external processes.
 func (d *Node) bootSharedFabricAutoListen(ctx context.Context, cfg Config) (uint16, error) {
+	// Replace the auto instance instead of leaking a second adapter: round 52
+	// showed dual instances (leaked auto instance + listener instance) churn
+	// peer events and split peering across two easytier identities.
+	if d.fabric != nil && d.fabricAuto && d.stopFabric != nil {
+		d.stopFabric()
+		d.fabric, d.stopFabric = nil, nil
+	}
 	cfg.SharedFabricListen = true
 	if cfg.SharedFabricIPv4 == "" && d.ident != nil {
 		cfg.SharedFabricIPv4 = defaultFabricIPv4(d.ident.PeerID)
