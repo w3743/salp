@@ -321,6 +321,13 @@ func TestBootSharedFabricAutoListenAndNearbyAPI(t *testing.T) {
 		t.Fatalf("expected restored port %d, got %d", DefaultAutoListenPorts[0], rn.fabricListenPort)
 	}
 
+	t.Setenv("SALP_DISABLE_LAN_DISCOVERY", "1")
+	dn := &Node{cfg: Config{Mode: "desktop", DataDir: persistDir}, ident: testDevice(t)}
+	dn.restoreAutoListenIfPersisted(context.Background())
+	if dn.fabricListenPort != 0 {
+		t.Fatalf("expected disable-env restore to stay 0, got %d", dn.fabricListenPort)
+	}
+
 	// Exhausted candidate range returns ErrAutoListenExhausted.
 	sharedFabricBackend = func() transport.OverlayBackend {
 		return mockAutoListenBackend{start: func(_ context.Context, _ transport.GlobalMeshConfig) error {
