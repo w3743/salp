@@ -39,9 +39,11 @@ type voiceRoom struct {
 	remoteView   *VoiceRoomView
 }
 
-// ApplyRemoteRoomState merges a peer's room-state broadcast into the local
-// room table (observation side of the room-state gossip sync). Remote mute
-// flags and roster entries are mirrored; local decisions keep their authority.
+// ApplyRemoteRoomState applies a peer's room-state broadcast to the local room
+// table (observation side of the room-state gossip sync). Last view wins for
+// membership: the roster is replaced so departures converge (an additive
+// merge would never remove a left participant). Locally-authoritative fields
+// (JoinedAt) survive for pubs still present in the remote roster.
 func (s *Service) ApplyRemoteRoomState(groupID string, view VoiceRoomView) {
 	if groupID == "" {
 		return
@@ -51,22 +53,19 @@ func (s *Service) ApplyRemoteRoomState(groupID string, view VoiceRoomView) {
 	rm := s.getOrCreateRoomLocked(groupID)
 	cp := view
 	rm.remoteView = &cp
+	prev := rm.participants
+	next := make(map[string]VoiceParticipant, len(view.Participants))
 	for _, vp := range view.Participants {
 		if vp.SignPub == "" {
 			continue
 		}
-		p := rm.participants[vp.SignPub]
-		p.SignPub = vp.SignPub
-		if vp.Alias != "" {
-			p.Alias = vp.Alias
+		p := vp
+		if old, ok := prev[vp.SignPub]; ok && old.JoinedAt != 0 {
+			p.JoinedAt = old.JoinedAt
 		}
-		if vp.Role != "" {
-			p.Role = vp.Role
-		}
-		p.Muted = vp.Muted
-		p.ServerMuted = vp.ServerMuted
-		rm.participants[vp.SignPub] = p
+		next[vp.SignPub] = p
 	}
+	rm.participants = next
 }
 
 // Service implements the official Salp Voice plugin runtime (BuiltinPlugin +
