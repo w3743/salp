@@ -415,3 +415,25 @@ func TestVoiceStrictReplayPerSender(t *testing.T) {
 		t.Fatalf("restarted sender (epoch bump) rejected: %v", err)
 	}
 }
+
+func TestVoiceRemoteApplyEmptyViewDeletesRoom(t *testing.T) {
+	svc := NewService("self-pub", "Self", func(groupID string, epoch uint64) ([]byte, bool) {
+		return []byte("0123456789abcdef0123456789abcdef"), true
+	})
+	svc.mu.Lock()
+	svc.mu.Unlock()
+	svc.ApplyRemoteRoomState("room-1", VoiceRoomView{GroupID: "room-1", Participants: []VoiceParticipant{{SignPub: "pub-x"}}})
+	svc.mu.RLock()
+	_, ok := svc.rooms["room-1"]
+	svc.mu.RUnlock()
+	if !ok {
+		t.Fatal("populated remote view did not create room")
+	}
+	svc.ApplyRemoteRoomState("room-1", VoiceRoomView{GroupID: "room-1"})
+	svc.mu.RLock()
+	_, ok = svc.rooms["room-1"]
+	svc.mu.RUnlock()
+	if ok {
+		t.Fatal("empty remote view left room behind (leave parity broken)")
+	}
+}

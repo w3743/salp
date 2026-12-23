@@ -76,6 +76,11 @@ func (s *Service) ApplyRemoteRoomState(groupID string, view VoiceRoomView) {
 		next[vp.SignPub] = p
 	}
 	rm.participants = next
+	// Leave parity: an empty roster deletes the room, mirroring Leave's
+	// empty-room deletion so gossip-propagated leaves clean up too.
+	if len(next) == 0 {
+		delete(s.rooms, groupID)
+	}
 }
 
 // Service implements the official Salp Voice plugin runtime (BuiltinPlugin +
