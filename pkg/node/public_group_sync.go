@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -39,6 +40,7 @@ const (
 	publicGroupMaxFrameBytes     = 64 * 1024
 	publicGroupMaxChatFrameBytes = 4 << 20
 	publicGroupMaxConns          = 32
+	publicGroupAcceptRetryDelay  = 2 * time.Second
 	publicGroupLANMaxBytes       = 2048
 	publicGroupPeerTTL           = 10 * time.Minute
 	publicGroupOnlineWindow      = 2 * time.Minute
@@ -765,12 +767,15 @@ func (d *Node) startPublicGroupGossipLoop(ctx context.Context) {
 			sem := make(chan struct{}, publicGroupMaxConns)
 			for {
 				conn, err := ln.Accept()
-				log.Printf("SALPDEBUG gossip accept: err=%v conn!=nil:%v", err, conn != nil)
 				if err != nil {
-					if ctx.Err() != nil {
+					log.Printf("SALPDEBUG gossip accept: err=%v conn!=nil:%v", err, conn != nil)
+					if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 						return
 					}
-					return
+					// Transient accept failures (fd exhaustion, temporary network
+					// errors) must not kill the listener loop; back off and retry.
+					time.Sleep(publicGroupAcceptRetryDelay)
+					continue
 				}
 				select {
 				case sem <- struct{}{}:
