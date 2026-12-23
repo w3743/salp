@@ -381,3 +381,37 @@ func TestVoiceStrictReplayMonotonicSeq(t *testing.T) {
 		t.Fatalf("lenient mode rejected duplicate seq: %v", err)
 	}
 }
+
+func TestVoiceStrictReplayPerSender(t *testing.T) {
+	roomKey := []byte("0123456789abcdef0123456789abcdef")
+	svc := NewService("self-pub", "Self", func(groupID string, epoch uint64) ([]byte, bool) {
+		return roomKey, true
+	})
+	svc.Join("room-1", "pub-a", "A", "owner")
+	svc.Join("room-1", "pub-b", "B", "member")
+	padded, bucket, err := PadCBR("audio/ogg", []byte("opus-packet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Now().Unix()
+	sealed := func(sender string, epoch, seq uint64) VoiceFrame {
+		ct, err := SealPayload(roomKey, "room-1", epoch, seq, sender, ts, padded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return VoiceFrame{Seq: seq, GroupID: "room-1", SenderPub: sender, SenderName: sender, KeyEpoch: epoch, CipherB64: ct, BucketSize: bucket, Timestamp: ts}
+	}
+	t.Setenv("SALP_VOICE_STRICT_REPLAY", "1")
+	if _, err := svc.IngestFrame(sealed("pub-a", 1, 5)); err != nil {
+		t.Fatalf("sender A first frame rejected: %v", err)
+	}
+	if _, err := svc.IngestFrame(sealed("pub-b", 1, 1)); err != nil {
+		t.Fatalf("sender B first frame rejected under global high-water: %v", err)
+	}
+	if _, err := svc.IngestFrame(sealed("pub-a", 1, 5)); err == nil {
+		t.Fatal("duplicate seq from A accepted")
+	}
+	if _, err := svc.IngestFrame(sealed("pub-a", 2, 0)); err != nil {
+		t.Fatalf("restarted sender (epoch bump) rejected: %v", err)
+	}
+}
