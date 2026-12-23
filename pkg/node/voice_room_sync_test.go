@@ -2,7 +2,9 @@ package node
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"strconv"
 	"testing"
@@ -131,5 +133,68 @@ func TestVoiceRoomBroadcastLANFallbackDial(t *testing.T) {
 		}
 	case <-time.After(8 * time.Second):
 		t.Fatal("broadcast frame never arrived (LAN fallback dial failed)")
+	}
+}
+
+func TestPickTargetsTypedCarriesBothFamilies(t *testing.T) {
+	r := newPublicRoster("self", "100.1.1.1", 8810, nil)
+	now := time.Now()
+	r.mergeEntries(now, publicPeerEntry{PeerID: "p", LANAddr: "192.168.5.9", FabricIPv4: "100.74.0.2", SeenAt: now.Unix()})
+	tgts := r.pickTargetsTyped(8)
+	if len(tgts) != 1 {
+		t.Fatalf("expected 1 target, got %d", len(tgts))
+	}
+	if tgts[0].FabricAddr != "100.74.0.2:8810" || tgts[0].LANAddr != "192.168.5.9:8810" {
+		t.Fatalf("unexpected target: %+v", tgts[0])
+	}
+}
+
+func TestVoiceRoomBroadcastPerPeerChain(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, portStr, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			got <- ""
+			return
+		}
+		defer c.Close()
+		line, _ := bufio.NewReader(c).ReadBytes('\n')
+		got <- string(line)
+	}()
+	n, err := New(Config{Mode: "desktop", Role: "leaf", DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.publicDialFn = func(ctx context.Context, addr string) (net.Conn, error) {
+		return nil, errors.New("fabric leg down")
+	}
+	n.publicRoster = newPublicRoster("self", "100.1.1.1", uint16(port), nil)
+	now := time.Now()
+	n.publicRoster.mergeEntries(now, publicPeerEntry{PeerID: "p", LANAddr: "127.0.0.1", FabricIPv4: "100.99.99.99", SeenAt: now.Unix()})
+	n.broadcastVoiceRoomState("room-1", voice.VoiceRoomView{GroupID: "room-1", Participants: []voice.VoiceParticipant{{SignPub: "pub-z"}}})
+	select {
+	case line := <-got:
+		var fr publicVoiceRoomFrame
+		if err := json.Unmarshal([]byte(line), &fr); err != nil {
+			t.Fatalf("bad frame on wire: %v", err)
+		}
+		if fr.View.GroupID != "room-1" {
+			t.Fatalf("unexpected frame: %+v", fr)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("broadcast frame never arrived (per-peer chain failed)")
 	}
 }
