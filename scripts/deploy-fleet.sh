@@ -1,0 +1,57 @@
+#!/bin/bash
+# deploy-fleet.sh: build tagged binaries and deploy the salp fleet (local, C3743, VPS).
+#
+# Idempotent: a node already running the built version is skipped unless --force.
+# Deterministic Windows sequence per node: stop -> wait-empty -> move-aside -> copy ->
+# start scheduled task -> poll /api/status version. VPS uses systemd stop/replace/start.
+#
+# Usage: scripts/deploy-fleet.sh [--force]
+set -euo pipefail
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+STAGE="${TMPDIR:-/tmp}/wxwork-deploy-fleet"
+mkdir -p "$STAGE"
+FORCE=0
+if [ "${1:-}" = "--force" ]; then FORCE=1; fi
+
+V="$(git -C "$REPO" describe --tags --always)"
+WIN_STAGE="$(cygpath -w "$STAGE")"
+echo "== deploy-fleet: version $V force=$FORCE"
+( cd "$REPO" && GOOS=windows GOARCH=amd64 go build -trimpath -tags builtin_official_plugins \
+  -ldflags="-s -w -X github.com/w3743/salp/internal/agentcli.Version=$V" -o "$WIN_STAGE/salp.exe" ./cmd/salp )
+( cd "$REPO" && GOOS=linux GOARCH=amd64 go build -trimpath -tags builtin_official_plugins \
+  -ldflags="-s -w -X github.com/w3743/salp/internal/agentcli.Version=$V" -o "$WIN_STAGE/salp-linux" ./cmd/salp )
+
+ver_local() { powershell -NoProfile -Command "(Invoke-RestMethod -Uri http://127.0.0.1:8848/api/status -TimeoutSec 5).version" 2>/dev/null | tr -d '\r' || true; }
+ver_c3743() {
+  local out
+  local out
+  out="$(ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "curl.exe -sS -m 5 http://127.0.0.1:8848/api/status" 2>/dev/null | python -c "import json,sys; print(json.load(sys.stdin).get('version',''))" | tr -d '\r' || true)"
+  [ -n "$out" ] || out="$(ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "curl.exe -sS -m 5 http://127.0.0.1:8848/api/status" 2>/dev/null | python -c "import json,sys; print(json.load(sys.stdin).get('version',''))" | tr -d '\r' || true)"
+  echo "$out"
+}
+ver_vps() { ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "curl -sS -m 5 http://127.0.0.1:18848/api/status | python3 -c \"import json,sys; print(json.load(sys.stdin).get('version',''))\" | tr -d '\r' 2>/dev/null || true"; }
+
+deploy_local() {
+  if [ "$FORCE" = 0 ] && [ "$(ver_local)" = "$V" ]; then echo "== local: already $V, skip"; return 0; fi
+  powershell -NoProfile -Command "Stop-Process -Name salp -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; for (\$i=0; \$i -lt 20; \$i++) { if (-not (Get-Process salp -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Seconds 1 }; Copy-Item '$WIN_STAGE\salp.exe' C:\Users\S3743\AppData\Local\Salp\bin\salp.exe -Force; Start-ScheduledTask -TaskName salp-local-bootstrap; Start-Sleep -Seconds 10" >/dev/null 2>&1 || true
+  echo "== local deployed: $(ver_local)"
+}
+
+deploy_c3743() {
+  if [ "$FORCE" = 0 ] && [ "$(ver_c3743)" = "$V" ]; then echo "== c3743: already $V, skip"; return 0; fi
+  ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "cat > C:/Users/wangj/AppData/Local/Temp/salp-fleet-new.exe" < "$STAGE/salp.exe"
+  ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 'powershell -NoProfile -Command "Stop-Process -Name salp -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; for (\$i=0; \$i -lt 20; \$i++) { if (-not (Get-Process salp -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Seconds 1 }; Move-Item C:\Users\wangj\AppData\Local\Salp\bin\salp.exe C:\Users\wangj\AppData\Local\Salp\bin\salp.exe.bak-fleet -Force -ErrorAction SilentlyContinue; Copy-Item C:\Users\wangj\AppData\Local\Temp\salp-fleet-new.exe C:\Users\wangj\AppData\Local\Salp\bin\salp.exe -Force; Start-ScheduledTask -TaskName salp-installed-bootstrap; Start-Sleep -Seconds 10"' >/dev/null 2>&1 || true
+  echo "== c3743 deployed: $(ver_c3743)"
+}
+
+deploy_vps() {
+  if [ "$FORCE" = 0 ] && [ "$(ver_vps)" = "$V" ]; then echo "== vps: already $V, skip"; return 0; fi
+  ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /root/salp-fleet-new" < "$STAGE/salp-linux"
+  ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us 'systemctl stop salp-vps; mv /root/salp-test /root/salp-test.bak-fleet; mv /root/salp-fleet-new /root/salp-test; chmod +x /root/salp-test; systemctl start salp-vps; sleep 12' >/dev/null 2>&1 || true
+  echo "== vps deployed: $(ver_vps)"
+}
+
+deploy_local
+deploy_c3743
+deploy_vps
+echo "== deploy-fleet done"
