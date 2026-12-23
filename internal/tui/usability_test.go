@@ -704,6 +704,8 @@ func TestWholeInterfacePolish(t *testing.T) {
 			_, _ = w.Write([]byte(`{"peer_id":"self-id","joined":false}`))
 		case "/api/join":
 			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/api/network/probe":
+			_, _ = w.Write([]byte(`{"connected":true,"latency_ms":12}`))
 		case "/api/tokens/create":
 			_, _ = w.Write([]byte(`{"token":"tok-123"}`))
 		default:
@@ -783,8 +785,8 @@ func TestWholeInterfacePolish(t *testing.T) {
 			break
 		}
 	}
-	if app.toast != "已加入私有网络" {
-		t.Fatalf("expected localized ZH toast for net.join, got %q", app.toast)
+	if !strings.HasPrefix(app.toast, "已加入私有网络") || !strings.Contains(app.toast, "probe: connected") {
+		t.Fatalf("expected localized ZH join toast with probe suffix, got %q", app.toast)
 	}
 	opsMod := app.Registry().At(app.Registry().IndexByID("ops"))
 	for _, act := range opsMod.Actions(app) {

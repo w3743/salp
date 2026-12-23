@@ -1036,7 +1036,14 @@ func (d *Node) handleJoin(w http.ResponseWriter, r *http.Request) {
 			reportPrivateFailure(w, "join", privateFailureCode(err), err)
 			return
 		}
-		writeJSON(w, map[string]any{"joined": true, "network_name": n.Name})
+		// F3 (REPORT-3 §2): joined/fabric_ready are config state, not link
+		// state; carry the signed probe result plus a hint so callers can
+		// distinguish a dead fabric link from "not yet probed".
+		probeCtx, probeCancel := context.WithTimeout(r.Context(), 3*time.Second)
+		probe := d.probeLinkWith(probeCtx, d.privateNet, d.privateMux)
+		probeCancel()
+		probe["hint"] = "POST /api/network/probe for authoritative link state"
+		writeJSON(w, map[string]any{"joined": true, "network_name": n.Name, "link_probe": probe})
 		return
 	}
 	tok, err := identity.ParseInviteCode(req.Invite)

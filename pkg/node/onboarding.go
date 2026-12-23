@@ -521,36 +521,38 @@ func (d *Node) handlePrivateProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+	writeJSON(w, d.probeLinkWith(ctx, n, mux))
+}
+
+// probeLinkWith runs the signed overlay probe against the owner fabric seed.
+// Callers pass an already-copied profile; this method takes no locks so it can
+// be chained from handlers that already hold privateMu.
+func (d *Node) probeLinkWith(ctx context.Context, n *privateNetwork, mux *transport.Mux) map[string]any {
 	seedPub, err := decode32(n.SeedPublic)
 	if err != nil {
-		http.Error(w, "invalid network profile", 500)
-		return
+		return map[string]any{"connected": false, "stage": "invalid_profile"}
 	}
 	ip, err := fabricAddr(n.FabricAddress)
 	if err != nil {
-		http.Error(w, "invalid owner fabric address", 500)
-		return
+		return map[string]any{"connected": false, "stage": "invalid_profile"}
 	}
 	dest := netip.AddrPortFrom(ip, n.SeedMuxPort)
 	peer := identity.PeerIDFromPublic(seedPub[:]) + "@" + dest.String()
 	stream, err := mux.OpenStream(ctx, peer, transport.ProbeProtocolID)
 	if err != nil {
-		writeJSON(w, map[string]any{"connected": false, "stage": "overlay_or_admission"})
-		return
+		return map[string]any{"connected": false, "stage": "overlay_or_admission"}
 	}
 	defer stream.Close()
 	priv, err := d.ident.PrivateKey()
 	if err != nil {
-		http.Error(w, "invalid local identity", 500)
-		return
+		return map[string]any{"connected": false, "stage": "invalid_identity"}
 	}
 	defer clear(priv)
 	res, err := transport.PingDropPeer(ctx, stream, priv, seedPub[:])
 	if err != nil {
-		writeJSON(w, map[string]any{"connected": false, "stage": "signed_probe"})
-		return
+		return map[string]any{"connected": false, "stage": "signed_probe"}
 	}
-	writeJSON(w, map[string]any{"connected": true, "latency_ms": res.LatencyMs})
+	return map[string]any{"connected": true, "latency_ms": res.LatencyMs}
 }
 
 // Return only a stable category to the console. Overlay errors may embed local

@@ -376,6 +376,19 @@ func (nm *networkModule) menuActions(app *App) []Action {
 			} else {
 				app.lastOutput = fmt.Sprintf("%v", res)
 			}
+			// F3: joined is config state; probe once right after join so the
+			// operator sees link truth (connected/stage) instead of guessing.
+			if endpoint == "/api/join" {
+				if pr, perr := app.client.NetworkPost(ctx, "/api/network/probe", map[string]string{}); perr == nil {
+					if up, _ := pr["connected"].(bool); up {
+						okZH += fmt.Sprintf("（probe: connected %v ms）", pr["latency_ms"])
+						okEN += fmt.Sprintf(" (probe: connected %v ms)", pr["latency_ms"])
+					} else if st, _ := pr["stage"].(string); st != "" {
+						okZH += fmt.Sprintf("（probe: link down stage=%s）", st)
+						okEN += fmt.Sprintf(" (probe: link down stage=%s)", st)
+					}
+				}
+			}
 			app.Refresh(ctx)
 			app.setToast(pickStr(app.lang.Catalog(), okZH, okEN), false)
 			return nil
