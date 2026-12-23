@@ -212,6 +212,13 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 			s.mu.RUnlock()
 			return nil, errors.New("voice: sender is server-muted")
 		}
+		// Strict replay defense: monotonic sequence per room. Off by default
+		// (live peers may resend); SALP_VOICE_STRICT_REPLAY=1 rejects
+		// same-window duplicates the timestamp window cannot catch.
+		if os.Getenv("SALP_VOICE_STRICT_REPLAY") == "1" && frame.Seq <= rm.latestSeq {
+			s.mu.RUnlock()
+			return nil, errors.New("voice: replayed sequence number")
+		}
 	}
 	s.mu.RUnlock()
 	if s.keyResolver == nil {
@@ -265,10 +272,8 @@ func SignFrame(f VoiceFrame, priv ed25519.PrivateKey) VoiceFrame {
 // present, falling back to SenderPub when it embeds the key directly; the
 // production peerID form is a hash of the key and carries no recoverable
 // pubkey, so a signed frame without a parseable key source is rejected.
-// verifyFrameSig checks SigB64 over the canonical bytes against the signer's
-// Ed25519 public key. Unsigned frames are tolerated by default; setting
-// SALP_VOICE_STRICT_SIG=1 makes them a hard rejection (the strict flip
-// deferred by the #68/#69 work).
+// Unsigned frames are tolerated by default; SALP_VOICE_STRICT_SIG=1 makes
+// them a hard rejection (the strict flip deferred by the #68/#69 work).
 func verifyFrameSig(f VoiceFrame) error {
 	if f.SigB64 == "" {
 		if os.Getenv("SALP_VOICE_STRICT_SIG") == "1" {
