@@ -121,6 +121,7 @@ type Messages struct {
 	ActNetJoin      string
 	ActNetInvite    string
 	ActNetProbe     string
+	ActNetNearby    string
 	ActUpload       string
 	ActVoiceJoin    string
 	ActBalance      string
@@ -293,6 +294,7 @@ var catalogs = map[Lang]Messages{
 		ActNetJoin:      "加入私群",
 		ActNetInvite:    "生成邀请码",
 		ActNetProbe:     "探测连通",
+		ActNetNearby:    "发现附近设备",
 		ActUpload:       "上传本地文件",
 		ActVoiceJoin:    "加入语音房间",
 		ActBalance:      "查询贡献",
@@ -461,6 +463,7 @@ var catalogs = map[Lang]Messages{
 		ActNetJoin:      "Join Private Group",
 		ActNetInvite:    "Invite Device",
 		ActNetProbe:     "Probe Link",
+		ActNetNearby:    "Discover Nearby Devices",
 		ActUpload:       "Upload File",
 		ActVoiceJoin:    "Join Voice Room",
 		ActBalance:      "Query Points",
