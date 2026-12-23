@@ -446,6 +446,11 @@ func New(cfg Config) (*Node, error) {
 			m.fabricListenPort = DefaultAutoListenPorts[0]
 		}
 	}
+	// Restore persisted autolisten BEFORE the private network so the private
+	// mux binds the listener-bearing fabric instance instead of the replaced
+	// auto one (round 52: privateMux kept pointing at the stopped auto
+	// instance, killing the 8800 mux listener and every overlay probe).
+	m.restoreAutoListenIfPersisted(context.Background())
 	if err := m.restorePrivateNetwork(); err != nil {
 		_ = m.Close(context.Background())
 		return nil, fmt.Errorf("restore private network: %w", err)
