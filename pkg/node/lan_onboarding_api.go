@@ -2,8 +2,12 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/w3743/salp/pkg/transport"
@@ -53,7 +57,56 @@ func (d *Node) bootSharedFabricAutoListen(ctx context.Context, cfg Config) (uint
 		default:
 		}
 	}
+	d.persistAutoListen(port)
 	return port, nil
+}
+
+// autolistenState records that a desktop node configured auto-listen so the
+// binding survives restarts (the configuration is otherwise in-memory only).
+type autolistenState struct {
+	Autolisten bool   `json:"autolisten"`
+	Port       uint16 `json:"port,omitempty"`
+}
+
+func autolistenStatePath(dir string) string {
+	return filepath.Join(dir, "autolisten.json")
+}
+
+func (d *Node) persistAutoListen(port uint16) {
+	if d.cfg.DataDir == "" {
+		return
+	}
+	b, err := json.Marshal(autolistenState{Autolisten: true, Port: port})
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(autolistenStatePath(d.cfg.DataDir), b, 0600)
+}
+
+// restoreAutoListenIfPersisted re-binds the auto-listen port after a restart
+// when autolisten.json says the node had it configured. Gated like the
+// endpoint: desktop mode, no manual shared fabric, no overlay mux up.
+func (d *Node) restoreAutoListenIfPersisted(ctx context.Context) {
+	if d.cfg.Mode != "desktop" || d.cfg.DataDir == "" {
+		return
+	}
+	raw, err := os.ReadFile(autolistenStatePath(d.cfg.DataDir))
+	if err != nil {
+		return
+	}
+	var st autolistenState
+	if json.Unmarshal(raw, &st) != nil || !st.Autolisten {
+		return
+	}
+	if (d.fabric != nil && !d.fabricAuto) || d.mux != nil {
+		return
+	}
+	port, err := d.bootSharedFabricAutoListen(ctx, d.cfg)
+	if err != nil {
+		log.Printf("autolisten restore failed: %v", err)
+		return
+	}
+	log.Printf("autolisten restored on port %d", port)
 }
 
 // Must hold privateMu. Starts a LAN-only shared fabric listener on the first

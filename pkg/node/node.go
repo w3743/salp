@@ -507,6 +507,7 @@ func (d *Node) Run(ctx context.Context) error {
 // RunListener serves on an already-bound listener, so selecting a desktop
 // fallback port never leaves an unbound gap.
 func (d *Node) RunListener(ctx context.Context, ln net.Listener, wrap func(http.Handler) http.Handler) error {
+	d.restoreAutoListenIfPersisted(ctx)
 	defer d.Close(context.Background())
 	defer ln.Close()
 	ctx, cancel := context.WithCancel(ctx)
