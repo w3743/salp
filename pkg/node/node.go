@@ -130,6 +130,7 @@ type Node struct {
 	publicDialFn            func(ctx context.Context, addr string) (net.Conn, error)
 	publicRoster            *publicRoster
 	publicGossipLn          net.Listener
+	publicGossipKernelLn    net.Listener
 	publicLANConn           net.PacketConn
 	account                 *accountStore
 	offlineAPI              http.HandlerFunc
@@ -564,6 +565,8 @@ func (d *Node) Close(ctx context.Context) error {
 	d.stopFabric = nil
 	publicGossipLn := d.publicGossipLn
 	d.publicGossipLn = nil
+	publicGossipKernelLn := d.publicGossipKernelLn
+	d.publicGossipKernelLn = nil
 	publicLANConn := d.publicLANConn
 	d.publicLANConn = nil
 	lanOnboardConn := d.lanOnboardConn
@@ -572,6 +575,9 @@ func (d *Node) Close(ctx context.Context) error {
 	d.privateMu.Unlock()
 	if publicGossipLn != nil {
 		_ = publicGossipLn.Close()
+	}
+	if publicGossipKernelLn != nil {
+		_ = publicGossipKernelLn.Close()
 	}
 	if publicLANConn != nil {
 		_ = publicLANConn.Close()

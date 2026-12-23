@@ -795,16 +795,13 @@ func (d *Node) startPublicGroupGossipLoop(ctx context.Context) {
 	}
 	ln, err := fabric.Listen(ctx, PublicGroupGossipPort)
 	log.Printf("SALPDEBUG gossip listen %d: err=%v ln!=nil:%v", PublicGroupGossipPort, err, ln != nil)
-	if err == nil && ln != nil {
-		d.privateMu.Lock()
-		d.publicGossipLn = ln
-		d.privateMu.Unlock()
+	serveGossip := func(l net.Listener, record func()) {
 		go func() {
 			defer recoverNodePanic("public-gossip-accept")
-			defer ln.Close()
+			defer l.Close()
 			sem := make(chan struct{}, publicGroupMaxConns)
 			for {
-				conn, err := ln.Accept()
+				conn, err := l.Accept()
 				if err != nil {
 					log.Printf("SALPDEBUG gossip accept: err=%v conn!=nil:%v", err, conn != nil)
 					if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
@@ -826,6 +823,26 @@ func (d *Node) startPublicGroupGossipLoop(ctx context.Context) {
 				}
 			}
 		}()
+		record()
+	}
+	if err == nil && ln != nil {
+		serveGossip(ln, func() {
+			d.privateMu.Lock()
+			d.publicGossipLn = ln
+			d.privateMu.Unlock()
+		})
+	}
+	// Kernel-visible listener beside the user-space overlay listener: LAN
+	// peers can then reach the gossip port even when no overlay mesh path
+	// exists between their virtual networks.
+	if kln, kerr := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", PublicGroupGossipPort)); kerr == nil {
+		serveGossip(kln, func() {
+			d.privateMu.Lock()
+			d.publicGossipKernelLn = kln
+			d.privateMu.Unlock()
+		})
+	} else {
+		log.Printf("SALPDEBUG gossip kernel listen %d: err=%v", PublicGroupGossipPort, kerr)
 	}
 	if os.Getenv("SALP_DISABLE_LAN_DISCOVERY") != "1" {
 		lc := lanUDPListenConfig()
