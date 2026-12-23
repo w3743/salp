@@ -181,20 +181,28 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 // SignFrame attaches an Ed25519 signature over the canonical frame bytes so
 // receivers can verify authorship. Producers sign before SendStreamFrame.
 func SignFrame(f VoiceFrame, priv ed25519.PrivateKey) VoiceFrame {
+	f.SenderPubKey = base64.RawURLEncoding.EncodeToString(priv.Public().(ed25519.PublicKey))
 	f.SigB64 = base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, CanonicalFrameBytes(f)))
 	return f
 }
 
-// verifyFrameSig checks SigB64 against SenderPub over the canonical bytes.
+// verifyFrameSig checks SigB64 over the canonical bytes against the signer's
+// Ed25519 public key. The key source is SenderPubKey (base64 RawURL) when
+// present, falling back to SenderPub when it embeds the key directly; the
+// production peerID form is a hash of the key and carries no recoverable
+// pubkey, so a signed frame without a parseable key source is rejected.
 // Unsigned frames stay accepted for now (strict rejection is a follow-up flag)
 // so live pre-signature connections keep working.
 func verifyFrameSig(f VoiceFrame) error {
 	if f.SigB64 == "" {
 		return nil
 	}
-	pubRaw, err := base64.RawURLEncoding.DecodeString(f.SenderPub)
+	pubRaw, err := base64.RawURLEncoding.DecodeString(f.SenderPubKey)
 	if err != nil || len(pubRaw) != ed25519.PublicKeySize {
-		return errors.New("voice: bad sender public key")
+		pubRaw, err = base64.RawURLEncoding.DecodeString(f.SenderPub)
+	}
+	if err != nil || len(pubRaw) != ed25519.PublicKeySize {
+		return errors.New("voice: no sender public key available")
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(f.SigB64)
 	if err != nil {

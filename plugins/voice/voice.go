@@ -36,11 +36,15 @@ type VoiceFrame struct {
 	GroupID    string `json:"group_id"`
 	SenderPub  string `json:"sender_pub"`
 	SenderName string `json:"sender_name"`
-	KeyEpoch   uint64 `json:"key_epoch"`
-	CipherB64  string `json:"cipher"`
-	BucketSize int    `json:"bucket_size"`
-	Timestamp  int64  `json:"ts"`
-	SigB64     string `json:"sig,omitempty"`
+	// SenderPubKey carries the signer's Ed25519 public key (base64 RawURL)
+	// when SenderPub is an opaque identifier (production peerID is a hash of
+	// the key and cannot be inverted). Optional: legacy frames omit it.
+	SenderPubKey string `json:"sender_pub_key,omitempty"`
+	KeyEpoch     uint64 `json:"key_epoch"`
+	CipherB64    string `json:"cipher"`
+	BucketSize   int    `json:"bucket_size"`
+	Timestamp    int64  `json:"ts"`
+	SigB64       string `json:"sig,omitempty"`
 }
 
 // VoiceDecodedFrame is a decrypted voice frame.
