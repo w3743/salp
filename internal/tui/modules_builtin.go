@@ -454,10 +454,38 @@ func (nm *networkModule) menuActions(app *App) []Action {
 		Desc:  func(m Messages) string { return m.ActNetProbe },
 		Run:   netRun("/api/network/probe", func(map[string]string) map[string]string { return map[string]string{} }, "网络探测完成", "Probe completed"),
 	}
-	if app != nil && app.status.Joined {
-		return []Action{actInvite, actJoin, actProbe, actDevice}
+	actNearby := Action{
+		ID: "net.nearby", Key: 'y',
+		Label: func(m Messages) string { return m.ActNetNearby },
+		Desc:  func(m Messages) string { return m.ActNetNearby },
+		Run: func(ctx context.Context, app *App, _ map[string]string) error {
+			// F1 residual: the endpoint is wired (#43) and the client method
+			// exists, but nothing exposed it; this action closes the loop.
+			resp, err := app.client.NearbyCandidates(ctx)
+			if err != nil {
+				return err
+			}
+			addrs := make([]string, 0, len(resp.Candidates))
+			for _, c := range resp.Candidates {
+				addrs = append(addrs, c.Addr)
+			}
+			summaryZH := fmt.Sprintf("附近设备：%d 台（listen :%d）", len(resp.Candidates), resp.ListenPort)
+			summaryEN := fmt.Sprintf("nearby devices: %d (listen :%d)", len(resp.Candidates), resp.ListenPort)
+			if len(addrs) > 0 {
+				joined := strings.Join(addrs, ", ")
+				summaryZH += "：" + joined
+				summaryEN += ": " + joined
+			}
+			app.lastOutput = summaryZH
+			app.Refresh(ctx)
+			app.setToast(pickStr(app.lang.Catalog(), summaryZH, summaryEN), false)
+			return nil
+		},
 	}
-	return []Action{actJoin, actCreate, actDevice, actProbe}
+	if app != nil && app.status.Joined {
+		return []Action{actInvite, actJoin, actProbe, actDevice, actNearby}
+	}
+	return []Action{actJoin, actCreate, actDevice, actProbe, actNearby}
 }
 
 func (nm *networkModule) ItemCount(app *App) int { return len(nm.menuActions(app)) }

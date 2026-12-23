@@ -706,6 +706,8 @@ func TestWholeInterfacePolish(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		case "/api/network/probe":
 			_, _ = w.Write([]byte(`{"connected":true,"latency_ms":12}`))
+		case "/api/network/nearby":
+			_, _ = w.Write([]byte(`{"listen_port":11011,"candidates":[{"iface":"eth0","candidate_id":"cid1","addr":"192.168.1.42:11011","port":11011,"last_seen":1}]}`))
 		case "/api/tokens/create":
 			_, _ = w.Write([]byte(`{"token":"tok-123"}`))
 		default:
@@ -800,6 +802,17 @@ func TestWholeInterfacePolish(t *testing.T) {
 	}
 	if strings.Count(app.toast, "（probe:") != 1 {
 		t.Fatalf("probe suffix accumulated on second run, got %q", app.toast)
+	}
+	for _, act := range netMod.(*networkModule).menuActions(app) {
+		if act.ID == "net.nearby" {
+			if err := act.Run(ctx, app, map[string]string{}); err != nil {
+				t.Fatalf("net.nearby failed: %v", err)
+			}
+			break
+		}
+	}
+	if !strings.Contains(app.lastOutput, "192.168.1.42:11011") || !strings.HasPrefix(app.lastOutput, "附近设备：1 台") {
+		t.Fatalf("unexpected nearby output: %q", app.lastOutput)
 	}
 	opsMod := app.Registry().At(app.Registry().IndexByID("ops"))
 	for _, act := range opsMod.Actions(app) {
