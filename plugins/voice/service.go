@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -252,10 +253,15 @@ func SignFrame(f VoiceFrame, priv ed25519.PrivateKey) VoiceFrame {
 // present, falling back to SenderPub when it embeds the key directly; the
 // production peerID form is a hash of the key and carries no recoverable
 // pubkey, so a signed frame without a parseable key source is rejected.
-// Unsigned frames stay accepted for now (strict rejection is a follow-up flag)
-// so live pre-signature connections keep working.
+// verifyFrameSig checks SigB64 over the canonical bytes against the signer's
+// Ed25519 public key. Unsigned frames are tolerated by default; setting
+// SALP_VOICE_STRICT_SIG=1 makes them a hard rejection (the strict flip
+// deferred by the #68/#69 work).
 func verifyFrameSig(f VoiceFrame) error {
 	if f.SigB64 == "" {
+		if os.Getenv("SALP_VOICE_STRICT_SIG") == "1" {
+			return errors.New("voice: unsigned frame rejected in strict mode")
+		}
 		return nil
 	}
 	pubRaw, err := base64.RawURLEncoding.DecodeString(f.SenderPubKey)

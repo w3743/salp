@@ -266,3 +266,41 @@ func TestVoiceRoomStateGossip(t *testing.T) {
 		t.Fatalf("sink fired %d times, want 6", len(captured))
 	}
 }
+
+func TestVoiceStrictSigMode(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	senderPub := base64.RawURLEncoding.EncodeToString(pub)
+	roomKey := []byte("0123456789abcdef0123456789abcdef")
+	svc := NewService(senderPub, "Alice", func(groupID string, epoch uint64) ([]byte, bool) {
+		return roomKey, true
+	})
+	svc.Join("room-1", senderPub, "Alice", "owner")
+	padded, bucket, err := PadCBR("audio/ogg", []byte("opus-packet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Now().Unix()
+	ct, err := SealPayload(roomKey, "room-1", 1, 7, senderPub, ts, padded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := VoiceFrame{
+		Seq: 7, GroupID: "room-1", SenderPub: senderPub, SenderName: "Alice",
+		KeyEpoch: 1, CipherB64: ct, BucketSize: bucket, Timestamp: ts,
+	}
+	// Default (lenient): unsigned accepted.
+	if _, err := svc.IngestFrame(base); err != nil {
+		t.Fatalf("lenient unsigned rejected: %v", err)
+	}
+	t.Setenv("SALP_VOICE_STRICT_SIG", "1")
+	if _, err := svc.IngestFrame(base); err == nil {
+		t.Fatal("strict mode accepted unsigned frame")
+	}
+	// Signed frames survive strict mode.
+	if _, err := svc.IngestFrame(SignFrame(base, priv)); err != nil {
+		t.Fatalf("strict mode rejected signed frame: %v", err)
+	}
+}
