@@ -340,33 +340,51 @@ func (r *publicRoster) buildFrame(now time.Time) publicGroupFrame {
 	}
 }
 
+// publicPeerDialTarget carries both address families of one peer so callers
+// can walk the chain per peer instead of committing to a single address.
+type publicPeerDialTarget struct {
+	FabricAddr string
+	LANAddr    string
+}
+
 func (r *publicRoster) pickTargets(maxCount int) []string {
+	tgts := r.pickTargetsTyped(maxCount)
+	out := make([]string, 0, len(tgts))
+	for _, t := range tgts {
+		if t.LANAddr != "" {
+			out = append(out, t.LANAddr)
+			continue
+		}
+		out = append(out, t.FabricAddr)
+	}
+	return out
+}
+
+func (r *publicRoster) pickTargetsTyped(maxCount int) []publicPeerDialTarget {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if maxCount <= 0 {
 		return nil
 	}
-	addrs := make([]string, 0, len(r.peers))
+	out := make([]publicPeerDialTarget, 0, len(r.peers))
 	for _, e := range r.peers {
-		// LAN addresses first: same-LAN peers are directly reachable even
-		// when the two nodes sit on different virtual networks; the overlay
-		// address remains the fallback.
-		addr := ""
-		if e.LANAddr != "" && e.LANAddr != r.selfIPv4 {
-			addr = net.JoinHostPort(e.LANAddr, strconv.Itoa(int(r.port)))
-		} else if e.FabricIPv4 != "" && e.FabricIPv4 != r.selfIPv4 {
-			addr = net.JoinHostPort(e.FabricIPv4, strconv.Itoa(int(r.port)))
+		t := publicPeerDialTarget{}
+		if e.FabricIPv4 != "" && e.FabricIPv4 != r.selfIPv4 {
+			t.FabricAddr = net.JoinHostPort(e.FabricIPv4, strconv.Itoa(int(r.port)))
 		}
-		if addr == "" {
+		if e.LANAddr != "" && e.LANAddr != r.selfIPv4 {
+			t.LANAddr = net.JoinHostPort(e.LANAddr, strconv.Itoa(int(r.port)))
+		}
+		if t.FabricAddr == "" && t.LANAddr == "" {
 			continue
 		}
-		addrs = append(addrs, addr)
+		out = append(out, t)
 	}
-	if len(addrs) <= maxCount {
-		return addrs
+	if len(out) <= maxCount {
+		return out
 	}
-	rand.Shuffle(len(addrs), func(i, j int) { addrs[i], addrs[j] = addrs[j], addrs[i] })
-	return addrs[:maxCount]
+	rand.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+	return out[:maxCount]
 }
 
 func readPublicGroupFrame(conn net.Conn) (publicGroupFrame, error) {

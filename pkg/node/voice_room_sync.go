@@ -51,20 +51,9 @@ func (d *Node) broadcastVoiceRoomState(groupID string, view voice.VoiceRoomView)
 		defer cancel()
 		d.privateMu.Lock()
 		roster := d.publicRoster
-		dial := d.publicDialFn
-		if dial == nil {
-			f := d.fabric
-			dial = func(ctx context.Context, addr string) (net.Conn, error) {
-				// Overlay first, then a direct TCP dial: LAN-preferred
-				// roster addresses may not route through the overlay when
-				// the peers sit on different virtual networks.
-				if f != nil {
-					if c, err := f.Dial(ctx, addr); err == nil {
-						return c, nil
-					}
-				}
-				return net.DialTimeout("tcp4", addr, 5*time.Second)
-			}
+		fabricDial := d.publicDialFn
+		if fabricDial == nil && d.fabric != nil {
+			fabricDial = d.fabric.Dial
 		}
 		d.privateMu.Unlock()
 		if roster == nil {
@@ -75,9 +64,19 @@ func (d *Node) broadcastVoiceRoomState(groupID string, view voice.VoiceRoomView)
 			return
 		}
 		wire := append(raw, '\n')
-		for _, addr := range roster.pickTargets(32) {
-			c, err := dial(ctx, addr)
-			if err != nil {
+		// Per-peer address chain: overlay leg first (works between nodes on
+		// the same virtual net), then a direct TCP dial on the peer's LAN
+		// address (latent until the roster listener is kernel-visible).
+		for _, t := range roster.pickTargetsTyped(32) {
+			var c net.Conn
+			var derr error
+			if t.FabricAddr != "" && fabricDial != nil {
+				c, derr = fabricDial(ctx, t.FabricAddr)
+			}
+			if (c == nil || derr != nil) && t.LANAddr != "" {
+				c, derr = net.DialTimeout("tcp4", t.LANAddr, 5*time.Second)
+			}
+			if c == nil || derr != nil {
 				continue
 			}
 			_ = c.SetWriteDeadline(time.Now().Add(8 * time.Second))
