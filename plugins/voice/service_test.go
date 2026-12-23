@@ -177,10 +177,31 @@ func TestVoiceFrameSignature(t *testing.T) {
 	if _, err := svc.IngestFrame(tampered); err == nil {
 		t.Fatal("tampered signed frame accepted")
 	}
-	// Wrong signer fails verification.
+	// Wrong signer fails verification: signature by a foreign key while the
+	// advertised SenderPubKey stays the original one.
 	_, other, _ := ed25519.GenerateKey(nil)
 	badSig := SignFrame(base, other)
+	badSig.SenderPubKey = senderPub
 	if _, err := svc.IngestFrame(badSig); err == nil {
 		t.Fatal("frame signed by foreign key accepted")
+	}
+	// Opaque peerID-style SenderPub (hash, no recoverable pubkey) verifies
+	// when SenderPubKey travels with the frame.
+	hexPeer := strings.Repeat("ab", 16)
+	ct2, err := SealPayload(roomKey, "room-1", 1, 7, hexPeer, ts, padded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opaque := base
+	opaque.SenderPub = hexPeer
+	opaque.CipherB64 = ct2
+	if _, err := svc.IngestFrame(SignFrame(opaque, priv)); err != nil {
+		t.Fatalf("opaque peerID frame with SenderPubKey rejected: %v", err)
+	}
+	// Same opaque SenderPub without a key source is rejected.
+	noKey := SignFrame(opaque, priv)
+	noKey.SenderPubKey = ""
+	if _, err := svc.IngestFrame(noKey); err == nil {
+		t.Fatal("opaque peerID frame without key source accepted")
 	}
 }
