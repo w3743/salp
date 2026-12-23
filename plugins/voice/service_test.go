@@ -205,3 +205,39 @@ func TestVoiceFrameSignature(t *testing.T) {
 		t.Fatal("opaque peerID frame without key source accepted")
 	}
 }
+
+func TestVoiceRoomStateGossip(t *testing.T) {
+	roomKey := []byte("0123456789abcdef0123456789abcdef")
+	resolver := func(groupID string, epoch uint64) ([]byte, bool) { return roomKey, true }
+	svc1 := NewService("pub-a", "A", resolver)
+	svc2 := NewService("pub-b", "B", resolver)
+	var captured []VoiceRoomView
+	svc1.SetRoomStateSink(func(groupID string, view VoiceRoomView) {
+		if groupID != "room-1" {
+			t.Fatalf("sink groupID = %q", groupID)
+		}
+		captured = append(captured, view)
+	})
+	svc1.Join("room-1", "pub-a", "A", "owner")
+	svc1.Join("room-1", "pub-b", "B", "member")
+	if err := svc1.SetMute("room-1", "owner", "pub-b", true, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(captured) != 3 {
+		t.Fatalf("sink fired %d times, want 3", len(captured))
+	}
+	if len(captured[0].Participants) != 1 || len(captured[2].Participants) != 2 {
+		t.Fatalf("unexpected sink views: %d/%d", len(captured[0].Participants), len(captured[2].Participants))
+	}
+	last := captured[2]
+	svc2.ApplyRemoteRoomState("room-1", last)
+	v2 := svc2.RoomView("room-1")
+	if !v2.Joined {
+		t.Fatal("expected applied participant marked joined")
+	}
+	for _, p := range v2.Participants {
+		if p.SignPub == "pub-b" && !p.ServerMuted {
+			t.Fatal("remote server-mute not mirrored")
+		}
+	}
+}
