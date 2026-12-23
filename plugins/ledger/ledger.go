@@ -26,8 +26,13 @@ type chargeKey struct {
 // Ledger is the official experimental contribution ledger and quota policy
 // plugin. It implements routing.QuotaHook so it can be registered on the
 // router for pre-flight byte charging.
+// DefaultInitialBalance is the starting contribution balance assigned to every
+// device. Units move only via Transfer (no arbitrary minting via Credit).
+const DefaultInitialBalance int64 = 100
+
 type Ledger struct {
 	mu       sync.RWMutex
+	initial  int64
 	balances map[string]int64
 	costs    map[routing.FlowType]int64 // price per MiB in ledger units
 	charged  map[chargeKey]int64        // outstanding charged units eligible for Refund
@@ -35,13 +40,36 @@ type Ledger struct {
 
 var _ routing.QuotaHook = (*Ledger)(nil)
 
-// NewLedger creates an empty ledger.
+// NewLedger creates an empty ledger (zero initial balance, used by unit tests).
 func NewLedger() *Ledger {
 	return &Ledger{
 		balances: make(map[string]int64),
 		costs:    make(map[routing.FlowType]int64),
 		charged:  make(map[chargeKey]int64),
 	}
+}
+
+// NewLedgerWithInitial creates a ledger where every peer starts with initial units.
+func NewLedgerWithInitial(initial int64) *Ledger {
+	if initial < 0 {
+		initial = 0
+	}
+	return &Ledger{
+		initial:  initial,
+		balances: make(map[string]int64),
+		costs:    make(map[routing.FlowType]int64),
+		charged:  make(map[chargeKey]int64),
+	}
+}
+
+func (l *Ledger) balanceLocked(peerID string) int64 {
+	if bal, ok := l.balances[peerID]; ok {
+		return bal
+	}
+	if peerID == "" {
+		return 0
+	}
+	return l.initial
 }
 
 // SetCost sets the per-MiB price for a flow. Zero makes the flow free.
@@ -62,10 +90,10 @@ func (l *Ledger) Credit(peerID string, amount int64) error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.balances[peerID] > math.MaxInt64-amount {
+	if l.balanceLocked(peerID) > math.MaxInt64-amount {
 		return ErrBalanceOverflow
 	}
-	l.balances[peerID] += amount
+	l.balances[peerID] = l.balanceLocked(peerID) + amount
 	return nil
 }
 
@@ -73,7 +101,7 @@ func (l *Ledger) Credit(peerID string, amount int64) error {
 func (l *Ledger) Balance(peerID string) int64 {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	return l.balances[peerID]
+	return l.balanceLocked(peerID)
 }
 
 // Transfer moves units between two peers atomically.
@@ -86,14 +114,16 @@ func (l *Ledger) Transfer(from, to string, amount int64) error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.balances[from] < amount {
-		return fmt.Errorf("%w: have %d need %d", ErrInsufficientBalance, l.balances[from], amount)
+	fromBal := l.balanceLocked(from)
+	if fromBal < amount {
+		return fmt.Errorf("%w: have %d need %d", ErrInsufficientBalance, fromBal, amount)
 	}
-	if l.balances[to] > math.MaxInt64-amount {
+	toBal := l.balanceLocked(to)
+	if toBal > math.MaxInt64-amount {
 		return ErrBalanceOverflow
 	}
-	l.balances[from] -= amount
-	l.balances[to] += amount
+	l.balances[from] = fromBal - amount
+	l.balances[to] = toBal + amount
 	return nil
 }
 

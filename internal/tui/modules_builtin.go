@@ -17,7 +17,6 @@ func RegisterBuiltinModules(reg *Registry) {
 	reg.Register(&networkModule{})
 	reg.Register(&chatModule{})
 	reg.Register(&ledgerModule{})
-	reg.Register(&pluginsModule{})
 	reg.Register(&opsModule{})
 	reg.Register(&devicesModule{})
 	reg.Register(&accountModule{})
@@ -607,11 +606,10 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 	}
 	lines = append(lines,
 		"",
-		ansiMuted+truncate(fmt.Sprintf("  %s %d (%s %d · %s %d)  ·  %s %d  ·  %s %d",
+		ansiMuted+truncate(fmt.Sprintf("  %s %d (%s %d · %s %d)  ·  %s %d",
 			m.TabChat, len(app.convs),
 			m.SubTabDrive, len(app.driveFiles),
 			m.SubTabVoice, len(app.voiceRooms),
-			m.TabPlugins, len(app.plugins),
 			m.TokensLabel, len(app.tokens)), w)+ansiReset,
 	)
 	if u := app.status.Update; u != nil {
@@ -635,7 +633,6 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 	}
 
 	devices := buildJoinedDevices(app)
-	onlineCount, offlineCount := countDeviceStatus(devices)
 	acts := nm.menuActions(app)
 	outLines := []string(nil)
 	if app.lastOutput != "" {
@@ -645,16 +642,13 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 		}
 	}
 
-	// Only show device count on the Network home page so 1000+ devices never flood it.
-	// Clicking this row jumps directly to the full Devices tab.
+	// Only show online device count on the Network home page so thousands of devices never flood it.
+	// Clicking this row jumps directly to the live Devices tab.
 	devLine := fmt.Sprintf("  %s", ansiBold+fmt.Sprintf(m.DevicesTitleFmt, len(devices))+ansiReset)
 	if len(devices) == 0 {
 		devLine += ansiMuted + "  " + m.NoDevices + ansiReset
 	} else {
-		devLine += ansiGreen + fmt.Sprintf("  ● %s %d", pickStr(m, "在线", "online"), onlineCount) + ansiReset
-		if offlineCount > 0 {
-			devLine += ansiMuted + fmt.Sprintf("  ·  ○ %s %d", pickStr(m, "离线/历史", "offline"), offlineCount) + ansiReset
-		}
+		devLine += ansiGreen + fmt.Sprintf("  ● %s %d", pickStr(m, "在线", "online"), len(devices)) + ansiReset
 		devLine += ansiAccent + pickStr(m, "  [查看全部 →]", "  [View all →]") + ansiReset
 	}
 	lines = append(lines, "")
@@ -775,25 +769,37 @@ func (*ledgerModule) Actions(app *App) []Action {
 	defPeer := selectedLedgerPeer(app)
 	return []Action{
 		{
-			ID: "ledger.credit", Key: 'c',
-			Label: func(m Messages) string { return m.ActCredit },
-			Desc:  func(m Messages) string { return m.CmdDescCredit },
-			Slash: "/credit", Usage: "/credit <peer_id> <amount>",
+			ID: "ledger.transfer", Key: 't',
+			Label: func(m Messages) string { return pickStr(m, "交换贡献", "Transfer") },
+			Desc: func(m Messages) string {
+				return pickStr(m, "向指定节点交换/转移贡献值（每台设备初始 100，不可凭空增发）", "Transfer contribution points to a peer (100 initial, no minting)")
+			},
+			Slash: "/transfer", Usage: "/transfer <peer_id> <amount>",
 			Fields: []FormField{
 				{Key: "peer", Label: func(m Messages) string { return m.ColPeer }, Placeholder: func(m Messages) string { return "peer-id" }, Default: defPeer, Required: true},
-				{Key: "amount", Label: func(m Messages) string { return m.FieldAmount }, Placeholder: func(m Messages) string { return "100" }, Required: true},
+				{Key: "amount", Label: func(m Messages) string { return m.FieldAmount }, Placeholder: func(m Messages) string { return "10" }, Required: true},
 			},
 			Run: func(ctx context.Context, app *App, v map[string]string) error {
 				amt, err := strconv.ParseInt(v["amount"], 10, 64)
 				if err != nil || amt <= 0 {
 					return errors.New("amount must be a positive integer")
 				}
-				bal, err := app.client.LedgerCredit(ctx, v["peer"], amt)
+				from := app.status.PeerID
+				if from == "" {
+					from = app.imState.Self
+				}
+				if from == "" {
+					return errors.New("local peer id unavailable")
+				}
+				fromBal, toBal, err := app.client.LedgerTransfer(ctx, from, v["peer"], amt)
 				if err != nil {
 					return err
 				}
-				app.balances[v["peer"]] = bal
-				app.setToast(fmt.Sprintf(app.lang.Catalog().CreditedFmt, v["peer"], amt, bal), false)
+				app.balances[from] = fromBal
+				app.balances[v["peer"]] = toBal
+				app.setToast(pickStr(app.lang.Catalog(),
+					fmt.Sprintf("已向 %s 交换 %d 贡献（本机剩余 %d）", shortID(v["peer"]), amt, fromBal),
+					fmt.Sprintf("Transferred %d to %s (remaining %d)", amt, shortID(v["peer"]), fromBal)), false)
 				return nil
 			},
 		},

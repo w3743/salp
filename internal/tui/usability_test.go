@@ -124,18 +124,18 @@ func TestLedgerAutoRefreshPinAndSmartFormFocus(t *testing.T) {
 		t.Fatalf("expected self pinned at index 0, got %v", keys)
 	}
 
-	// Opening Credit form pre-fills peer and focuses the empty required amount field.
+	// Opening Transfer form pre-fills peer and focuses the empty required amount field.
 	ledgerMod := app.Registry().At(app.Registry().IndexByID("ledger"))
-	var creditAct Action
+	var transferAct Action
 	for _, a := range ledgerMod.Actions(app) {
-		if a.ID == "ledger.credit" {
-			creditAct = a
+		if a.ID == "ledger.transfer" {
+			transferAct = a
 			break
 		}
 	}
-	app.triggerAction(context.Background(), creditAct)
+	app.triggerAction(context.Background(), transferAct)
 	if app.form == nil {
-		t.Fatal("expected credit form to open")
+		t.Fatal("expected transfer form to open")
 	}
 	if app.form.valueMap()["peer"] != "zzz-self" {
 		t.Fatalf("expected pre-filled peer zzz-self, got %q", app.form.valueMap()["peer"])
@@ -184,7 +184,7 @@ func TestAccountStateAdaptiveActions(t *testing.T) {
 
 func TestPluginsSmartTogglesAndOpsBarFiltering(t *testing.T) {
 	app := NewApp(nil, &bytes.Buffer{}, LangZH)
-	plugMod := app.Registry().At(app.Registry().IndexByID("plugins"))
+	plugMod := &pluginsModule{}
 
 	// Empty plugins: only install in bar actions.
 	if bar := app.visibleBarActions(plugMod); len(bar) != 1 || bar[0].ID != "plugin.install" {
@@ -255,34 +255,37 @@ func TestNetworkJoinedDevicesAndMergedGroupStats(t *testing.T) {
 	devMod := app.Registry().At(app.Registry().IndexByID("devices"))
 
 	zh := strings.Join(netMod.Render(app, 100, 30), "\n")
-	if !strings.Contains(zh, "入网设备 (3)") {
-		t.Fatalf("expected 入网设备 (3) in ZH render, got:\n%s", zh)
+	if !strings.Contains(zh, "入网设备 (2)") {
+		t.Fatalf("expected online-only 入网设备 (2) in ZH render, got:\n%s", zh)
 	}
 	if strings.Contains(zh, "peer-b") || strings.Contains(zh, "peer-c") {
 		t.Fatalf("expected Network home page to NOT list all devices inline, got:\n%s", zh)
 	}
-	if !strings.Contains(zh, "在线 2") || !strings.Contains(zh, "离线/历史 1") {
-		t.Fatalf("expected honest online/offline counts in ZH render, got:\n%s", zh)
+	if !strings.Contains(zh, "在线 2") {
+		t.Fatalf("expected online count 2 in ZH render, got:\n%s", zh)
 	}
-	if !strings.Contains(zh, "群 1 (网盘 1 · 语音 1)  ·  插件 1  ·  API 令牌 1") {
-		t.Fatalf("expected merged ZH group stats, got:\n%s", zh)
+	if !strings.Contains(zh, "群 1 (网盘 1 · 语音 1)  ·  API 令牌 1") {
+		t.Fatalf("expected merged ZH group stats without Plugins tab, got:\n%s", zh)
 	}
 	if strings.Contains(zh, "·  网盘") || strings.Contains(zh, "·  语音") {
 		t.Fatalf("expected standalone Drive/Voice stats removed in ZH render, got:\n%s", zh)
 	}
 
 	devZH := strings.Join(devMod.Render(app, 100, 30), "\n")
-	if !strings.Contains(devZH, "peer-b") || !strings.Contains(devZH, "peer-c") || !strings.Contains(devZH, "●") || !strings.Contains(devZH, "○") {
-		t.Fatalf("expected Devices tab to list peer-b (online ●) and peer-c (offline ○), got:\n%s", devZH)
+	if !strings.Contains(devZH, "peer-b") || !strings.Contains(devZH, "●") {
+		t.Fatalf("expected Devices tab to list online peer-b (●), got:\n%s", devZH)
+	}
+	if strings.Contains(devZH, "peer-c") {
+		t.Fatalf("expected offline/historical peer-c to NOT be shown in Devices tab, got:\n%s", devZH)
 	}
 
 	app.lang = LangEN
 	en := strings.Join(netMod.Render(app, 100, 30), "\n")
-	if !strings.Contains(en, "Joined Devices (3)") {
-		t.Fatalf("expected Joined Devices (3) in EN render, got:\n%s", en)
+	if !strings.Contains(en, "Joined Devices (2)") {
+		t.Fatalf("expected online-only Joined Devices (2) in EN render, got:\n%s", en)
 	}
-	if !strings.Contains(en, "Groups 1 (Drive 1 · Voice 1)  ·  Plugins 1  ·  API Tokens 1") {
-		t.Fatalf("expected merged EN group stats, got:\n%s", en)
+	if !strings.Contains(en, "Groups 1 (Drive 1 · Voice 1)  ·  API Tokens 1") {
+		t.Fatalf("expected merged EN group stats without Plugins tab, got:\n%s", en)
 	}
 }
 
@@ -807,7 +810,7 @@ func TestWholeInterfacePolish(t *testing.T) {
 	}
 	app.plugins = []PluginInfo{{ID: "im", Name: "Salp IM", State: "running", TrustTier: "official"}}
 	app.selIdx["plugins"] = 0
-	plugMod := app.Registry().At(app.Registry().IndexByID("plugins"))
+	plugMod := &pluginsModule{}
 	for _, ln := range plugMod.Render(app, 80, 20) {
 		if strings.HasPrefix(ln, ansiSelBg+"▸ ") && displayWidth(ln) < 80 {
 			t.Fatalf("expected full-width selected plugin row (80 cols), got %d: %q", displayWidth(ln), ln)
