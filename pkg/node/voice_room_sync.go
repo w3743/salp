@@ -52,12 +52,22 @@ func (d *Node) broadcastVoiceRoomState(groupID string, view voice.VoiceRoomView)
 		d.privateMu.Lock()
 		roster := d.publicRoster
 		dial := d.publicDialFn
-		if dial == nil && d.fabric != nil {
+		if dial == nil {
 			f := d.fabric
-			dial = f.Dial
+			dial = func(ctx context.Context, addr string) (net.Conn, error) {
+				// Overlay first, then a direct TCP dial: LAN-preferred
+				// roster addresses may not route through the overlay when
+				// the peers sit on different virtual networks.
+				if f != nil {
+					if c, err := f.Dial(ctx, addr); err == nil {
+						return c, nil
+					}
+				}
+				return net.DialTimeout("tcp4", addr, 5*time.Second)
+			}
 		}
 		d.privateMu.Unlock()
-		if roster == nil || dial == nil {
+		if roster == nil {
 			return
 		}
 		raw, err := json.Marshal(publicVoiceRoomFrame{Kind: publicGroupVoiceRoomKind, View: view})

@@ -348,10 +348,19 @@ func (r *publicRoster) pickTargets(maxCount int) []string {
 	}
 	addrs := make([]string, 0, len(r.peers))
 	for _, e := range r.peers {
-		if e.FabricIPv4 == "" || e.FabricIPv4 == r.selfIPv4 {
+		// LAN addresses first: same-LAN peers are directly reachable even
+		// when the two nodes sit on different virtual networks; the overlay
+		// address remains the fallback.
+		addr := ""
+		if e.LANAddr != "" && e.LANAddr != r.selfIPv4 {
+			addr = net.JoinHostPort(e.LANAddr, strconv.Itoa(int(r.port)))
+		} else if e.FabricIPv4 != "" && e.FabricIPv4 != r.selfIPv4 {
+			addr = net.JoinHostPort(e.FabricIPv4, strconv.Itoa(int(r.port)))
+		}
+		if addr == "" {
 			continue
 		}
-		addrs = append(addrs, net.JoinHostPort(e.FabricIPv4, strconv.Itoa(int(r.port))))
+		addrs = append(addrs, addr)
 	}
 	if len(addrs) <= maxCount {
 		return addrs
