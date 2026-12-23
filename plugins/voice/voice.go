@@ -111,6 +111,9 @@ func appendLenField(buf []byte, s string) []byte {
 	return append(buf, s...)
 }
 
+// voiceFrameMaxSkewSeconds bounds the accepted timestamp drift for anti-replay.
+const voiceFrameMaxSkewSeconds = 600
+
 // CanonicalFrameBytes returns the canonical frame signing payload.
 func CanonicalFrameBytes(f VoiceFrame) []byte {
 	buf := []byte("VFRM2")

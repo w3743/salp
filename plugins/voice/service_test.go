@@ -304,3 +304,38 @@ func TestVoiceStrictSigMode(t *testing.T) {
 		t.Fatalf("strict mode rejected signed frame: %v", err)
 	}
 }
+
+func TestVoiceReplayWindow(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	senderPub := base64.RawURLEncoding.EncodeToString(pub)
+	roomKey := []byte("0123456789abcdef0123456789abcdef")
+	svc := NewService(senderPub, "Alice", func(groupID string, epoch uint64) ([]byte, bool) {
+		return roomKey, true
+	})
+	svc.Join("room-1", senderPub, "Alice", "owner")
+	padded, bucket, err := PadCBR("audio/ogg", []byte("opus-packet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	mk := func(ts int64) VoiceFrame {
+		ct, err := SealPayload(roomKey, "room-1", 1, 7, senderPub, ts, padded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return VoiceFrame{Seq: 7, GroupID: "room-1", SenderPub: senderPub, SenderName: "Alice", KeyEpoch: 1, CipherB64: ct, BucketSize: bucket, Timestamp: ts}
+	}
+	if _, err := svc.IngestFrame(mk(now)); err != nil {
+		t.Fatalf("fresh frame rejected: %v", err)
+	}
+	if _, err := svc.IngestFrame(mk(now - 3600)); err == nil {
+		t.Fatal("stale replayed frame accepted")
+	}
+	if _, err := svc.IngestFrame(mk(now + 3600)); err == nil {
+		t.Fatal("far-future frame accepted")
+	}
+	_ = priv
+}

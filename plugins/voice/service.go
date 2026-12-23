@@ -194,6 +194,18 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 	if err := verifyFrameSig(frame); err != nil {
 		return nil, err
 	}
+	// Anti-replay: a frame timestamp far outside the window marks a stale
+	// capture (replay of old traffic). Generous window tolerates clock skew;
+	// a nonce-based strict replay defense remains a separate follow-up.
+	if frame.Timestamp != 0 {
+		skew := time.Now().Unix() - frame.Timestamp
+		if skew < 0 {
+			skew = -skew
+		}
+		if skew > voiceFrameMaxSkewSeconds {
+			return nil, errors.New("voice: frame timestamp outside replay window")
+		}
+	}
 	s.mu.RLock()
 	if rm, ok := s.rooms[frame.GroupID]; ok {
 		if p, exists := rm.participants[frame.SenderPub]; exists && p.ServerMuted {
