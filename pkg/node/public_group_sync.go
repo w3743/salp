@@ -90,15 +90,16 @@ type publicGroupFrame struct {
 // publicRoster tracks devices known to be present in the shared public group.
 // It is intentionally separate from private membership and authorization state.
 type publicRoster struct {
-	mu           sync.Mutex
-	selfID       string
-	selfIPv4     string
-	selfCert     *identity.DeviceCert
-	port         uint16
-	peers        map[string]publicPeerEntry
-	onChange     func(members []string)
-	onUpdateConn func(firstLine []byte, conn net.Conn)
-	onChatFrame  func(firstLine []byte, conn net.Conn)
+	mu               sync.Mutex
+	selfID           string
+	selfIPv4         string
+	selfCert         *identity.DeviceCert
+	port             uint16
+	peers            map[string]publicPeerEntry
+	onChange         func(members []string)
+	onUpdateConn     func(firstLine []byte, conn net.Conn)
+	onChatFrame      func(firstLine []byte, conn net.Conn)
+	onVoiceRoomFrame func(firstLine []byte, conn net.Conn)
 }
 
 func (r *publicRoster) setUpdateHandler(fn func(firstLine []byte, conn net.Conn)) {
@@ -419,6 +420,16 @@ func (r *publicRoster) handleConn(conn net.Conn) {
 	if env.Kind == publicGroupChatKind || env.Kind == publicGroupChatKindV2 {
 		r.mu.Lock()
 		handler := r.onChatFrame
+		r.mu.Unlock()
+		if handler != nil {
+			_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
+			handler(line, conn)
+		}
+		return
+	}
+	if env.Kind == publicGroupVoiceRoomKind {
+		r.mu.Lock()
+		handler := r.onVoiceRoomFrame
 		r.mu.Unlock()
 		if handler != nil {
 			_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
@@ -874,4 +885,8 @@ func (d *Node) initPublicRosterLocked() {
 	d.publicRoster.setSelfCert(cert)
 	d.publicRoster.setUpdateHandler(d.servePeerUpdateFrame)
 	d.publicRoster.setChatHandler(d.handlePublicGroupChatFrame)
+	d.publicRoster.setVoiceRoomFrameHandler(d.handleVoiceRoomFrame)
+	if d.voiceRoom != nil {
+		d.voiceRoom.SetRoomStateSink(d.broadcastVoiceRoomState)
+	}
 }

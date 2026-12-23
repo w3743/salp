@@ -39,6 +39,7 @@ import (
 	"github.com/w3743/salp/pkg/updater"
 	"github.com/w3743/salp/plugins/ledger"
 	"github.com/w3743/salp/plugins/tunnel"
+	"github.com/w3743/salp/plugins/voice"
 )
 
 // DefaultFallbackMirrors lists multi-provider free public static hosting endpoints
@@ -149,6 +150,7 @@ type Node struct {
 	casSwarm                *cas.SwarmFetcher
 	gateway                 *gateway.Gateway
 	ledger                  *ledger.Service
+	voiceRoom               *voice.Service
 	fallback                *updater.FallbackClient
 	trust                   *identity.TrustStore
 	community               *updater.IndexStore
@@ -349,6 +351,7 @@ func New(cfg Config) (*Node, error) {
 		casStore:    casStore,
 		casSwarm:    casSwarm,
 		ledger:      bundle.Ledger,
+		voiceRoom:   bundle.Voice,
 		fallback:    fbClient,
 		trust:       trust,
 		community:   communityStore,
