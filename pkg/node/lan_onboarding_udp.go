@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -306,6 +307,10 @@ func (d *Node) startLANOnboardLoop(ctx context.Context) {
 	lc := lanUDPListenConfig()
 	pc, err := lc.ListenPacket(ctx, "udp4", fmt.Sprintf("0.0.0.0:%d", LANOnboardUDPPort))
 	if err != nil {
+		// F1 follow-up: a silent return hid multi-process port contention on
+		// the fleet (C3743: four salp processes, one UDP 17914 owner, the rest
+		// loopless with no log to show it). Make the degradation visible.
+		log.Printf("salp lan onboarding disabled: %v", err)
 		return
 	}
 	conn, ok := pc.(*net.UDPConn)
