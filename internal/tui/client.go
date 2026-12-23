@@ -712,6 +712,10 @@ func (c *Client) RollbackUpdate(ctx context.Context) (UpdateStatus, error) {
 	return out, err
 }
 
+func (c *Client) RestartForUpdate(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/update/restart", map[string]any{}, nil)
+}
+
 type TokenInfo struct {
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`

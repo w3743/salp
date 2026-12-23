@@ -221,6 +221,17 @@ func compareVersionID(a, b string) int {
 	}
 }
 
+// IsNewerVersion reports whether candidate is a strictly newer semantic release
+// version than current. Unparseable or "dev" strings return false.
+func IsNewerVersion(candidate, current string) bool {
+	c := parseUpdateVersion(strings.TrimSpace(candidate))
+	cur := parseUpdateVersion(strings.TrimSpace(current))
+	if c == nil || cur == nil {
+		return false
+	}
+	return c.compare(cur) > 0
+}
+
 func (v *updateVersion) compare(other *updateVersion) int {
 	if d := slices.CompareFunc(v.core, other.core, compareVersionID); d != 0 {
 		return d

@@ -246,6 +246,26 @@ func (d *Node) handleUpdateRollback(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, st)
 }
 
+func (d *Node) handleUpdateRestart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	d.updateMu.Lock()
+	stop := d.stopFn
+	d.updateMu.Unlock()
+	if stop == nil {
+		http.Error(w, "node restart handler unavailable", http.StatusConflict)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "restarting": true})
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		d.applyPendingUpdateOnExit()
+		stop()
+	}()
+}
+
 func (d *Node) cleanupPreviousExecutableBackup() {
 	exe, err := d.currentExecutable()
 	if err != nil || exe == "" {

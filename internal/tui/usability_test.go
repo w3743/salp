@@ -356,10 +356,15 @@ func TestTUIUpdateBannerAndOpsActions(t *testing.T) {
 		t.Fatalf("expected ops.update.apply when staged, got %v", actionIDs(bar))
 	}
 
-	// Applied update with backup: restart banner shown & rollback visible in bar.
+	// Applied update with backup: restart banner shown, restart action & rollback visible in bar.
 	app.status.Update.StagedVersion = ""
 	app.status.Update.AppliedVersion = "v0.0.3"
 	app.status.Update.BackupPath = "C:\\salp.exe.old"
+	app.status.Update.NeedsRestart = true
+	bar = app.visibleBarActions(opsMod)
+	if !containsID(bar, "ops.update.restart") || !containsID(bar, "ops.update.rollback") {
+		t.Fatalf("expected ops.update.restart and rollback when NeedsRestart=true, got %v", actionIDs(bar))
+	}
 	app.status.Update.NeedsRestart = true
 	bar = app.visibleBarActions(opsMod)
 	if !containsID(bar, "ops.update.rollback") {
