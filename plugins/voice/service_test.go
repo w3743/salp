@@ -3,6 +3,7 @@ package voice
 import (
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -452,5 +453,52 @@ func TestVoiceLeaveEmptyRoomBroadcastsEmptyView(t *testing.T) {
 	last := got[len(got)-1]
 	if last.GroupID != "room-1" || len(last.Participants) != 0 {
 		t.Fatalf("empty-room leave did not broadcast empty view: %+v", last)
+	}
+}
+
+func TestVoiceAPIEmptySignPubDefaultsToSelf(t *testing.T) {
+	svc := NewService("self-pub", "Self", func(groupID string, epoch uint64) ([]byte, bool) {
+		return []byte("0123456789abcdef0123456789abcdef"), true
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		svc.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	post := func(path, body string) map[string]any {
+		resp, err := http.Post(srv.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		return out
+	}
+	joined := post("/api/join", `{"group_id":"room-1","alias":"Self"}`)
+	if joined["joined"] != true {
+		t.Fatalf("empty sign_pub join did not key self: %+v", joined)
+	}
+	muted := post("/api/mute", `{"group_id":"room-1","muted":true}`)
+	if muted["my_muted"] != true {
+		t.Fatalf("empty sign_pub mute did not key self: %+v", muted)
+	}
+	post("/api/leave", `{"group_id":"room-1"}`)
+	resp, err := http.Get(srv.URL + "/api/rooms")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var rooms struct {
+		Rooms []VoiceRoomView `json:"rooms"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rooms); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rooms.Rooms {
+		if r.GroupID == "room-1" && len(r.Participants) != 0 {
+			t.Fatalf("room-1 not emptied after default-key leave: %+v", r)
+		}
 	}
 }
