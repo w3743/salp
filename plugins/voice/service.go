@@ -38,6 +38,15 @@ type voiceRoom struct {
 	frames       []VoiceDecodedFrame
 	latestSeq    uint64
 	remoteView   *VoiceRoomView
+	// senderSeq tracks per-sender sequence high-water marks for the strict
+	// replay defense; sequence numbering is per sender, not per room, and a
+	// KeyEpoch change marks a restarted sender whose counter begins again.
+	senderSeq map[string]senderSeqState
+}
+
+type senderSeqState struct {
+	epoch uint64
+	seq   uint64
 }
 
 // ApplyRemoteRoomState applies a peer's room-state broadcast to the local room
@@ -212,13 +221,6 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 			s.mu.RUnlock()
 			return nil, errors.New("voice: sender is server-muted")
 		}
-		// Strict replay defense: monotonic sequence per room. Off by default
-		// (live peers may resend); SALP_VOICE_STRICT_REPLAY=1 rejects
-		// same-window duplicates the timestamp window cannot catch.
-		if os.Getenv("SALP_VOICE_STRICT_REPLAY") == "1" && frame.Seq <= rm.latestSeq {
-			s.mu.RUnlock()
-			return nil, errors.New("voice: replayed sequence number")
-		}
 	}
 	s.mu.RUnlock()
 	if s.keyResolver == nil {
@@ -248,6 +250,23 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 	}
 	s.mu.Lock()
 	rm := s.getOrCreateRoomLocked(frame.GroupID)
+	// Strict replay defense: monotonic sequence PER SENDER (sequence
+	// numbering is per sender; a KeyEpoch change marks a restarted sender).
+	// Off by default (live peers may resend); SALP_VOICE_STRICT_REPLAY=1
+	// rejects same-window duplicates the timestamp window cannot catch.
+	if os.Getenv("SALP_VOICE_STRICT_REPLAY") == "1" {
+		st := rm.senderSeq[frame.SenderPub]
+		switch {
+		case st.epoch != frame.KeyEpoch:
+			rm.senderSeq[frame.SenderPub] = senderSeqState{epoch: frame.KeyEpoch, seq: frame.Seq}
+		case frame.Seq <= st.seq:
+			s.mu.Unlock()
+			return nil, errors.New("voice: replayed sequence number")
+		default:
+			st.seq = frame.Seq
+			rm.senderSeq[frame.SenderPub] = st
+		}
+	}
 	if frame.Seq > rm.latestSeq {
 		rm.latestSeq = frame.Seq
 	}
@@ -315,6 +334,7 @@ func (s *Service) getOrCreateRoomLocked(groupID string) *voiceRoom {
 		rm = &voiceRoom{
 			groupID:      groupID,
 			participants: make(map[string]VoiceParticipant),
+			senderSeq:    make(map[string]senderSeqState),
 		}
 		s.rooms[groupID] = rm
 	}
