@@ -193,8 +193,15 @@ func (s *accountStore) mergeRemoteRevocations(recs []identity.DeviceRevocation) 
 	}
 	if applied > 0 {
 		s.revocationsSynced = true
-		_ = s.saveRevocationsLocked(context.Background())
-		_ = s.saveStateLocked(context.Background())
+		if err := s.saveRevocationsLocked(context.Background()); err != nil {
+			log.Printf("SALPDEBUG merge rev persist revocations err=%v", err)
+		}
+		if err := s.saveStateLocked(context.Background()); err != nil {
+			log.Printf("SALPDEBUG merge rev persist state err=%v", err)
+		}
+		log.Printf("SALPDEBUG merge rev applied=%d storeLen=%d synced=%v", applied, len(s.revocations), s.revocationsSynced)
+	} else {
+		log.Printf("SALPDEBUG merge rev applied=0 storeLen=%d", len(s.revocations))
 	}
 	return applied
 }
