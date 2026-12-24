@@ -182,8 +182,14 @@ func (r *publicRoster) setSelfIPv4(ip string) {
 
 func (r *publicRoster) setSelfCert(cert *identity.DeviceCert) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	// Cert refreshes run off the caller's lock path (async), so overlapping
+	// refreshes can land out of order: a nil or stale cert must never replace
+	// a newer real one. Sequence advances monotonically per account.
+	if cert == nil || (r.selfCert != nil && cert.Seq <= r.selfCert.Seq) {
+		return
+	}
 	r.selfCert = cert
-	r.mu.Unlock()
 }
 
 // setSelfKey wires the node identity used to sign public frames and beacons
