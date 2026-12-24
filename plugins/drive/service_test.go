@@ -2,8 +2,10 @@ package drive
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -87,5 +89,56 @@ func TestServiceDriveChunksStreamAndHTTP(t *testing.T) {
 	svc.ServeHTTP(dlW2, httptest.NewRequest(http.MethodGet, "/p/drive/api/download?file_id="+upDoc.File.FileID, nil))
 	if dlW2.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after delete, got %d", dlW2.Code)
+	}
+}
+
+func TestDriveDeleteFileSweepsOrphanChunks(t *testing.T) {
+	svc := NewService(nil)
+	uniqueA := bytes.Repeat([]byte("a"), 16)
+	uniqueB := bytes.Repeat([]byte("b"), 16)
+	recA, err := svc.StoreFile("a.txt", uniqueA, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recB, err := svc.StoreFile("b.txt", uniqueB, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.chunks) != 2 {
+		t.Fatalf("chunks = %d, want 2", len(svc.chunks))
+	}
+	if !svc.DeleteFile(recA.FileID) {
+		t.Fatal("delete failed")
+	}
+	if len(svc.chunks) != 1 {
+		t.Fatalf("orphan chunk not swept: chunks = %d", len(svc.chunks))
+	}
+	for _, h := range recB.ChunkHashes {
+		if _, ok := svc.chunks[h]; !ok {
+			t.Fatalf("surviving chunk lost: %s", h)
+		}
+	}
+	// A shared chunk must survive deleting one of its referencing files.
+	// (Identical content dedupes to one FileID, so model sharing directly.)
+	sharedData := bytes.Repeat([]byte("s"), 16)
+	extraData := bytes.Repeat([]byte("x"), 16)
+	sharedHash := fmt.Sprintf("%x", sha256.Sum256(sharedData))
+	extraHash := fmt.Sprintf("%x", sha256.Sum256(extraData))
+	svc.chunks[sharedHash] = sharedData
+	svc.chunks[extraHash] = extraData
+	svc.files["f1"] = FileRecord{FileID: "f1", Name: "f1", ChunkHashes: []string{sharedHash, extraHash}}
+	svc.files["f2"] = FileRecord{FileID: "f2", Name: "f2", ChunkHashes: []string{sharedHash}}
+	before := len(svc.chunks)
+	if !svc.DeleteFile("f1") {
+		t.Fatal("delete f1 failed")
+	}
+	if len(svc.chunks) != before-1 {
+		t.Fatalf("shared/orphan sweep wrong: %d != %d", len(svc.chunks), before-1)
+	}
+	if _, ok := svc.chunks[sharedHash]; !ok {
+		t.Fatal("shared chunk swept despite surviving reference")
+	}
+	if _, ok := svc.chunks[extraHash]; ok {
+		t.Fatal("orphan chunk survived")
 	}
 }
