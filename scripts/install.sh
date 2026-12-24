@@ -83,6 +83,10 @@ resolve_tag() {
 OS="$(detect_os)"
 ARCH="$(detect_arch)"
 ASSET="salp-${OS}-${ARCH}.tar.gz"
+VERIFY_ONLY=0
+if [ "${1:-}" = "--verify-only" ]; then
+    VERIFY_ONLY=1
+fi
 TMPDIR_SALP="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_SALP"' EXIT
 
@@ -102,6 +106,29 @@ ACTUAL="$(sha256_file "$TMPDIR_SALP/$ASSET")"
 if [ "$ACTUAL" != "$EXPECTED" ]; then
     echo "salp installer: SHA-256 verification failed for $ASSET (expected $EXPECTED, got $ACTUAL)" >&2
     exit 1
+fi
+
+# SALP-L4 cross-channel: compare the downloaded artifact against the signed
+# fallback manifest (artifact_sha256) when the release carries it (stage-2 of
+# the mirror chain attaches it). Missing manifest warns, never fails, so the
+# installer keeps working before stage-2 runs for a release.
+MANIFEST_PATH="$TMPDIR_SALP/official-fallback-v2.json"
+if fetch "$BASE_URL/official-fallback-v2.json" "$MANIFEST_PATH" 2>/dev/null; then
+    MANHASH="$(sed -n "/\"${OS}\/${ARCH}\": {/,/}/p" "$MANIFEST_PATH" | sed -n 's/.*"artifact_sha256": "\([0-9a-f]*\)".*/\1/p' | head -1)"
+    if [ -n "$MANHASH" ] && [ "$MANHASH" != "$ACTUAL" ]; then
+        echo "salp installer: manifest cross-check failed for $ASSET (manifest $MANHASH, SHA256SUMS $ACTUAL)" >&2
+        exit 1
+    fi
+    if [ -n "$MANHASH" ]; then
+        echo "Cross-channel manifest check passed for ${OS}/${ARCH}."
+    fi
+else
+    echo "salp installer: warning: official-fallback-v2.json not on the release yet (mirror stage-2 pending); SHA256SUMS channel alone." >&2
+fi
+
+if [ "$VERIFY_ONLY" = 1 ]; then
+    echo "salp installer: verification only ($ASSET sha $ACTUAL); not installing."
+    exit 0
 fi
 
 tar -xzf "$TMPDIR_SALP/$ASSET" -C "$TMPDIR_SALP"
