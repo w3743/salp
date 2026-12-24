@@ -55,6 +55,7 @@ func TestNumericQuotaGrantUsableAndCapped(t *testing.T) {
 	}
 }
 
+// SALP-L35: the UI responder ownership, scope and body-cap gates.
 func TestUIResponderOwnershipScopeAndBodyCap(t *testing.T) {
 	g := NewCapabilityGuard()
 	if err := g.Grant("p1", []*pb.Capability{{Type: CapUIMount, Scope: "/ui"}}); err != nil {

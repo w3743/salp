@@ -11,6 +11,7 @@ import (
 	"time"
 )
 
+// SALP-L34: the unix endpoint Lstat guard of the dormant IPC runtime.
 func TestIPCEndpointGuardRejectsNonSockets(t *testing.T) {
 	dir := t.TempDir()
 	plant := dir + "/planted.sock"
