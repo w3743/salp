@@ -59,7 +59,22 @@ func (g *CapabilityGuard) Grant(pluginID string, caps []*pb.Capability) error {
 		if c == nil || c.GetType() == "" {
 			return fmt.Errorf("%w: empty capability type", ErrCapabilityDenied)
 		}
-		grants[c.GetType()] = append(grants[c.GetType()], c.GetScope())
+		scope := c.GetScope()
+		if scope == "*" {
+			// Global wildcard: rule 1 authorizes everything; no prefix needed.
+			grants[c.GetType()] = append(grants[c.GetType()], scope)
+			continue
+		}
+		// SALP-M15: a wildcard scope keeps its explicit-prefix meaning, but an
+		// empty prefix ("/" scopes with trailing "*") must carry a segment
+		// boundary before the star to avoid sibling confusion.
+		if strings.HasPrefix(scope, "/") && strings.HasSuffix(scope, "*") {
+			prefix := strings.TrimSuffix(scope, "*")
+			if prefix != "" && !strings.HasSuffix(prefix, "/") {
+				return fmt.Errorf("%w: scope %q: path wildcard prefix must end with /", ErrCapabilityDenied, scope)
+			}
+		}
+		grants[c.GetType()] = append(grants[c.GetType()], scope)
 	}
 	g.mu.Lock()
 	g.grants[pluginID] = grants
@@ -106,9 +121,17 @@ func (g *CapabilityGuard) Authorize(pluginID, capType, requested string) error {
 		if strings.HasSuffix(scope, "*") && strings.HasPrefix(requested, strings.TrimSuffix(scope, "*")) {
 			return nil
 		}
-		// Protocol prefix form: scope "/salp/official/im/" covers any suffix.
+		// Protocol prefix form: scope "/salp/official/im/" covers any suffix;
+		// a scope without the trailing slash only covers siblings at a segment
+		// boundary (SALP-M15): "/salp/official/im" must not authorize
+		// "/salp/official/immutable/1.0".
 		if strings.HasPrefix(scope, "/") && strings.HasPrefix(requested, scope) {
-			return nil
+			if strings.HasSuffix(scope, "/") {
+				return nil
+			}
+			if len(requested) > len(scope) && requested[len(scope)] == '/' {
+				return nil
+			}
 		}
 	}
 	return fmt.Errorf("%w: %s lacks %s for %q", ErrCapabilityDenied, pluginID, capType, requested)
