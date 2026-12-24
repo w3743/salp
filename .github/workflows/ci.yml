@@ -46,6 +46,16 @@ jobs:
       - name: Cross-compile Linux & Windows binaries
         run: ./scripts/build-cross.sh dist/ci-cross
 
+  shell-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: shellcheck fleet scripts
+        run: shellcheck -S warning scripts/deploy-fleet.sh scripts/health/salp-mesh-health.sh scripts/build-cross.sh scripts/install.sh
+
   verify-windows:
     runs-on: windows-latest
     timeout-minutes: 20
