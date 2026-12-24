@@ -65,6 +65,9 @@ type publicPeerEntry struct {
 	AccountID  string               `json:"account_id,omitempty"`
 	DeviceCert *identity.DeviceCert `json:"device_cert,omitempty"`
 	SeenAt     int64                `json:"seen_at"`
+	// FabricPort is the peer's overlay listen port so on-demand dialers can
+	// form peer-id@ip:port pins (SALP #107 follow-up fleet acceptance).
+	FabricPort uint16 `json:"fabric_port,omitempty"`
 	// Trusted marks entries observed directly over a signature-verified
 	// frame or beacon (SALP-M5); untrusted entries are discovery-only.
 	Trusted bool `json:"trusted,omitempty"`
@@ -90,6 +93,8 @@ type publicLANBeacon struct {
 	AccountID  string               `json:"account_id,omitempty"`
 	DeviceCert *identity.DeviceCert `json:"device_cert,omitempty"`
 	SentAt     int64                `json:"sent_at"`
+	// FabricPort is the sender's overlay listen port (SALP #107 follow-up).
+	FabricPort uint16 `json:"fabric_port,omitempty"`
 	// SenderPub and Sig carry the SALP-M5 signature: Sig signs the canonical
 	// frame bytes (Sig field zeroed) under the salp-public-frame-v1 domain;
 	// receivers verify Sig against SenderPub and PeerID derived from it.
@@ -127,6 +132,8 @@ type publicRoster struct {
 	// revokedFn gates account ids on revocation (SALP-M8); nil means no
 	// revocation knowledge (legacy/standalone rosters).
 	revokedFn func(string) bool
+	// selfPort is the local overlay listen port advertised in roster frames.
+	selfPort uint16
 	// revocationsFn supplies this account's revocation records to gossip
 	// senders; onRevocations merges received records into the account store.
 	revocationsFn    func() []identity.DeviceRevocation
@@ -184,6 +191,14 @@ func (r *publicRoster) setSelfKey(ident *identity.NodeIdentity) {
 	r.mu.Unlock()
 }
 
+// setSelfPort advertises the local overlay listen port in roster frames so
+// on-demand dialers can pin peer-id@ip:port.
+func (r *publicRoster) setSelfPort(port uint16) {
+	r.mu.Lock()
+	r.selfPort = port
+	r.mu.Unlock()
+}
+
 // setRevokedFn wires the account revocation gate (SALP-M8).
 func (r *publicRoster) setRevokedFn(fn func(string) bool) {
 	r.mu.Lock()
@@ -212,7 +227,11 @@ func (r *publicRoster) publicPeerEndpoints() []string {
 		if !e.Trusted || e.FabricIPv4 == "" {
 			continue
 		}
-		out = append(out, e.PeerID+"@"+e.FabricIPv4)
+		addr := e.FabricIPv4
+		if e.FabricPort > 0 {
+			addr = addr + ":" + strconv.Itoa(int(e.FabricPort))
+		}
+		out = append(out, e.PeerID+"@"+addr)
 	}
 	return out
 }
@@ -443,6 +462,7 @@ func (r *publicRoster) buildLANBeacon(now time.Time) publicLANBeacon {
 		Kind:       publicGroupLANKindV2,
 		PeerID:     r.selfID,
 		FabricIPv4: r.selfIPv4,
+		FabricPort: r.selfPort,
 		AccountID:  accID,
 		DeviceCert: cert,
 		SentAt:     now.Unix(),
@@ -496,6 +516,7 @@ func (r *publicRoster) buildFrame(now time.Time) publicGroupFrame {
 		list = append(list, publicPeerEntry{
 			PeerID:     r.selfID,
 			FabricIPv4: r.selfIPv4,
+			FabricPort: r.selfPort,
 			AccountID:  accID,
 			DeviceCert: cert,
 			SeenAt:     nowUnix,
@@ -546,6 +567,7 @@ func (r *publicRoster) buildFrameFor(now time.Time, full bool) publicGroupFrame 
 		list = append(list, publicPeerEntry{
 			PeerID:     r.selfID,
 			FabricIPv4: r.selfIPv4,
+			FabricPort: r.selfPort,
 			AccountID:  accID,
 			DeviceCert: cert,
 			SeenAt:     nowUnix,
@@ -936,6 +958,7 @@ func startPublicLANPresenceLoop(
 			_, added := roster.mergeEntries(now, publicPeerEntry{
 				PeerID:     id,
 				FabricIPv4: b.FabricIPv4,
+				FabricPort: b.FabricPort,
 				LANAddr:    lanIP,
 				AccountID:  b.AccountID,
 				DeviceCert: b.DeviceCert,
@@ -1212,6 +1235,7 @@ func (d *Node) initPublicRosterLocked() {
 	})
 	d.publicRoster.setSelfCert(cert)
 	d.publicRoster.setSelfKey(d.ident)
+	d.publicRoster.setSelfPort(d.cfg.OverlayPort)
 	d.publicRoster.setRevokedFn(func(pid string) bool {
 		d.account.mu.Lock()
 		defer d.account.mu.Unlock()
