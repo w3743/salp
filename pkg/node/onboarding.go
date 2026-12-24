@@ -412,14 +412,21 @@ func (d *Node) wireDrivePeerStream() {
 			}
 		}
 		var conns []net.Conn
+		var firstErr error
 		for _, pid := range candidates {
 			stream, err := mux.OpenStream(ctx, pid, driveStreamProtocolID)
 			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
 			conns = append(conns, stream)
 		}
 		if len(conns) == 0 {
+			if firstErr != nil {
+				return nil, nil, fmt.Errorf("drive: no online group peer (%v)", firstErr)
+			}
 			return nil, nil, errors.New("drive: no online group peer")
 		}
 		return conns, func() {
