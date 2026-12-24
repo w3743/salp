@@ -236,7 +236,8 @@ func RunMCP(args []string, in io.Reader, out, errOut io.Writer) int {
 	f.SetOutput(errOut)
 	transport := f.String("transport", "stdio", "stdio or http")
 	addr := f.String("listen", "127.0.0.1:8849", "numeric loopback MCP listen address")
-	token := f.String("token", os.Getenv("SALP_TOKEN"), "node capability token")
+	token := f.String("token", os.Getenv("SALP_TOKEN"), "node capability token; \"-\" reads it from stdin")
+	tokenFile := f.String("token-file", "", "file holding the node capability token (preferred on shared hosts: keeps it off argv)")
 	secret := f.String("http-token", os.Getenv("SALP_MCP_HTTP_TOKEN"), "separate MCP HTTP bearer")
 	base := f.String("api", os.Getenv("SALP_API"), "node loopback API URL")
 	if err := f.Parse(args); err != nil {
@@ -253,15 +254,34 @@ func RunMCP(args []string, in io.Reader, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "invalid MCP flags")
 		return 2
 	}
-	if *token == "" {
-		fmt.Fprintln(errOut, "SALP_TOKEN is required")
+	tokVal := *token
+	// SALP-L24: argv tokens leak through process listings; accept a file or
+	// stdin instead (--token-file, or --token -).
+	if strings.TrimSpace(*tokenFile) != "" {
+		b, err := os.ReadFile(strings.TrimSpace(*tokenFile))
+		if err != nil {
+			fmt.Fprintln(errOut, "token-file unreadable:", err)
+			return 4
+		}
+		tokVal = strings.TrimSpace(string(b))
+	}
+	if tokVal == "-" {
+		b, err := io.ReadAll(in)
+		if err != nil {
+			fmt.Fprintln(errOut, "stdin token unreadable:", err)
+			return 4
+		}
+		tokVal = strings.TrimSpace(string(b))
+	}
+	if tokVal == "" {
+		fmt.Fprintln(errOut, "SALP_TOKEN is required (or --token-file / --token -)")
 		return 4
 	}
-	if *transport == "http" && (len(*secret) < 32 || subtle.ConstantTimeCompare([]byte(*secret), []byte(*token)) == 1) {
+	if *transport == "http" && (len(*secret) < 32 || subtle.ConstantTimeCompare([]byte(*secret), []byte(tokVal)) == 1) {
 		fmt.Fprintln(errOut, "HTTP requires a distinct MCP bearer of at least 32 characters")
 		return 2
 	}
-	c := mcpClient{base: strings.TrimRight(u.String(), "/"), token: *token, http: http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	c := mcpClient{base: strings.TrimRight(u.String(), "/"), token: tokVal, http: http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	srv := c.server()
