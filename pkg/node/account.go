@@ -143,6 +143,7 @@ func (s *accountStore) mergeRemoteRevocations(recs []identity.DeviceRevocation) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.account == nil || s.account.PublicKey == "" {
+		log.Printf("SALPDEBUG merge rev: no account loaded")
 		return 0
 	}
 	rootRaw, err := base64.RawURLEncoding.DecodeString(s.account.PublicKey)
