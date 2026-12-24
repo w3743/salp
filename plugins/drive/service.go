@@ -54,21 +54,24 @@ var ErrQuotaExceeded = errors.New("drive: storage quota exceeded")
 // Service implements the official Salp encrypted drive and multi-relay chunk
 // distribution plugin (BuiltinPlugin + HTTP UI/API).
 type Service struct {
-	mu       sync.RWMutex
-	storeDir string
-	maxBytes int64
-	wireAuth func(groupID, peerID string) bool
-	chunks   map[string][]byte
-	files    map[string]FileRecord
-	relays   []string
+	mu            sync.RWMutex
+	storeDir      string
+	maxBytes      int64
+	maxChunkBytes int64
+	wireAuth      func(groupID, peerID string) bool
+	chunks        map[string][]byte
+	chunkOrder    []string
+	files         map[string]FileRecord
+	relays        []string
 }
 
 // NewService creates a drive plugin service.
 func NewService(relays []string) *Service {
 	return &Service{
-		chunks: make(map[string][]byte),
-		files:  make(map[string]FileRecord),
-		relays: append([]string(nil), relays...),
+		chunks:        make(map[string][]byte),
+		files:         make(map[string]FileRecord),
+		relays:        append([]string(nil), relays...),
+		maxChunkBytes: 64 << 20,
 	}
 }
 
@@ -84,6 +87,44 @@ func (s *Service) SetWireAuthorizer(fn func(groupID, peerID string) bool) {
 
 // SetStorageQuota sets the maximum cumulative file bytes allowed on this node.
 // A non-positive value disables the limit.
+// SetChunkQuota caps the in-memory+on-disk chunk cache bytes (SALP-M14 item
+// 2); zero disables the cap. Eviction is oldest-first.
+func (s *Service) SetChunkQuota(maxChunkBytes int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if maxChunkBytes <= 0 {
+		s.maxChunkBytes = 0
+	} else {
+		s.maxChunkBytes = maxChunkBytes
+	}
+	s.enforceChunkCapLocked()
+}
+
+// enforceChunkCapLocked evicts oldest chunks (insertion order) until the
+// cache fits maxChunkBytes; stale order entries are skipped.
+func (s *Service) enforceChunkCapLocked() {
+	if s.maxChunkBytes <= 0 {
+		return
+	}
+	total := int64(0)
+	for _, d := range s.chunks {
+		total += int64(len(d))
+	}
+	for total > s.maxChunkBytes && len(s.chunkOrder) > 0 {
+		h := s.chunkOrder[0]
+		s.chunkOrder = s.chunkOrder[1:]
+		d, ok := s.chunks[h]
+		if !ok {
+			continue
+		}
+		delete(s.chunks, h)
+		total -= int64(len(d))
+		if s.storeDir != "" {
+			_ = os.Remove(filepath.Join(s.storeDir, driveChunksDir, h))
+		}
+	}
+}
+
 func (s *Service) SetStorageQuota(maxBytes int64) {
 	s.mu.Lock()
 	if maxBytes <= 0 {
@@ -157,9 +198,13 @@ func (s *Service) StoreGroupFile(groupID, rawName string, data []byte, replicasP
 		if err := s.persistChunkLocked(c.SHA256, cp); err != nil {
 			return FileRecord{}, err
 		}
+		if _, existed := s.chunks[c.SHA256]; !existed {
+			s.chunkOrder = append(s.chunkOrder, c.SHA256)
+		}
 		s.chunks[c.SHA256] = cp
 		hashes = append(hashes, c.SHA256)
 	}
+	s.enforceChunkCapLocked()
 	var plan map[string][]string
 	if len(s.relays) > 0 && replicasPerChunk > 0 {
 		plan = ReplicaPlan(chunks, s.relays, replicasPerChunk)
@@ -259,6 +304,13 @@ func (s *Service) DeleteFile(fileID string) bool {
 			continue
 		}
 		delete(s.chunks, h)
+		kept := s.chunkOrder[:0]
+		for _, oh := range s.chunkOrder {
+			if oh != h {
+				kept = append(kept, oh)
+			}
+		}
+		s.chunkOrder = kept
 		if s.storeDir != "" {
 			_ = os.Remove(filepath.Join(s.storeDir, driveChunksDir, h))
 		}

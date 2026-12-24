@@ -103,8 +103,12 @@ func (s *Service) FetchFileFromPeer(conn net.Conn, rec FileRecord) (FileRecord, 
 		if err := s.persistChunkLocked(c.SHA256, cp); err != nil {
 			return FileRecord{}, nil, fetched, err
 		}
+		if _, existed := s.chunks[c.SHA256]; !existed {
+			s.chunkOrder = append(s.chunkOrder, c.SHA256)
+		}
 		s.chunks[c.SHA256] = cp
 	}
+	s.enforceChunkCapLocked()
 	prev, existed := s.files[fileID]
 	s.files[fileID] = rec
 	if err := s.persistManifestLocked(); err != nil {
