@@ -12,6 +12,9 @@
 | [v0.0.7](https://github.com/w3743/salp/compare/v0.0.6...v0.0.7) | 谦虚版本规则、局域网发现与配对原语、IM/Drive 持久化、安全修复、退出时安全应用更新与 `salp.log` 日志 |
 | [v0.0.8](https://github.com/w3743/salp/compare/v0.0.7...v0.0.8) | 群消息视图内联输入框与终端 `POST /groups/send` 接口（仅本机落盘，跨设备广播未接通） |
 | [v0.0.9](https://github.com/w3743/salp/compare/v0.0.8...v0.0.9) | 邻居节点更新分发、跨设备群聊广播、群聊图片发送/持久化与终端彩色半块渲染、DM 去重持久化、节点与 TUI 崩溃捕获（`salp-crash.log`）及公共群连接限流 |
+| [v0.0.10](https://github.com/w3743/salp/compare/v0.0.9...v0.0.10) | TUI 紧凑设备计数/设备页/群管理/单合成框/剪贴板粘贴、虚拟 LAN 一期（用户态端口转发＋UDP＋定向广播中继）、IM 重复 DM 帧前置拒绝、Clash Verge 共存方案文档 |
+| [v0.0.11](https://github.com/w3743/salp/compare/v0.0.10...v0.0.11) | 更新检查与请求超时解耦、checking toast 修复 |
+| v0.0.11-N（fleet dev，未 tag） | 机群在跑开发构建（2026-12-24 至 v0.0.11-40）：voice 签名/重放/空房路径/空房广播/默认 self-key/status 旗标暴露（#78~#89）、nonce 重放防御＋序修（#91/#92）、deploy-fleet 幂等部署＋sha 基线自动＋健康脚本入仓（#90/#93/#94）、README 运维节（#95） |
 
 ## 核心底座状态（第一梯队：先行主线）
 
