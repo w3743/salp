@@ -116,8 +116,11 @@ func (d *Node) openPrivateCRL(n privateNetwork, root ed25519.PublicKey, trust *i
 	default:
 		return nil, err
 	}
-	// Seal the observed sequence so the next open can detect a reset.
-	if d.sealer != nil && n.CRLSeq < c.snapshot.Sequence {
+	// Seal the observed sequence so the next open can detect a reset. A
+	// confirmed reset (AllowCRLReset) makes the accepted sequence durable
+	// too: the operator confirmation sticks instead of flip-flopping on the
+	// next open without the flag.
+	if d.sealer != nil && n.CRLSeq != c.snapshot.Sequence {
 		n.CRLSeq = c.snapshot.Sequence
 		if profile, merr := json.Marshal(n); merr == nil {
 			_ = sealer.AtomicWriteSealedFile(context.Background(), d.sealer, meshPath(d.cfg.DataDir), meshLabel, profile, 0o600)
