@@ -56,3 +56,18 @@ func TestDriveSyncFileTableAndChunkedPull(t *testing.T) {
 		t.Fatalf("re-sync added = %d, want 0", added)
 	}
 }
+
+func TestDriveSyncFileTableWireAuth(t *testing.T) {
+	svcA := NewService(nil)
+	svcB := NewService(nil)
+	svcA.SetWireAuthorizer(func(groupID, peerID string) bool { return false })
+	svcA.StoreGroupFile("g1", "a.txt", []byte("payload"), 0)
+	cA, cB := net.Pipe()
+	defer cA.Close()
+	defer cB.Close()
+	go svcA.Serve(context.Background(), cA)
+	added, err := svcB.SyncFileTable(cB, "g1")
+	if err == nil {
+		t.Fatalf("sync succeeded despite wire auth rejection: added=%d", added)
+	}
+}
