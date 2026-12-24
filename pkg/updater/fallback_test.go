@@ -120,11 +120,12 @@ func TestFallbackSilentWhenP2PHealthyAndRecoversDespiteCompromisedMirror(t *test
 	// Pre-populate 1 chunk locally to verify WebSeed reuses existing P2P CAS cache!
 	_, _ = cs.Put(newBinary[:16])
 
+	stageDir := t.TempDir()
 	fbClient := &FallbackClient{
 		HTTPClient: goodMirror.Client(),
 		Trust:      trust,
 		Mirrors:    []string{evilMirror.URL + "/index.json", goodMirror.URL + "/index.json"},
-		StageDir:   t.TempDir(),
+		StageDir:   stageDir,
 		ChunkStore: cs,
 		NowFn:      func() time.Time { return now },
 	}
@@ -158,6 +159,19 @@ func TestFallbackSilentWhenP2PHealthyAndRecoversDespiteCompromisedMirror(t *test
 	stagedRaw, err := os.ReadFile(resStage.StagedPath)
 	if err != nil || !bytes.Equal(stagedRaw, newBinary) {
 		t.Fatalf("staged binary mismatch: err=%v", err)
+	}
+	// SALP-L33: recovery staging shares the startup naming scheme, so
+	// LoadStagedUpdate reads exactly what CheckAndRecover wrote.
+	loaded, err := LoadStagedUpdate(stageDir)
+	if err != nil {
+		t.Fatalf("LoadStagedUpdate after recovery staging: %v", err)
+	}
+	if loaded.Sequence != resStage.Sequence || loaded.StagedPath != resStage.StagedPath {
+		t.Fatalf("loaded metadata = %+v vs %+v", loaded, resStage)
+	}
+	loadedRaw, err := os.ReadFile(loaded.StagedPath)
+	if err != nil || !bytes.Equal(loadedRaw, newBinary) {
+		t.Fatalf("loaded staged binary mismatch: err=%v", err)
 	}
 
 	// 4. Downgrade attempt (localSeq=19 > mirror seq=18) -> strictly rejected!
