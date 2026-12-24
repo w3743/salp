@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -113,9 +114,19 @@ func (t *TrustStore) RevokePublisher(key string) {
 
 // RevokeCert marks a specific certificate fingerprint as revoked.
 func (t *TrustStore) RevokeCert(cert []byte) {
-	sum := sha256.Sum256(cert)
 	t.mu.Lock()
+	sum := sha256.Sum256(cert)
 	t.revokedCerts[hex.EncodeToString(sum[:])] = struct{}{}
+	// SALP-L8: the same logical certificate re-encoded (key order or
+	// whitespace) hashes differently; also record its canonical form so
+	// verifiers can match either encoding.
+	var ac AdmissionCert
+	if err := json.Unmarshal(cert, &ac); err == nil {
+		if canon, err := json.Marshal(ac); err == nil {
+			csum := sha256.Sum256(canon)
+			t.revokedCerts[hex.EncodeToString(csum[:])] = struct{}{}
+		}
+	}
 	t.mu.Unlock()
 }
 
@@ -175,8 +186,26 @@ func (t *TrustStore) IsRevokedPublisher(pub []byte) bool {
 func (t *TrustStore) IsRevokedCert(cert []byte) bool {
 	sum := sha256.Sum256(cert)
 	t.mu.RLock()
-	_, ok := t.revokedCerts[hex.EncodeToString(sum[:])]
+	if _, ok := t.revokedCerts[hex.EncodeToString(sum[:])]; ok {
+		t.mu.RUnlock()
+		return true
+	}
+	var ac AdmissionCert
+	var canon []byte
+	if err := json.Unmarshal(cert, &ac); err == nil {
+		canon, err = json.Marshal(ac)
+		if err != nil {
+			canon = nil
+		}
+	}
 	t.mu.RUnlock()
+	if canon == nil {
+		return false
+	}
+	csum := sha256.Sum256(canon)
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	_, ok := t.revokedCerts[hex.EncodeToString(csum[:])]
 	return ok
 }
 
