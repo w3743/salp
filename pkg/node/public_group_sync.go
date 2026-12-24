@@ -1239,7 +1239,19 @@ func (d *Node) initPublicRosterLocked() {
 	})
 	d.publicRoster.setSelfCert(cert)
 	d.publicRoster.setSelfKey(d.ident)
-	d.publicRoster.setSelfPort(d.cfg.OverlayPort)
+	// The configured overlay port can be zero with the mux defaulting it
+	// internally; advertise the port the mux actually listens on.
+	selfPort := d.cfg.OverlayPort
+	if mux := d.activeMuxLocked(); mux != nil {
+		if addr := mux.ListenAddr(); addr != "" {
+			if host, portStr, err := net.SplitHostPort(addr); err == nil && host != "" {
+				if n, err := strconv.Atoi(portStr); err == nil && n > 0 {
+					selfPort = uint16(n)
+				}
+			}
+		}
+	}
+	d.publicRoster.setSelfPort(selfPort)
 	d.publicRoster.setRevokedFn(func(pid string) bool {
 		d.account.mu.Lock()
 		defer d.account.mu.Unlock()
