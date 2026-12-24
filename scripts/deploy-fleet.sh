@@ -54,4 +54,15 @@ deploy_vps() {
 deploy_local
 deploy_c3743
 deploy_vps
+
+# sha baseline automation (#93): record per-platform sha of the deployed binaries
+# and push baseline.json next to each node's health script so every health run
+# self-checks drift (no manual log-reading chore per deploy).
+win_sha="$(powershell -NoProfile -Command "(Get-FileHash C:\Users\S3743\AppData\Local\Salp\bin\salp.exe -Algorithm SHA256).Hash.Substring(0,12)" 2>/dev/null | tr -d '\r' || true)"
+linux_sha="$(ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us 'sha256sum /root/salp-test | cut -c1-12' 2>/dev/null | tr -d '\r' || true)"
+BASELINE="{\"version\":\"$V\",\"windows_sha\":\"$win_sha\",\"linux_sha\":\"$linux_sha\"}"
+printf '%s' "$BASELINE" > "/c/Users/S3743/AppData/Local/Salp/baseline.json"
+ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "cat > C:/Users/wangj/AppData/Local/Salp/baseline.json" <<< "$BASELINE"
+ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /root/salp-mesh-baseline.json" <<< "$BASELINE"
+echo "== baseline: windows=$win_sha linux=$linux_sha version=$V"
 echo "== deploy-fleet done"
