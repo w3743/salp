@@ -30,6 +30,13 @@ var ErrSlotCapacity = errors.New("mailbox capacity reached")
 // rate limit bounds what a stranger can fill).
 var ErrSlotRateLimited = errors.New("mailbox slot put rate limit exceeded")
 
+// ErrBlindSenderRateLimited reports a sender exceeding its per-window
+// blind-store put budget (SALP-M12 item 4).
+var ErrBlindSenderRateLimited = errors.New("mailbox blind sender rate limit exceeded")
+
+// defaultBlindSenderLimiter bounds blind-store puts per sender key.
+var defaultBlindSenderLimiter = newSlotPeerLimiter(time.Minute, 60)
+
 type SlotEnvelope struct {
 	EnvelopeID     string `json:"envelope_id"`
 	SlotID         string `json:"slot_id"`

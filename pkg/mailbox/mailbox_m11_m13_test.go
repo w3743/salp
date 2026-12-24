@@ -2,6 +2,7 @@ package mailbox
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -65,5 +66,46 @@ func TestMailboxM11M13Envelopes(t *testing.T) {
 	// M13: identical repeat stays idempotent.
 	if err := s.PutEnvelope(ctx, extend); err != nil {
 		t.Fatalf("idempotent repeat rejected: %v", err)
+	}
+}
+
+func TestBlindStoreSenderRateLimit(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := []byte("sender-key-material-32-bytes-long!")
+	recipient := []byte("recipient-key-material-32-bytes-x!")
+	exp := time.Now().Add(time.Hour).Unix()
+	for i := 0; i < 60; i++ {
+		env := BlindEnvelope{
+			EnvelopeID:      fmt.Sprintf("e-%03d", i),
+			ProtocolID:      "/p/x",
+			RecipientPubKey: recipient,
+			SenderPubKey:    sender,
+			Ciphertext:      []byte("ct"),
+			ExpireAt:        exp,
+		}
+		if err := s.PutEnvelope(ctx, env); err != nil {
+			t.Fatalf("put %d rejected: %v", i, err)
+		}
+	}
+	env := BlindEnvelope{
+		EnvelopeID:      "e-overflow",
+		ProtocolID:      "/p/x",
+		RecipientPubKey: recipient,
+		SenderPubKey:    sender,
+		Ciphertext:      []byte("ct"),
+		ExpireAt:        exp,
+	}
+	if err := s.PutEnvelope(ctx, env); err == nil {
+		t.Fatal("sender window exceeded but accepted")
+	}
+	// A different sender keeps its own budget.
+	env.SenderPubKey = []byte("other-sender-key-material-32-bytes!")
+	env.EnvelopeID = "e-other"
+	if err := s.PutEnvelope(ctx, env); err != nil {
+		t.Fatalf("second sender rejected: %v", err)
 	}
 }
