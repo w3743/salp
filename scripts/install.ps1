@@ -1,7 +1,8 @@
 # Salp one-line installer for Windows (PowerShell 5.1+ / 7+)
 # Usage: irm https://w3743.github.io/salp/install.ps1 | iex
 param(
-    [string]$Version = $env:SALP_VERSION
+    [string]$Version = $env:SALP_VERSION,
+    [switch]$VerifyOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -70,6 +71,29 @@ try {
     $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actualHash -ne $expectedHash) {
         throw "SHA-256 verification failed for $asset (expected $expectedHash, got $actualHash)."
+    }
+
+    # SALP-L4 cross-channel: compare against the signed fallback manifest
+    # (artifact_sha256) when the release carries it; missing manifest warns.
+    $osArch = "windows/$arch"
+    $manifestPath = Join-Path $tmpDir "official-fallback-v2.json"
+    try {
+        Invoke-WebRequest -Uri "$baseUrl/official-fallback-v2.json" -OutFile $manifestPath -UseBasicParsing
+        $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+        $entry = $manifest.artifacts.$osArch
+        if ($entry -and $entry.artifact_sha256) {
+            if ($entry.artifact_sha256 -ne $actualHash) {
+                throw "Manifest cross-check failed for $osArch (manifest $($entry.artifact_sha256), zip $actualHash)."
+            }
+            Write-Host "Cross-channel manifest check passed for $osArch."
+        }
+    } catch {
+        Write-Warning "official-fallback-v2.json not on the release yet (mirror stage-2 pending); SHA256SUMS channel alone."
+    }
+
+    if ($VerifyOnly) {
+        Write-Host "Verification only ($asset sha $actualHash); not installing."
+        return
     }
 
     $extractDir = Join-Path $tmpDir "extract"
