@@ -41,6 +41,8 @@ type Manager struct {
 	hostMailbox    *mailbox.Store
 	hostUI         func(ctx context.Context, requestID uint32, pluginID string, status int, body []byte) error
 	protocolOwners map[string]string
+	// casStore is the content-addressed write seam (SALP-I12).
+	casStore CASStore
 	// uiRequests maps an in-flight UI request to the plugin it was issued
 	// to, so a plugin cannot answer another plugin's request (SALP-L35).
 	uiRequests map[uint32]uiRequestRecord
@@ -280,6 +282,12 @@ func (m *Manager) startBuiltin(pluginID string) error {
 		if owner != "" {
 			rollback()
 			return fmt.Errorf("%w: protocol %q already owned by %q", ErrNamespaceViolation, protoID, owner)
+		}
+		// SALP-I12: a plugin protocol registration is a listen surface; the
+		// net:listen grant must cover the protocol id.
+		if err := m.guard.Authorize(pluginID, CapNetListen, protoID); err != nil {
+			rollback()
+			return err
 		}
 		if err := mux.RegisterProtocol(protoID, m.builtinProtocolHandler(pluginID)); err != nil {
 			rollback()
@@ -593,6 +601,35 @@ func (m *Manager) StopPlugin(ctx context.Context, pluginID string) error {
 	_ = m.builtin.ClosePlugin(pluginID)
 	_ = m.wasm.ClosePlugin(pluginID)
 	return nil
+}
+
+// CASStore is the content-addressed write seam a plugin CASPut flows through;
+// updater.ChunkStore satisfies it (SALP-I12 cas:rw enforcement).
+type CASStore interface {
+	Put(data []byte) (string, error)
+}
+
+// SetCASStore installs the content-addressed store used by CASPut.
+func (m *Manager) SetCASStore(cs CASStore) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.casStore = cs
+}
+
+// CASPut stores data through the installed CAS store after enforcing the
+// plugin's cas:rw grant over the content (SALP-I12).
+func (m *Manager) CASPut(pluginID string, data []byte) (string, error) {
+	m.mu.RLock()
+	cs := m.casStore
+	m.mu.RUnlock()
+	if cs == nil {
+		return "", errors.New("pluginhost: no CAS store configured")
+	}
+	sum := sha256.Sum256(data)
+	if err := m.guard.Authorize(pluginID, CapCASRW, strings.ToLower(hex.EncodeToString(sum[:]))); err != nil {
+		return "", err
+	}
+	return cs.Put(data)
 }
 
 // RevokeAndPurge stops and removes any plugin whose artifact hash matches

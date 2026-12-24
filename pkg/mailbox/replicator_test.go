@@ -56,7 +56,7 @@ func TestReplicatorPartialFailureContinuesAndReports(t *testing.T) {
 		{PeerID: "edge-v6", Role: routing.RoleEdgeRelay, IsIPv6: true},
 		{PeerID: "edge-v4", Role: routing.RoleEdgeRelay, IsIPv6: false},
 	}
-	err = r.Put(context.Background(), BlindEnvelope{
+	err = r.Put(context.Background(), BlindEnvelope{SenderPubKey: []byte("sender-1"),
 		EnvelopeID:      "env-partial-1",
 		ProtocolID:      "/p",
 		RecipientPubKey: []byte("r"),

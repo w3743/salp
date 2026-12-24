@@ -30,6 +30,10 @@ type BlindEnvelope struct {
 	ReplicaPeers    []string `json:"replica_peers,omitempty"`
 }
 
+// MaxReplicaPeers bounds the replica fan-out list of a blind envelope
+// (SALP-I10).
+const MaxReplicaPeers = 8
+
 // ErrNotFound is returned when an envelope does not exist.
 var ErrNotFound = errors.New("mailbox: envelope not found")
 
@@ -138,6 +142,14 @@ func (s *Store) PutEnvelope(ctx context.Context, env BlindEnvelope) error {
 	}
 	if env.EnvelopeID == "" || env.ProtocolID == "" || len(env.RecipientPubKey) == 0 || len(env.Ciphertext) == 0 {
 		return fmt.Errorf("%w: missing required field", ErrInvalid)
+	}
+	// SALP-I10: a blind sender must be identifiable and the replica fan-out
+	// bounded; unbounded sender/replica lists are fill vectors.
+	if len(env.SenderPubKey) == 0 {
+		return fmt.Errorf("%w: missing sender public key", ErrInvalid)
+	}
+	if len(env.ReplicaPeers) > MaxReplicaPeers {
+		return fmt.Errorf("%w: replica peers exceed %d", ErrInvalid, MaxReplicaPeers)
 	}
 	// SALP-M12 item 4: the blind mailbox has no ack, so a per-sender window
 	// is the fill-vector control for PutEnvelope.

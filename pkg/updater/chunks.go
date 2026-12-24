@@ -134,6 +134,11 @@ func (s *ChunkStore) Has(hash string) bool {
 }
 
 // Assemble concatenates chunks in the order given by hashes.
+// MaxAssembleTotalBytes caps the concatenated size of an assembled artifact
+// so repeated or oversized chunk lists cannot inflate memory unboundedly
+// (SALP-I11).
+const MaxAssembleTotalBytes = 64 << 20
+
 func (s *ChunkStore) Assemble(hashes []string) ([]byte, error) {
 	if len(hashes) == 0 {
 		return nil, errors.New("updater: no chunks to assemble")
@@ -143,6 +148,9 @@ func (s *ChunkStore) Assemble(hashes []string) ([]byte, error) {
 		chunk, err := s.Get(h)
 		if err != nil {
 			return nil, err
+		}
+		if len(out)+len(chunk) > MaxAssembleTotalBytes {
+			return nil, fmt.Errorf("updater: assembled total exceeds %d bytes", MaxAssembleTotalBytes)
 		}
 		out = append(out, chunk...)
 	}
