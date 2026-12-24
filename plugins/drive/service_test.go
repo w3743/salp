@@ -177,3 +177,22 @@ func TestDriveChunkQuotaEvictsOldest(t *testing.T) {
 		}
 	}
 }
+
+func TestDriveWireQuotaAndCrossGroupLabel(t *testing.T) {
+	svc := NewService(nil)
+	svc.SetStorageQuota(24)
+	big := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("z"), 32))
+	if resp := svc.handleWire(driveWireRequest{Op: "put_chunk", Data64: big}); resp["ok"] != false {
+		t.Fatalf("oversized wire chunk accepted: %v", resp)
+	}
+	small := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("y"), 16))
+	if resp := svc.handleWire(driveWireRequest{Op: "put_chunk", Data64: small}); resp["ok"] != true {
+		t.Fatalf("in-budget wire chunk rejected: %v", resp)
+	}
+	if resp := svc.handleWire(driveWireRequest{Op: "list"}); resp["cross_group"] != true {
+		t.Fatalf("unscoped list missing cross_group label: %v", resp)
+	}
+	if resp := svc.handleWire(driveWireRequest{Op: "list", GroupID: "g1"}); resp["cross_group"] != nil {
+		t.Fatalf("scoped list labeled cross-group: %v", resp)
+	}
+}
