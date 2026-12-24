@@ -1251,6 +1251,12 @@ func (d *Node) initPublicRosterLocked() {
 			}
 		}
 	}
+	log.Printf("SALPDEBUG roster selfPort=%d cfgOverlay=%d listenAddr=%q", selfPort, d.cfg.OverlayPort, func() string {
+		if mux := d.activeMuxLocked(); mux != nil {
+			return mux.ListenAddr()
+		}
+		return ""
+	}())
 	d.publicRoster.setSelfPort(selfPort)
 	d.publicRoster.setRevokedFn(func(pid string) bool {
 		d.account.mu.Lock()
