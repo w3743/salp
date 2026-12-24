@@ -119,6 +119,17 @@ func (d *LANDiscovery) Close() error {
 	return err
 }
 
+// unspecifiedBeaconAddr reports whether a beacon address string binds only to
+// unspecified hosts (0.0.0.0 / ::), which carry no reachable endpoint.
+func unspecifiedBeaconAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsUnspecified()
+}
+
 func (d *LANDiscovery) listenLoop(ctx context.Context) {
 	buf := make([]byte, 4096)
 	for {
@@ -148,7 +159,9 @@ func (d *LANDiscovery) listenLoop(ctx context.Context) {
 			continue
 		}
 		addr := b.ListenAddr
-		if addr == "" {
+		// SALP-L20: an unspecified beacon address carries no usable endpoint;
+		// fall back to the observed source like the empty case.
+		if addr == "" || unspecifiedBeaconAddr(addr) {
 			addr = from.String()
 		}
 		d.mu.Lock()

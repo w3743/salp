@@ -20,7 +20,7 @@ func TestGossipPeersHandleConnMergesAndReplies(t *testing.T) {
 	defer server.Close()
 	defer client.Close()
 	done := make(chan error, 1)
-	go func() { done <- b.HandleConn(context.Background(), server) }()
+	go func() { done <- b.HandleConn(context.Background(), server, "") }()
 	if _, err := client.Write(reply); err != nil {
 		t.Fatal(err)
 	}

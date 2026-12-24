@@ -312,7 +312,7 @@ func (d *Node) startPrivateNetworkFull(n privateNetwork) (*transport.Mux, *priva
 	}
 	m := transport.NewStreamMux(d.fabric, port, cert, verify)
 	if err = m.RegisterProtocol(transport.ProbeProtocolID, func(_ context.Context, s transport.Stream) error {
-		return transport.ServeProbeStream(priv, s)
+		return transport.ServeProbeStream(priv, s, false)
 	}); err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -552,7 +552,7 @@ func (d *Node) probeLinkWith(ctx context.Context, n *privateNetwork, mux *transp
 		return map[string]any{"connected": false, "stage": "invalid_identity"}
 	}
 	defer clear(priv)
-	res, err := transport.PingDropPeer(ctx, stream, priv, seedPub[:])
+	res, err := transport.PingDropPeer(ctx, stream, priv, seedPub[:], false)
 	if err != nil {
 		log.Printf("SALPDEBUG probe signed ping: %v", err)
 		return map[string]any{"connected": false, "stage": "signed_probe"}

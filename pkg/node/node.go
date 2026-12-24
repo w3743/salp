@@ -422,7 +422,7 @@ func New(cfg Config) (*Node, error) {
 		}
 		if priv, err := ident.PrivateKey(); err == nil {
 			_ = m.mux.RegisterProtocol(transport.ProbeProtocolID, func(ctx context.Context, stream transport.Stream) error {
-				return transport.ServeProbeStream(priv, stream)
+				return transport.ServeProbeStream(priv, stream, false)
 			})
 		}
 		if tsvc, err := m.buildOverlayTunnelService(m.mux, cfg.NetworkName, trust); err != nil {

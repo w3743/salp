@@ -123,9 +123,9 @@ func TestPingDropPeerAndProbeServer(t *testing.T) {
 	defer server.Close()
 	defer client.Close()
 	go func() {
-		_ = ServeProbeStream(peerPriv, &streamConn{Conn: server, protocolID: ProbeProtocolID, peerID: "me"})
+		_ = ServeProbeStream(peerPriv, &streamConn{Conn: server, protocolID: ProbeProtocolID, peerID: "me"}, true)
 	}()
-	res, err := PingDropPeer(context.Background(), client, priv, peerPub)
+	res, err := PingDropPeer(context.Background(), client, priv, peerPub, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,8 +137,8 @@ func TestPingDropPeerAndProbeServer(t *testing.T) {
 	server2, client2 := net.Pipe()
 	defer server2.Close()
 	defer client2.Close()
-	go func() { _ = ServeProbeStream(peerPriv, &streamConn{Conn: server2}) }()
-	if _, err := PingDropPeer(context.Background(), client2, priv, otherPub); err == nil {
+	go func() { _ = ServeProbeStream(peerPriv, &streamConn{Conn: server2}, true) }()
+	if _, err := PingDropPeer(context.Background(), client2, priv, otherPub, true); err == nil {
 		t.Fatal("expected key mismatch rejection")
 	}
 	_ = pub
@@ -154,7 +154,7 @@ func TestProbePeerLatencyConfiguration(t *testing.T) {
 	}
 	defer m.Close()
 	if err := m.RegisterProtocol(ProbeProtocolID, func(ctx context.Context, s Stream) error {
-		return ServeProbeStream(priv, s)
+		return ServeProbeStream(priv, s, true)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestProbePeerLatencyConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stream.Close()
-	if _, err = PingDropPeer(t.Context(), stream, wrongPriv, peerPub); err == nil {
+	if _, err = PingDropPeer(t.Context(), stream, wrongPriv, peerPub, false); err == nil {
 		t.Fatal("accepted a probe signer different from the TLS member")
 	}
 }

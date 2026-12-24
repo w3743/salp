@@ -168,7 +168,7 @@ func TestSharedFabricPrivateMembership(t *testing.T) {
 			attempt, stop := context.WithTimeout(wait, 2*time.Second)
 			stream, err := d.activeMux().OpenStream(attempt, target, transport.ProbeProtocolID)
 			if err == nil {
-				_, err = transport.PingDropPeer(attempt, stream, priv, ownerKey)
+				_, err = transport.PingDropPeer(attempt, stream, priv, ownerKey, false)
 				_ = stream.Close()
 			}
 			stop()
