@@ -41,8 +41,9 @@ jobs:
         # reflect panic seen once on a windows push run) without masking a
         # real regression: the retry must fail too.
         run: |
-          go test -count=1 -timeout 300s -p 1 ./...
-          if [ $? -ne 0 ]; then
+          # `if !` keeps the retry alive under GitHub's default `bash -e`:
+          # a bare failing line would abort the script before the check.
+          if ! go test -count=1 -timeout 300s -p 1 ./...; then
             echo "verify failed; retrying once"
             sleep 5
             go test -count=1 -timeout 300s -p 1 ./...

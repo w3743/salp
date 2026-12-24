@@ -103,3 +103,24 @@ func TestAccountStoreMergeRemoteRevocations(t *testing.T) {
 		t.Fatal("revoked peer not gated after propagation")
 	}
 }
+
+func TestDedupRevocationsKeepsNewestPerPeer(t *testing.T) {
+	// Disk files written by older binaries can carry duplicate records for
+	// one PeerID; the invariant is at most one record per peer, newest seq.
+	s := &accountStore{revocations: []identity.DeviceRevocation{
+		{PeerID: "a", Seq: 5},
+		{PeerID: "a", Seq: 5},
+		{PeerID: "b", Seq: 2},
+		{PeerID: "a", Seq: 3},
+	}}
+	s.dedupRevocationsLocked()
+	if len(s.revocations) != 2 {
+		t.Fatalf("expected 2 records after dedup, got %+v", s.revocations)
+	}
+	if s.revocations[0].PeerID != "a" || s.revocations[0].Seq != 5 {
+		t.Fatalf("wrong record 0: %+v", s.revocations[0])
+	}
+	if s.revocations[1].PeerID != "b" || s.revocations[1].Seq != 2 {
+		t.Fatalf("wrong record 1: %+v", s.revocations[1])
+	}
+}
