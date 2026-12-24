@@ -201,6 +201,22 @@ func (r *publicRoster) setRevocationPropagation(sender func() []identity.DeviceR
 	r.mu.Unlock()
 }
 
+// publicPeerEndpoints returns peer-id@fabric-address pins for trusted roster
+// entries so on-demand dialers (drive) can reach members before any mux
+// stream exists (SALP #107 follow-up fleet acceptance).
+func (r *publicRoster) publicPeerEndpoints() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, e := range r.peers {
+		if !e.Trusted || e.FabricIPv4 == "" {
+			continue
+		}
+		out = append(out, e.PeerID+"@"+e.FabricIPv4)
+	}
+	return out
+}
+
 // applyRemoteRevocations hands received records to the account store when a
 // consumer is wired.
 func (r *publicRoster) applyRemoteRevocations(recs []identity.DeviceRevocation) {
