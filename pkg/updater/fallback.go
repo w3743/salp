@@ -472,8 +472,22 @@ func (c *FallbackClient) CheckAndRecover(ctx context.Context, p2pHealthy bool, f
 			if err := os.MkdirAll(c.StageDir, 0o700); err != nil {
 				return nil, err
 			}
-			stagedPath = filepath.Join(c.StageDir, fmt.Sprintf("salp-core-seq-%d.bin", bundle.Sequence))
+			// SALP-L33: recovery staging shares the startup naming scheme
+			// (hash-suffixed binary plus staged.json) so LoadStagedUpdate can
+			// read what CheckAndRecover wrote.
+			stagedPath = stagedBinaryPath(c.StageDir, bundle.Sequence, selected.ArtifactSHA256)
 			if err := atomicWriteFallbackArtifact(stagedPath, artifact); err != nil {
+				return nil, err
+			}
+			if err := writeStagedMetadata(c.StageDir, StagedUpdate{
+				CoreVersion:    bundle.CoreVersion,
+				Sequence:       bundle.Sequence,
+				ArtifactSHA256: selected.ArtifactSHA256,
+				ArtifactSize:   uint64(len(artifact)),
+				StagedPath:     stagedPath,
+				MirrorUsed:     mirrorURL,
+				StagedAtUnix:   time.Now().Unix(),
+			}); err != nil {
 				return nil, err
 			}
 		}
