@@ -107,11 +107,14 @@ type publicGroupFrame struct {
 // publicRoster tracks devices known to be present in the shared public group.
 // It is intentionally separate from private membership and authorization state.
 type publicRoster struct {
-	mu               sync.Mutex
-	selfID           string
-	selfIPv4         string
-	selfCert         *identity.DeviceCert
-	selfKey          *identity.NodeIdentity
+	mu       sync.Mutex
+	selfID   string
+	selfIPv4 string
+	selfCert *identity.DeviceCert
+	selfKey  *identity.NodeIdentity
+	// revokedFn gates account ids on revocation (SALP-M8); nil means no
+	// revocation knowledge (legacy/standalone rosters).
+	revokedFn        func(string) bool
 	port             uint16
 	peers            map[string]publicPeerEntry
 	onChange         func(members []string)
@@ -165,6 +168,13 @@ func (r *publicRoster) setSelfKey(ident *identity.NodeIdentity) {
 	r.mu.Unlock()
 }
 
+// setRevokedFn wires the account revocation gate (SALP-M8).
+func (r *publicRoster) setRevokedFn(fn func(string) bool) {
+	r.mu.Lock()
+	r.revokedFn = fn
+	r.mu.Unlock()
+}
+
 const publicFrameSigDomain = "salp-public-frame-v1\x00"
 
 // signPublicFrame signs v (a copy whose Sig field is zeroed) under the frame
@@ -209,11 +219,15 @@ func verifyPublicFrameSig(senderPubB64, sigB64 string, v any, peerID string) boo
 	return ed25519.Verify(ed25519.PublicKey(pub), append([]byte(publicFrameSigDomain), raw...), sig)
 }
 
-func verifiedAccountID(peerID string, cert *identity.DeviceCert, now time.Time) (string, *identity.DeviceCert) {
+func verifiedAccountID(peerID string, cert *identity.DeviceCert, now time.Time, revoked func(string) bool) (string, *identity.DeviceCert) {
 	if cert == nil || cert.PeerID != peerID {
 		return "", nil
 	}
 	if err := identity.VerifyDeviceCert(cert, nil, now); err != nil {
+		return "", nil
+	}
+	// SALP-M8 read side: a revoked device cert stops carrying its account id.
+	if revoked != nil && revoked(cert.PeerID) {
 		return "", nil
 	}
 	c := *cert
@@ -262,7 +276,7 @@ func (r *publicRoster) mergeEntries(now time.Time, entries ...publicPeerEntry) (
 			}
 		}
 		lanStr := strings.TrimSpace(e.LANAddr)
-		accID, cert := verifiedAccountID(id, e.DeviceCert, now)
+		accID, cert := verifiedAccountID(id, e.DeviceCert, now, r.revokedFn)
 		prev, exists := r.peers[id]
 		if !exists {
 			if len(r.peers) >= publicGroupMaxPeers {
@@ -368,7 +382,7 @@ func (r *publicRoster) snapshot(now time.Time) []publicPeerSnapshot {
 func (r *publicRoster) buildLANBeacon(now time.Time) publicLANBeacon {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	accID, cert := verifiedAccountID(r.selfID, r.selfCert, now)
+	accID, cert := verifiedAccountID(r.selfID, r.selfCert, now, r.revokedFn)
 	beacon := publicLANBeacon{
 		Kind:       publicGroupLANKind,
 		PeerID:     r.selfID,
@@ -419,7 +433,7 @@ func (r *publicRoster) buildFrame(now time.Time) publicGroupFrame {
 	nowUnix := now.Unix()
 	list := make([]publicPeerEntry, 0, len(r.peers)+1)
 	if r.selfID != "" {
-		accID, cert := verifiedAccountID(r.selfID, r.selfCert, now)
+		accID, cert := verifiedAccountID(r.selfID, r.selfCert, now, r.revokedFn)
 		list = append(list, publicPeerEntry{
 			PeerID:     r.selfID,
 			FabricIPv4: r.selfIPv4,
@@ -433,7 +447,7 @@ func (r *publicRoster) buildFrame(now time.Time) publicGroupFrame {
 			list = append(list, e)
 		}
 	}
-	accID, cert := verifiedAccountID(r.selfID, r.selfCert, now)
+	accID, cert := verifiedAccountID(r.selfID, r.selfCert, now, r.revokedFn)
 	frame := publicGroupFrame{
 		Kind:       publicGroupGossipKind,
 		PeerID:     r.selfID,
@@ -466,7 +480,7 @@ func (r *publicRoster) buildFrameFor(now time.Time, full bool) publicGroupFrame 
 	nowUnix := now.Unix()
 	var list []publicPeerEntry
 	if r.selfID != "" {
-		accID, cert := verifiedAccountID(r.selfID, r.selfCert, now)
+		accID, cert := verifiedAccountID(r.selfID, r.selfCert, now, r.revokedFn)
 		list = append(list, publicPeerEntry{
 			PeerID:     r.selfID,
 			FabricIPv4: r.selfIPv4,
@@ -1130,6 +1144,11 @@ func (d *Node) initPublicRosterLocked() {
 	})
 	d.publicRoster.setSelfCert(cert)
 	d.publicRoster.setSelfKey(d.ident)
+	d.publicRoster.setRevokedFn(func(pid string) bool {
+		d.account.mu.Lock()
+		defer d.account.mu.Unlock()
+		return d.account.isRevokedDeviceLocked(pid)
+	})
 	d.publicRoster.setUpdateHandler(d.servePeerUpdateFrame)
 	d.publicRoster.setChatHandler(d.handlePublicGroupChatFrame)
 	d.publicRoster.setVoiceRoomFrameHandler(d.handleVoiceRoomFrame)
