@@ -132,7 +132,7 @@ func randomNonce() (string, error) {
 // PingDropPeer performs one signed PING2 latency probe over conn. If
 // expectedPeerPub is non-nil the response signer must match it. The measured
 // latency is the local round-trip time of the probe exchange.
-func PingDropPeer(ctx context.Context, conn net.Conn, priv ed25519.PrivateKey, expectedPeerPub ed25519.PublicKey) (ProbeResult, error) {
+func PingDropPeer(ctx context.Context, conn net.Conn, priv ed25519.PrivateKey, expectedPeerPub ed25519.PublicKey, allowStandalone bool) (ProbeResult, error) {
 	if conn == nil {
 		return ProbeResult{}, errors.New("transport: nil probe connection")
 	}
@@ -142,6 +142,12 @@ func PingDropPeer(ctx context.Context, conn net.Conn, priv ed25519.PrivateKey, e
 	binding, err := probeChannel(conn)
 	if err != nil {
 		return ProbeResult{}, err
+	}
+	// SALP-L18: an unbound (plaintext net.Conn) probe silently degrades to the
+	// legacy signing message; production callers go through mux/TLS and pass
+	// allowStandalone=false so a future direct-Conn caller fails closed.
+	if len(binding) == 0 && !allowStandalone {
+		return ProbeResult{}, errors.New("transport: probe channel binding required (fail-closed); allowStandalone=true for direct net.Conn callers")
 	}
 	defer clear(binding)
 	nonce, err := randomNonce()
@@ -263,7 +269,7 @@ func ProbePeerLatency(ctx context.Context, peerID string) (ProbeResult, error) {
 			return ProbeResult{}, err
 		}
 	}
-	res, err := PingDropPeer(ctx, stream, priv, expected)
+	res, err := PingDropPeer(ctx, stream, priv, expected, false)
 	if err != nil {
 		return ProbeResult{}, err
 	}
@@ -272,13 +278,16 @@ func ProbePeerLatency(ctx context.Context, peerID string) (ProbeResult, error) {
 }
 
 // ServeProbeStream answers signed PING2 requests on an inbound probe stream.
-func ServeProbeStream(priv ed25519.PrivateKey, stream Stream) error {
+func ServeProbeStream(priv ed25519.PrivateKey, stream Stream, allowStandalone bool) error {
 	if len(priv) != ed25519.PrivateKeySize {
 		return errors.New("transport: invalid probe signing key")
 	}
 	binding, err := probeChannel(stream)
 	if err != nil {
 		return err
+	}
+	if len(binding) == 0 && !allowStandalone {
+		return errors.New("transport: probe channel binding required (fail-closed); allowStandalone=true for direct net.Conn callers")
 	}
 	defer clear(binding)
 	signPub := base64.RawURLEncoding.EncodeToString(priv.Public().(ed25519.PublicKey))

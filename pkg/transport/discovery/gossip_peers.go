@@ -104,7 +104,11 @@ func (g *GossipPeers) Message() ([]byte, error) {
 // HandleConn reads one gossip frame from conn, merges it, and replies with
 // the local peer set. Anti-replay is enforced by dropping identical frames
 // from the same peer within a short window.
-func (g *GossipPeers) HandleConn(ctx context.Context, conn net.Conn) error {
+// HandleConn reads one gossip frame from conn, merges it, and replies with
+// the local peer set. authenticatedPeerID, when non-empty, is the identity
+// the transport already verified for this connection; a self-reported peer id
+// that disagrees is overridden with it (SALP-L21).
+func (g *GossipPeers) HandleConn(ctx context.Context, conn net.Conn, authenticatedPeerID string) error {
 	if conn == nil {
 		return errors.New("discovery: nil gossip connection")
 	}
@@ -118,6 +122,9 @@ func (g *GossipPeers) HandleConn(ctx context.Context, conn net.Conn) error {
 	if err := json.Unmarshal(line, &msg); err != nil {
 		return err
 	}
+	if authenticatedPeerID != "" && msg.PeerID != authenticatedPeerID {
+		msg.PeerID = authenticatedPeerID
+	}
 	if msg.PeerID == "" || msg.PeerID == g.self {
 		return errors.New("discovery: invalid gossip sender")
 	}
@@ -128,6 +135,14 @@ func (g *GossipPeers) HandleConn(ctx context.Context, conn net.Conn) error {
 		return nil
 	}
 	g.seenMsg[msg.PeerID] = now
+	// SALP-L21: bound the anti-replay table; prune entries outside a minute.
+	if len(g.seenMsg) > 1024 {
+		for k, v := range g.seenMsg {
+			if now-v > 60 {
+				delete(g.seenMsg, k)
+			}
+		}
+	}
 	g.mu.Unlock()
 	g.Merge(msg.Peers)
 	reply, err := g.Message()

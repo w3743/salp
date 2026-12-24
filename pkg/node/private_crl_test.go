@@ -233,7 +233,7 @@ func TestPrivateCRLOwnerAPISyncAndEnforcement(t *testing.T) {
 			return err
 		}
 		defer s.Close()
-		_, err = transport.PingDropPeer(ctx, s, private, pub)
+		_, err = transport.PingDropPeer(ctx, s, private, pub, false)
 		return err
 	}
 	if err := probe(victim, healthy); err != nil {
