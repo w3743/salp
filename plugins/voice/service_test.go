@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -574,5 +576,33 @@ func TestVoiceNonceDupDoesNotConsumeSeq(t *testing.T) {
 	}
 	if _, err := svc.IngestFrame(mk(8, "n2")); err != nil {
 		t.Fatalf("legit frame at same seq rejected after nonce dup: %v", err)
+	}
+}
+
+func TestVoiceRoomPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "voice-rooms.json")
+	t.Setenv("SALP_VOICE_ROOMS_FILE", path)
+	svc1 := NewService("self-a", "A", func(groupID string, epoch uint64) ([]byte, bool) {
+		return []byte("0123456789abcdef0123456789abcdef"), true
+	})
+	svc1.Join("room-1", "pub-a", "A", "owner")
+	svc1.Join("room-1", "pub-b", "B", "member")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("rooms file not written: %v", err)
+	}
+	svc2 := NewService("self-a", "A", func(groupID string, epoch uint64) ([]byte, bool) {
+		return []byte("0123456789abcdef0123456789abcdef"), true
+	})
+	v := svc2.RoomView("room-1")
+	if v.GroupID != "room-1" || len(v.Participants) != 2 {
+		t.Fatalf("rooms did not survive restart: %+v", v)
+	}
+	svc2.Leave("room-1", "pub-a")
+	svc2.Leave("room-1", "pub-b")
+	svc3 := NewService("self-a", "A", func(groupID string, epoch uint64) ([]byte, bool) {
+		return []byte("0123456789abcdef0123456789abcdef"), true
+	})
+	if v := svc3.RoomView("room-1"); len(v.Participants) != 0 {
+		t.Fatalf("empty room deletion not persisted: %+v", v)
 	}
 }

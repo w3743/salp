@@ -109,11 +109,86 @@ func (s *Service) SetRoomStateSink(fn func(groupID string, view VoiceRoomView)) 
 
 // NewService creates a voice plugin service.
 func NewService(selfPub, selfAlias string, resolver RoomKeyResolver) *Service {
-	return &Service{
+	s := &Service{
 		rooms:       make(map[string]*voiceRoom),
 		keyResolver: resolver,
 		selfPub:     selfPub,
 		selfAlias:   selfAlias,
+	}
+	s.loadRooms()
+	return s
+}
+
+// persistedSenderSeq is the JSON shape of the per-sender replay state.
+type persistedSenderSeq struct {
+	Epoch uint64 `json:"epoch"`
+	Seq   uint64 `json:"seq"`
+}
+
+type persistedRoom struct {
+	Participants map[string]VoiceParticipant   `json:"participants"`
+	LatestSeq    uint64                        `json:"latest_seq"`
+	SenderSeq    map[string]persistedSenderSeq `json:"sender_seq"`
+}
+
+// saveRooms persists membership state to SALP_VOICE_ROOMS_FILE so rooms survive
+// restarts (they were memory-only; the 6:52 fleet restart lost them).
+func (s *Service) saveRooms() {
+	path := os.Getenv("SALP_VOICE_ROOMS_FILE")
+	if path == "" {
+		return
+	}
+	s.mu.Lock()
+	out := make(map[string]persistedRoom, len(s.rooms))
+	for id, rm := range s.rooms {
+		pr := persistedRoom{
+			Participants: rm.participants,
+			LatestSeq:    rm.latestSeq,
+			SenderSeq:    make(map[string]persistedSenderSeq, len(rm.senderSeq)),
+		}
+		for k, v := range rm.senderSeq {
+			pr.SenderSeq[k] = persistedSenderSeq{Epoch: v.epoch, Seq: v.seq}
+		}
+		out[id] = pr
+	}
+	s.mu.Unlock()
+	data, err := json.MarshalIndent(out, "", " ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path, data, 0o600)
+}
+
+func (s *Service) loadRooms() {
+	path := os.Getenv("SALP_VOICE_ROOMS_FILE")
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var out map[string]persistedRoom
+	if err := json.Unmarshal(data, &out); err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, pr := range out {
+		rm := &voiceRoom{
+			groupID:      id,
+			participants: pr.Participants,
+			latestSeq:    pr.LatestSeq,
+			senderSeq:    make(map[string]senderSeqState, len(pr.SenderSeq)),
+			seenNonces:   make(map[string]struct{}),
+		}
+		if rm.participants == nil {
+			rm.participants = make(map[string]VoiceParticipant)
+		}
+		for k, v := range pr.SenderSeq {
+			rm.senderSeq[k] = senderSeqState{epoch: v.Epoch, seq: v.Seq}
+		}
+		s.rooms[id] = rm
 	}
 }
 
@@ -145,6 +220,7 @@ func (s *Service) Join(groupID, signPub, alias, role string) VoiceRoomView {
 	if sink != nil {
 		sink(groupID, view)
 	}
+	s.saveRooms()
 	return view
 }
 
@@ -167,6 +243,7 @@ func (s *Service) Leave(groupID, signPub string) VoiceRoomView {
 		if sink != nil {
 			sink(groupID, empty)
 		}
+		s.saveRooms()
 		return empty
 	}
 	view := s.roomViewLocked(rm)
@@ -175,6 +252,7 @@ func (s *Service) Leave(groupID, signPub string) VoiceRoomView {
 	if sink != nil {
 		sink(groupID, view)
 	}
+	s.saveRooms()
 	return view
 }
 
@@ -207,6 +285,7 @@ func (s *Service) SetMute(groupID, actorRole, targetPub string, muted, serverMut
 	if sink != nil {
 		sink(groupID, view)
 	}
+	s.saveRooms()
 	return nil
 }
 
