@@ -4,6 +4,7 @@ package pluginhost
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os/user"
 	"strings"
@@ -20,10 +21,13 @@ func pipePath(endpoint string) string {
 
 func listenIPC(endpoint string) (net.Listener, error) {
 	cfg := &winio.PipeConfig{}
-	// Restrict the pipe to the current user's SID when it can be resolved.
-	if u, err := user.Current(); err == nil && u.Uid != "" {
-		cfg.SecurityDescriptor = "D:P(A;;GA;;;" + u.Uid + ")"
+	// SALP-L34: fail closed when the current user cannot be resolved, rather
+	// than falling back to the winio default SD (SYSTEM+Administrators).
+	u, err := user.Current()
+	if err != nil || u.Uid == "" {
+		return nil, fmt.Errorf("pluginhost: cannot resolve current user for pipe SD: %w", err)
 	}
+	cfg.SecurityDescriptor = "D:P(A;;GA;;;" + u.Uid + ")"
 	return winio.ListenPipe(pipePath(endpoint), cfg)
 }
 

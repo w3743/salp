@@ -2,14 +2,66 @@ package pluginhost
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
+
+// GenerateIPCToken returns a ≥128-bit random startup token (SALP-L34).
+// Wiring layers pass it to the plugin through fd inheritance or a 0600 file
+// (WriteIPCTokenFile), never through argv or env.
+func GenerateIPCToken() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+// WriteIPCTokenFile atomically writes the token to path with 0600
+// permissions so a non-owner cannot read the startup secret (SALP-L34).
+func WriteIPCTokenFile(path, token string) error {
+	if path == "" || token == "" {
+		return errors.New("pluginhost: token file path and token are required")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".token-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.WriteString(token); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
 
 // IPCHandler serves a plugin connection after successful token authentication.
 type IPCHandler func(ctx context.Context, conn net.Conn) error
