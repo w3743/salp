@@ -531,8 +531,23 @@ func TestVerifyEnrollmentServiceGrantAndJoinInvite(t *testing.T) {
 		ExpiresAt:      now + 3600,
 		IssuerRootPub:  root.pubs[0],
 	})
-	if err := VerifyEnrollmentServiceGrant(net, esg, RevocationState{}, now, DefaultClockSkewSeconds); err != nil {
+	revList := signSyntheticRevList(root, []int{0}, AdminRevocationList{
+		Version:       AdminRevocationVersion,
+		NetworkID:     root.netID,
+		RevocationSeq: 1,
+		UpdatedAt:     now - 30,
+		ExpiresAt:     now + 3600,
+	})
+	synced := RevocationState{Status: RevocationStatusSynced, KnownMinSeq: 1, List: &revList}
+	if err := VerifyEnrollmentServiceGrant(net, esg, synced, now, DefaultClockSkewSeconds); err != nil {
 		t.Fatalf("valid enrollment service grant failed: %v", err)
+	}
+	// SALP-M9 fail-closed: unknown and stale revocation state reject issuance.
+	if err := VerifyEnrollmentServiceGrant(net, esg, RevocationState{Status: RevocationStatusUnknown}, now, DefaultClockSkewSeconds); err == nil {
+		t.Fatal("expected unknown revocation state to fail closed")
+	}
+	if err := VerifyEnrollmentServiceGrant(net, esg, RevocationState{Status: RevocationStatusStale, List: &revList}, now, DefaultClockSkewSeconds); err == nil {
+		t.Fatal("expected stale revocation state to fail closed")
 	}
 	// Escalated enrollment service grants must be rejected
 	for _, mutate := range []func(*EnrollmentServiceGrant){
@@ -544,7 +559,7 @@ func TestVerifyEnrollmentServiceGrantAndJoinInvite(t *testing.T) {
 		bad := esg
 		mutate(&bad)
 		bad = signESG(bad)
-		if err := VerifyEnrollmentServiceGrant(net, bad, RevocationState{}, now, DefaultClockSkewSeconds); err == nil {
+		if err := VerifyEnrollmentServiceGrant(net, bad, synced, now, DefaultClockSkewSeconds); err == nil {
 			t.Fatalf("expected escalated enrollment service grant to fail: %+v", bad)
 		}
 	}
