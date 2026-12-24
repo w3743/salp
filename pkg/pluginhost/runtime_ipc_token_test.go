@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// SALP-L34: the token channel and 0600 file gate of the dormant IPC runtime.
 func TestIPCTokenHelpers(t *testing.T) {
 	dir := t.TempDir()
 	t1, err := GenerateIPCToken()
