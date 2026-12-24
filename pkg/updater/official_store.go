@@ -80,6 +80,13 @@ func (s *OfficialIndexStore) Apply(e *pb.OfficialIndexEntry, now time.Time) erro
 	if e.GetSequence() != 0 && s.seq != 0 && e.GetSequence() < s.seq {
 		return fmt.Errorf("%w: sequence rollback %d < %d", ErrReplay, e.GetSequence(), s.seq)
 	}
+	// SALP-L28: sequence 0 is floor-only — once a sequenced entry is applied
+	// it never overwrites Current() (and is not persisted), so an unsigned-
+	// order seq=0 gossip entry cannot downgrade the anti-downgrade floor.
+	if e.GetSequence() == 0 && s.seq > 0 {
+		ApplyOfficialRevocations(e, s.trust)
+		return nil
+	}
 	if s.path != "" {
 		raw, err := protojson.Marshal(e)
 		if err != nil {
