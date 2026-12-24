@@ -302,6 +302,9 @@ func New(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	// SALP-L29 point 2: the community index supplies the original publisher
+	// for revocation records that do not declare it.
+	revocationStore.SetOriginalPublisherLookup(communityStore.PublisherOf)
 	slotStore, err := updater.OpenPluginSlotStore(filepath.Join(cfg.DataDir, "slots"))
 	if err != nil {
 		return nil, err

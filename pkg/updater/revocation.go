@@ -153,6 +153,18 @@ type RevocationStore struct {
 	trust   *identity.TrustStore
 	records map[string]*PublisherRevocation
 	order   []string
+	// originalPublisherLookup supplies the publisher that shipped an artifact
+	// from the local community index when a record does not declare it
+	// (SALP-L29 point 2); nil when no community index is present.
+	originalPublisherLookup func(pluginID, hash string) ([]byte, bool)
+}
+
+// SetOriginalPublisherLookup wires the community-index publisher lookup used
+// to enforce the cross-publisher rule on legacy records.
+func (s *RevocationStore) SetOriginalPublisherLookup(fn func(pluginID, hash string) ([]byte, bool)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.originalPublisherLookup = fn
 }
 
 // RevocationProtocolID is the gossip stream protocol used to broadcast
@@ -283,6 +295,32 @@ func (s *RevocationStore) Add(rec *PublisherRevocation, now time.Time) error {
 		return err
 	}
 	rec.ArtifactSHA256 = strings.ToLower(strings.TrimSpace(rec.ArtifactSHA256))
+	// SALP-L29 point 2: the local community index supplies the original
+	// publisher for records that do not declare it; a signer other than that
+	// publisher still requires the official-root co-signature.
+	if s.originalPublisherLookup != nil {
+		orig := rec.OriginalPublisherPubkey
+		if len(orig) == 0 {
+			if looked, ok := s.originalPublisherLookup(rec.PluginID, rec.ArtifactSHA256); ok && len(looked) > 0 {
+				orig = looked
+			}
+		}
+		if len(orig) > 0 && !bytes.Equal(orig, rec.PublisherPubkey) {
+			cosigned := false
+			payload, cerr := canonicalRevocationBytes(rec)
+			if cerr == nil {
+				for _, root := range s.trust.Roots() {
+					if len(rec.RootSignature) == ed25519.SignatureSize && ed25519.Verify(root, payload, rec.RootSignature) {
+						cosigned = true
+						break
+					}
+				}
+			}
+			if !cosigned {
+				return fmt.Errorf("%w: cross-publisher revocation requires root co-signature", ErrInvalidIndex)
+			}
+		}
+	}
 	key := revocationKey(rec)
 	s.mu.Lock()
 	defer s.mu.Unlock()

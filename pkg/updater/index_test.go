@@ -344,3 +344,122 @@ func TestSeqZeroIndexIsFloorOnly(t *testing.T) {
 	// (dir captured via a fresh store would reload; reopen through the same
 	// store's path is exercised by the persistence test above.)
 }
+
+func TestCommunityGuardPerPublisherHashRegistry(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := identity.NewTrustStore(rootPub)
+	identA, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubA, _ := identA.PublicKey()
+	privA, _ := identA.PrivateKey()
+	identB, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB, _ := identB.PublicKey()
+	privB, _ := identB.PrivateKey()
+	certA, err := identity.IssueAdmissionCert(identity.AdmissionCert{
+		SubjectPubKey: identA.SignPublic,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
+	}, rootPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certB, err := identity.IssueAdmissionCert(identity.AdmissionCert{
+		SubjectPubKey: identB.SignPublic,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
+	}, rootPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("same-artifact"))
+	sha := hex.EncodeToString(sum[:])
+	now := time.Now()
+	mk := func(id string, ident *identity.NodeIdentity, pub, cert []byte, priv ed25519.PrivateKey, nonce []byte) *pb.CommunityIndexEntry {
+		manifest := &pb.PluginManifest{
+			PluginId: id, Name: id, Version: "0.1.0",
+			RuntimeType:    pb.RuntimeType_RUNTIME_WASM_SANDBOX,
+			ProtocolIds:    []string{"/pub/" + pluginhost.PublisherKeyPrefix(pub) + "/" + id + "/0.1.0/" + id},
+			ArtifactSha256: sha, ArtifactSize: uint64(len(sum)),
+			PublisherPubkey: pub, AdmissionCert: cert,
+		}
+		if err := pluginhost.SignPluginManifestCommunity(manifest, priv); err != nil {
+			t.Fatal(err)
+		}
+		entry := &pb.CommunityIndexEntry{
+			Manifest: manifest, ChunkHashes: []string{sha},
+			PublishedAtUnix: now.Unix(), AdmissionCert: cert, Nonce: nonce,
+		}
+		if err := SignCommunityEntry(entry, priv, pub); err != nil {
+			t.Fatal(err)
+		}
+		return entry
+	}
+	entryA := mk("echoa", identA, pubA, certA, privA, []byte("na"))
+	entryB := mk("echob", identB, pubB, certB, privB, []byte("nb"))
+	guard := NewCommunityGuard(trust, CommunityLimits{MaxPublishesPerDay: 10})
+	if err := guard.Add(entryA, now); err != nil {
+		t.Fatalf("first publisher: %v", err)
+	}
+	if err := guard.Add(entryA, now); err == nil {
+		t.Fatal("same-publisher duplicate accepted")
+	}
+	if err := guard.Add(entryB, now); err == nil {
+		t.Fatal("cross-publisher collision accepted")
+	}
+	// Different artifact under the second publisher is fine.
+	sum2 := sha256.Sum256([]byte("other-artifact"))
+	sha2 := hex.EncodeToString(sum2[:])
+	srcB := entryB.Manifest
+	manifestB := &pb.PluginManifest{
+		PluginId: srcB.GetPluginId(), Name: srcB.GetName(), Version: srcB.GetVersion(),
+		RuntimeType: srcB.GetRuntimeType(), ProtocolIds: srcB.GetProtocolIds(),
+		ArtifactSha256: sha2, ArtifactSize: srcB.GetArtifactSize(),
+		PublisherPubkey: pubB, AdmissionCert: certB,
+	}
+	if err := pluginhost.SignPluginManifestCommunity(manifestB, privB); err != nil {
+		t.Fatal(err)
+	}
+	entryB2 := &pb.CommunityIndexEntry{
+		Manifest: manifestB, ChunkHashes: []string{sha2},
+		PublishedAtUnix: now.Unix(), AdmissionCert: certB, Nonce: []byte("nb2"),
+	}
+	if err := SignCommunityEntry(entryB2, privB, pubB); err != nil {
+		t.Fatal(err)
+	}
+	if err := guard.Add(entryB2, now); err != nil {
+		t.Fatalf("second publisher different hash: %v", err)
+	}
+	// Missing or malformed artifact hash is rejected before anything else.
+	for _, bad := range []string{"", "zz", sha[:63]} {
+		srcA := entryA.Manifest
+		m := &pb.PluginManifest{
+			PluginId: srcA.GetPluginId(), Name: srcA.GetName(), Version: srcA.GetVersion(),
+			RuntimeType: srcA.GetRuntimeType(), ProtocolIds: srcA.GetProtocolIds(),
+			ArtifactSha256: bad, ArtifactSize: srcA.GetArtifactSize(),
+			PublisherPubkey: pubA, AdmissionCert: certA,
+		}
+		e := &pb.CommunityIndexEntry{
+			Manifest: m, ChunkHashes: []string{sha},
+			PublishedAtUnix: now.Unix(), AdmissionCert: certA, Nonce: []byte("nc"),
+		}
+		if err := SignCommunityEntry(e, privA, pubA); err != nil {
+			t.Fatal(err)
+		}
+		if err := guard.Validate(e, now); err == nil {
+			t.Fatalf("artifact sha %q accepted", bad)
+		}
+	}
+	// A revoked admission cert is rejected even with a healthy publisher.
+	trust.RevokeCert(certA)
+	if err := guard.Validate(entryA, now); err == nil {
+		t.Fatal("revoked admission cert accepted")
+	}
+}
