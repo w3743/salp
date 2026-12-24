@@ -8,6 +8,22 @@ FLAGS=$(curl -sS -m 5 http://127.0.0.1:18848/api/status 2>/dev/null | python3 -c
 ROOMS=$(curl -sS -m 5 -H "Authorization: Bearer $TOK" http://127.0.0.1:18848/api/desktop/voice/api/rooms 2>/dev/null | python3 -c "import json,sys; print(len(json.load(sys.stdin).get('rooms',[])))" 2>/dev/null)
 SHA=$(sha256sum /root/salp-test 2>/dev/null | cut -c1-12)
 echo "=== $(date -Is) === probe=$PROBE version=$VER rooms=$ROOMS sha=$SHA flags=$FLAGS" >> "$LOG"
+# systemd Restart=always covers crashes but not a hung process whose API
+# stopped answering: restart the unit when the probe cannot confirm the
+# overlay connection, then log the post-restart probe.
+CONNECTED=$(printf '%s' "$PROBE" | python3 -c "import json,sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    d = {}
+print('yes' if d.get('connected') else 'no')" 2>/dev/null || echo no)
+if [ "$CONNECTED" != "yes" ]; then
+  echo "=== HEAL probe not connected ($PROBE); restarting salp-vps.service ===" >> "$LOG"
+  systemctl restart salp-vps.service >> "$LOG" 2>&1
+  sleep 8
+  PROBE2=$(curl -sS -m 10 -X POST -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" -d '{}' http://127.0.0.1:18848/api/network/probe 2>/dev/null)
+  echo "=== post-restart probe=$PROBE2 ===" >> "$LOG"
+fi
 BASE=/root/salp-mesh-baseline.json
 if [ -f "$BASE" ]; then
   BSHA=$(python3 -c "import json;print(json.load(open('$BASE')).get('linux_sha',''))" 2>/dev/null || true)
