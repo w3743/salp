@@ -29,6 +29,10 @@ const (
 
 type persistedAccountState struct {
 	NextSeq uint64 `json:"next_seq"`
+	// RevocationsSynced marks that revocation records arrived over gossip
+	// (SALP #115 follow-up); status reporting must not claim network-wide
+	// revocation while this is false.
+	RevocationsSynced bool `json:"revocations_synced,omitempty"`
 }
 
 // accountStore manages the optional root human AccountIdentity, this device's
@@ -41,7 +45,10 @@ type accountStore struct {
 	account     *identity.AccountIdentity
 	deviceCert  *identity.DeviceCert
 	revocations []identity.DeviceRevocation
-	nextSeq     uint64
+	// revocationsSynced is true once any revocation record has been merged
+	// from gossip or saved; status reporting keys off it.
+	revocationsSynced bool
+	nextSeq           uint64
 }
 
 func openAccountStore(ctx context.Context, dataDir string, seal sealer.Sealer, ident *identity.NodeIdentity) *accountStore {
@@ -80,8 +87,9 @@ func openAccountStore(ctx context.Context, dataDir string, seal sealer.Sealer, i
 	if raw, err := os.ReadFile(filepath.Join(s.dir, accountStateFile)); err == nil {
 		if plain, err := seal.Unseal(ctx, accountStateLabel, raw); err == nil {
 			var st persistedAccountState
-			if json.Unmarshal(plain, &st) == nil && st.NextSeq > 0 {
+			if json.Unmarshal(plain, &st) == nil {
 				s.nextSeq = st.NextSeq
+				s.revocationsSynced = st.RevocationsSynced
 			}
 			clear(plain)
 		}
@@ -96,7 +104,7 @@ func (s *accountStore) saveStateLocked(ctx context.Context) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(persistedAccountState{NextSeq: s.nextSeq})
+	raw, err := json.Marshal(persistedAccountState{NextSeq: s.nextSeq, RevocationsSynced: s.revocationsSynced})
 	if err != nil {
 		return err
 	}
@@ -122,6 +130,70 @@ func (s *accountStore) saveCertLocked(ctx context.Context, cert *identity.Device
 // isRevokedDeviceLocked reports whether the account revoked this device peer
 // id (SALP-M8 read side: the sealed revocation list must gate reads, not just
 // be written by the revoke endpoint).
+// mergeRemoteRevocations applies account-root-signed revocation records
+// received over gossip (SALP #115 follow-up): only records for the local
+// account, verified against the local account root key, deduplicated by
+// (PeerID, Seq) and monotonic per PeerID. Returns the number applied and
+// whether the node has now seen propagated revocations.
+func (s *accountStore) mergeRemoteRevocations(recs []identity.DeviceRevocation) int {
+	if s == nil || len(recs) == 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.account == nil || s.account.PublicKey == "" {
+		return 0
+	}
+	rootRaw, err := base64.RawURLEncoding.DecodeString(s.account.PublicKey)
+	if err != nil || len(rootRaw) != ed25519.PublicKeySize {
+		return 0
+	}
+	rootPub := ed25519.PublicKey(rootRaw)
+	applied := 0
+	for i := range recs {
+		rec := recs[i]
+		if rec.AccountID != s.account.AccountID {
+			continue
+		}
+		if err := identity.VerifyDeviceRevocation(&rec, rootPub); err != nil {
+			continue
+		}
+		dup := false
+		existing := -1
+		replaced := false
+		for j := range s.revocations {
+			if s.revocations[j].PeerID != rec.PeerID {
+				continue
+			}
+			existing = j
+			if s.revocations[j].Seq == rec.Seq {
+				dup = true
+				break
+			}
+			if rec.Seq > s.revocations[j].Seq {
+				s.revocations[j] = rec
+				replaced = true
+			}
+		}
+		if dup {
+			continue
+		}
+		if existing >= 0 && !replaced {
+			// Monotonic per PeerID: an older seq for a known peer is ignored.
+			continue
+		}
+		if existing < 0 {
+			s.revocations = append(s.revocations, rec)
+		}
+		applied++
+	}
+	if applied > 0 {
+		s.revocationsSynced = true
+		_ = s.saveStateLocked(context.Background())
+	}
+	return applied
+}
+
 func (s *accountStore) isRevokedDeviceLocked(devicePeerID string) bool {
 	for i := range s.revocations {
 		if s.revocations[i].PeerID == devicePeerID {
@@ -179,6 +251,7 @@ func (s *accountStore) statusSummary() map[string]any {
 	}
 	if len(s.revocations) > 0 {
 		out["revocations"] = append([]identity.DeviceRevocation(nil), s.revocations...)
+		out["revocations_synced"] = s.revocationsSynced
 	}
 	return out
 }
