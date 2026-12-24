@@ -400,6 +400,9 @@ func (d *Node) wireDrivePeerStream() {
 			return nil, nil, errors.New("drive: private network not active")
 		}
 		candidates := mux.Peers()
+		if d.publicRoster != nil {
+			candidates = append(candidates, d.publicRoster.publicPeerEndpoints()...)
+		}
 		if len(candidates) == 0 && d.privateNet != nil && d.privateNet.SeedPublic != "" {
 			// The dialing side tracks its own outbound streams only after a
 			// stream exists; fall back to the owner seed peer so a guest node
