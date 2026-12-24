@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -32,17 +33,34 @@ func TestCrossNodeConsistencyRegression(t *testing.T) {
 		return relayOnlyFabric{easytier.NewAdapter()}
 	}
 	t.Cleanup(func() { sharedFabricBackend = oldBackend })
-	seedAddress := "127.0.0.1:11010"
-	if mode != "loopback" {
-		t.Skip("consistency regression currently wires loopback only")
+	// Bare IPs default to the gossip port (8810); the LAN beacon port 17913
+	// is UDP and never answers a TCP gossip dial.
+	t.Setenv("SALP_PUBLIC_GROUP_SEEDS", "100.64.71.1,100.64.71.2,100.64.71.3")
+	// Mirror the shared-fabric harness address selection: lan mode dials the
+	// seed's global-unicast interface address (easytier binds there, not to
+	// 0.0.0.0 on Linux), loopback mode uses 127.0.0.1 with the test flag.
+	var seedAddress string
+	addrs, _ := net.InterfaceAddrs()
+	for _, addr := range addrs {
+		if pf, err := netip.ParsePrefix(addr.String()); err == nil && pf.Addr().Is4() && pf.Addr().IsGlobalUnicast() {
+			seedAddress = netip.AddrPortFrom(pf.Addr(), 11010).String()
+			break
+		}
 	}
-	allowLoopbackTest(t)
-	// Public group gossip needs seed addresses on loopback (no LAN beacon).
-	t.Setenv("SALP_PUBLIC_GROUP_SEEDS", "100.64.71.1:17913,100.64.71.2:17913,100.64.71.3:17913")
+	if mode == "loopback" {
+		allowLoopbackTest(t)
+		seedAddress = "127.0.0.1:11010"
+	} else if seedAddress == "" {
+		t.Fatal("no bootstrap address")
+	}
+	seedHost, _, err := net.SplitHostPort(seedAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
 	newProfile := func(ip string, isSeed bool) Config {
 		cfg := Config{Mode: "desktop", DataDir: t.TempDir(), Role: "leaf", SharedFabricIPv4: ip, SharedFabricListen: isSeed, Listen: "127.0.0.1:0"}
 		if !isSeed {
-			cfg.Peers = []string{"tcp://" + seedAddress, "tcp://" + net.JoinHostPort("127.0.0.1", "11011")}
+			cfg.Peers = []string{"tcp://" + seedAddress, "tcp://" + net.JoinHostPort(seedHost, "11011")}
 		}
 		return cfg
 	}
