@@ -202,13 +202,19 @@ func (s *accountStore) mergeRemoteRevocations(recs []identity.DeviceRevocation) 
 		}
 		log.Printf("SALPDEBUG merge rev applied=%d storeLen=%d synced=%v", applied, len(s.revocations), s.revocationsSynced)
 	} else {
+		tag := func(id string) string {
+			if len(id) > 8 {
+				id = id[:8]
+			}
+			return id
+		}
 		storeDesc := make([]string, 0, len(s.revocations))
 		for _, r := range s.revocations {
-			storeDesc = append(storeDesc, r.PeerID[:8]+"/"+fmt.Sprint(r.Seq))
+			storeDesc = append(storeDesc, tag(r.PeerID)+"/"+fmt.Sprint(r.Seq))
 		}
 		recDesc := make([]string, 0, len(recs))
 		for _, r := range recs {
-			recDesc = append(recDesc, r.PeerID[:8]+"/"+fmt.Sprint(r.Seq))
+			recDesc = append(recDesc, tag(r.PeerID)+"/"+fmt.Sprint(r.Seq))
 		}
 		log.Printf("SALPDEBUG merge rev applied=0 store=[%s] recs=[%s]", strings.Join(storeDesc, ","), strings.Join(recDesc, ","))
 	}
