@@ -354,13 +354,19 @@ func TestCommunityGuardPublishedAtWindow(t *testing.T) {
 	}
 	// The window check precedes the signature check, so mutating the stamp
 	// post-signing is sufficient to exercise rejection.
-	future := *entry
-	future.PublishedAtUnix = now.Add(time.Hour).Unix()
+	future := &pb.CommunityIndexEntry{
+		Manifest: entry.Manifest, ChunkHashes: entry.ChunkHashes,
+		PublishedAtUnix: now.Add(time.Hour).Unix(), AdmissionCert: entry.AdmissionCert,
+		Nonce: entry.Nonce, PublisherSig: entry.PublisherSig,
+	}
 	if err := guard.Validate(&future, now); err == nil {
 		t.Fatal("future published_at accepted")
 	}
-	stale := *entry
-	stale.PublishedAtUnix = now.Add(-25 * time.Hour).Unix()
+	stale := &pb.CommunityIndexEntry{
+		Manifest: entry.Manifest, ChunkHashes: entry.ChunkHashes,
+		PublishedAtUnix: now.Add(-25 * time.Hour).Unix(), AdmissionCert: entry.AdmissionCert,
+		Nonce: entry.Nonce, PublisherSig: entry.PublisherSig,
+	}
 	if err := guard.Validate(&stale, now); err == nil {
 		t.Fatal("stale published_at accepted")
 	}
@@ -369,8 +375,11 @@ func TestCommunityGuardPublishedAtWindow(t *testing.T) {
 	// production zero path is exercised by signed-zero entries elsewhere.
 
 	// AcceptLoaded trims stale stamps to the same 24h window.
-	loaded := *entry
-	loaded.PublishedAtUnix = now.Add(-48 * time.Hour).Unix()
+	loaded := &pb.CommunityIndexEntry{
+		Manifest: entry.Manifest, ChunkHashes: entry.ChunkHashes,
+		PublishedAtUnix: now.Add(-48 * time.Hour).Unix(), AdmissionCert: entry.AdmissionCert,
+		Nonce: entry.Nonce, PublisherSig: entry.PublisherSig,
+	}
 	guard.AcceptLoaded(&loaded)
 	guard.mu.Lock()
 	times := guard.publishTimes[base64RawURL(loaded.Manifest.GetPublisherPubkey())]
