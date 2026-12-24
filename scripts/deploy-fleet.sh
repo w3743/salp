@@ -42,6 +42,12 @@ deploy_local() {
     [ "$got" = "$V" ] && break
     echo "== local: attempt $attempt left '$got', retrying"
   done
+  if [ -z "$got" ] && [ -f /c/Users/S3743/AppData/Local/Salp/salp-local-health.ps1 ]; then
+    # The scheduler-spawned bootstrap wrapper dies silently on this host; the
+    # health script's HEAL path (Start-Process) is the proven survivor.
+    powershell -NoProfile -File C:/Users/S3743/AppData/Local/Salp/salp-local-health.ps1 >/dev/null 2>&1 || true
+    got="$(ver_local)"
+  fi
   echo "== local deployed: $got"
 }
 
