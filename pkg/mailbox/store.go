@@ -4,6 +4,7 @@
 package mailbox
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -43,26 +44,28 @@ var ErrInvalid = errors.New("mailbox: invalid envelope")
 type inboxKey struct{ protocol, recipient string }
 
 type Store struct {
-	mu              sync.Mutex
-	dir             string
-	envs            map[string]BlindEnvelope
-	inboxes         map[inboxKey]map[string]struct{}
-	counts          map[string]int
-	maxPerRecipient int
-	maxTotal        int
-	now             func() time.Time
+	mu                 sync.Mutex
+	dir                string
+	envs               map[string]BlindEnvelope
+	inboxes            map[inboxKey]map[string]struct{}
+	counts             map[string]int
+	maxPerRecipient    int
+	maxTotal           int
+	maxCiphertextBytes int
+	now                func() time.Time
 }
 
 // NewStore opens or creates a store. A blank dir creates an in-memory store.
 func NewStore(dir string) (*Store, error) {
 	s := &Store{
-		dir:             dir,
-		envs:            make(map[string]BlindEnvelope),
-		inboxes:         make(map[inboxKey]map[string]struct{}),
-		counts:          make(map[string]int),
-		maxPerRecipient: 1024,
-		maxTotal:        100000,
-		now:             time.Now,
+		dir:                dir,
+		envs:               make(map[string]BlindEnvelope),
+		inboxes:            make(map[inboxKey]map[string]struct{}),
+		counts:             make(map[string]int),
+		maxPerRecipient:    1024,
+		maxTotal:           100000,
+		maxCiphertextBytes: 1 << 20,
+		now:                time.Now,
 	}
 	if dir == "" {
 		return s, nil
@@ -136,14 +139,38 @@ func (s *Store) PutEnvelope(ctx context.Context, env BlindEnvelope) error {
 	if env.EnvelopeID == "" || env.ProtocolID == "" || len(env.RecipientPubKey) == 0 || len(env.Ciphertext) == 0 {
 		return fmt.Errorf("%w: missing required field", ErrInvalid)
 	}
+	// SALP-M11: the IPC path needs a byte bound (the WASM 16MiB limit never
+	// applied here), so oversized ciphertexts are rejected at the door.
+	if s.maxCiphertextBytes > 0 && len(env.Ciphertext) > s.maxCiphertextBytes {
+		return fmt.Errorf("%w: ciphertext exceeds %d bytes", ErrInvalid, s.maxCiphertextBytes)
+	}
 	now := s.now().Unix()
 	if env.ExpireAt != 0 && env.ExpireAt <= now {
 		return ErrExpired
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// SALP-M11: lazy eviction so expired envelopes stop occupying quota
+	// between scheduled GC passes.
+	s.deleteExpiredLocked(now)
 	if existing, ok := s.envs[env.EnvelopeID]; ok {
 		if string(existing.Ciphertext) == string(env.Ciphertext) && existing.ProtocolID == env.ProtocolID {
+			// SALP-M13: idempotency compares the recipient too; a different
+			// recipient under the same ID is a collision, not a silent success.
+			if !bytes.Equal(existing.RecipientPubKey, env.RecipientPubKey) {
+				return fmt.Errorf("%w: envelope id collision (recipient)", ErrInvalid)
+			}
+			// SALP-M13: a later expiry extends the promised TTL; an earlier
+			// one is rejected so commitments never shrink silently.
+			if env.ExpireAt > existing.ExpireAt {
+				updated := existing
+				updated.ExpireAt = env.ExpireAt
+				s.indexEnvelopeLocked(cloneEnvelope(updated))
+				return s.persistLocked()
+			}
+			if env.ExpireAt != 0 && env.ExpireAt < existing.ExpireAt {
+				return fmt.Errorf("%w: envelope id expiry shrink rejected", ErrInvalid)
+			}
 			return nil
 		}
 		return fmt.Errorf("%w: envelope id collision", ErrInvalid)
@@ -220,6 +247,10 @@ func (s *Store) DeleteExpired(now int64) int {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.deleteExpiredLocked(now)
+}
+
+func (s *Store) deleteExpiredLocked(now int64) int {
 	removed := 0
 	for id, env := range s.envs {
 		if env.ExpireAt != 0 && env.ExpireAt <= now {
