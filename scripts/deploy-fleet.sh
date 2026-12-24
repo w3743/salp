@@ -60,7 +60,9 @@ deploy_vps
 # both Windows nodes) and the VPS mesh probe (with drift self-check).
 HDIR="$(cd "$(dirname "$0")" && pwd)/health"
 cp "$HDIR/salp-health.ps1" "/c/Users/S3743/AppData/Local/Salp/salp-local-health.ps1"
+cp "$HDIR/salp-win-config-backup.ps1" "/c/Users/S3743/AppData/Local/Salp/salp-win-config-backup.ps1"
 ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "cat > C:/Users/wangj/AppData/Local/Salp/salp-c3743-health.ps1" < "$HDIR/salp-health.ps1"
+ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "cat > C:/Users/wangj/AppData/Local/Salp/salp-win-config-backup.ps1" < "$HDIR/salp-win-config-backup.ps1"
 ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /usr/local/bin/salp-mesh-health.sh" < "$HDIR/salp-mesh-health.sh"
 ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "chmod +x /usr/local/bin/salp-mesh-health.sh"
 
