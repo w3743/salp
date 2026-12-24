@@ -811,7 +811,7 @@ func (r *publicRoster) exchangeWith(ctx context.Context, dial func(context.Conte
 	}
 	frameTrusted := verifyPublicFrameSig(in.SenderPub, in.Sig, frameCopyWithoutSig(in), in.PeerID)
 	entries := make([]publicPeerEntry, 0, len(in.Peers)+1)
-	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: time.Now().Unix(), Trusted: frameTrusted, SenderKey: in.SenderPub})
+	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, FabricPort: in.FabricPort, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: time.Now().Unix(), Trusted: frameTrusted, SenderKey: in.SenderPub})
 	entries = append(entries, in.Peers...)
 	r.merge(time.Now(), entries...)
 	r.applyRemoteRevocations(in.Revocations)
