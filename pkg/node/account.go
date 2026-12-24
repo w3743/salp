@@ -119,6 +119,18 @@ func (s *accountStore) saveCertLocked(ctx context.Context, cert *identity.Device
 	return sealer.AtomicWriteSealedFile(ctx, s.seal, filepath.Join(s.dir, accountCertFile), accountCertLabel, raw, 0o600)
 }
 
+// isRevokedDeviceLocked reports whether the account revoked this device peer
+// id (SALP-M8 read side: the sealed revocation list must gate reads, not just
+// be written by the revoke endpoint).
+func (s *accountStore) isRevokedDeviceLocked(devicePeerID string) bool {
+	for i := range s.revocations {
+		if s.revocations[i].PeerID == devicePeerID {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *accountStore) saveRevocationsLocked(ctx context.Context) error {
 	if s.seal == nil {
 		return nil
@@ -371,6 +383,10 @@ func (d *Node) handleAccountDeviceBind(w http.ResponseWriter, r *http.Request) {
 	}
 	d.account.mu.Lock()
 	defer d.account.mu.Unlock()
+	if d.account.isRevokedDeviceLocked(cert.PeerID) {
+		http.Error(w, errors.New("device has been revoked; rebind rejected").Error(), http.StatusConflict)
+		return
+	}
 	if err := d.account.saveCertLocked(r.Context(), &cert); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
