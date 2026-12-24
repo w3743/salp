@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -265,6 +266,25 @@ func (s *RevocationStore) Add(rec *PublisherRevocation, now time.Time) error {
 	s.records[key] = rec
 	s.order = append(s.order, key)
 	s.trust.RevokeHash(rec.ArtifactSHA256)
+	// SALP-L8: the record also carries the admission cert and publisher key;
+	// feed the cert-fingerprint and peer-key revocation classes into the
+	// trust store so all four classes of the revocation model get a
+	// production fill path.
+	if len(rec.AdmissionCert) > 0 {
+		s.trust.RevokeCert(rec.AdmissionCert)
+		var ac identity.AdmissionCert
+		if err := json.Unmarshal(rec.AdmissionCert, &ac); err == nil {
+			if ac.PeerID != "" {
+				s.trust.RevokePeer(ac.PeerID)
+			}
+			if ac.SubjectPubKey != "" {
+				s.trust.RevokePeer(ac.SubjectPubKey)
+			}
+		}
+	}
+	if len(rec.PublisherPubkey) > 0 {
+		s.trust.RevokePeer(base64.RawURLEncoding.EncodeToString(rec.PublisherPubkey))
+	}
 	return s.persistLocked()
 }
 

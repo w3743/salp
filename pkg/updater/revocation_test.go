@@ -5,7 +5,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,5 +90,78 @@ func TestVerifyPublisherRevocationZeroNowAndTamper(t *testing.T) {
 	bad.TimestampUnix = time.Now().Add(48 * time.Hour).Unix()
 	if err := VerifyPublisherRevocation(&bad, trust, time.Now()); err == nil {
 		t.Fatal("expected tampered timestamp to fail verification")
+	}
+}
+
+func TestRevocationStoreAppliesCertAndPeerClasses(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ident, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := ident.PublicKey()
+	priv, _ := ident.PrivateKey()
+	ac, err := identity.IssueAdmissionCert(identity.AdmissionCert{
+		NetworkID:     "net-1",
+		SubjectPubKey: base64.RawURLEncoding.EncodeToString(pub),
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
+	}, rootPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var acDec identity.AdmissionCert
+	if err := json.Unmarshal(ac, &acDec); err != nil {
+		t.Fatal(err)
+	}
+	rec := &PublisherRevocation{
+		PluginID: "echo", Version: "0.3.0",
+		ArtifactSHA256:  strings.Repeat("a", 64),
+		PublisherPubkey: pub, AdmissionCert: ac,
+		Nonce: []byte("n"), TimestampUnix: time.Now().Unix(),
+	}
+	if err := SignPublisherRevocation(rec, priv); err != nil {
+		t.Fatal(err)
+	}
+	trust := identity.NewTrustStore(rootPub)
+	store, err := OpenRevocationStore(t.TempDir(), trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(rec, time.Now()); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if !trust.IsRevokedPeer(acDec.PeerID, nil) {
+		t.Fatal("peer id class not applied")
+	}
+	if !trust.IsRevokedPeer(acDec.SubjectPubKey, nil) {
+		t.Fatal("subject pubkey class not applied")
+	}
+	if !trust.IsRevokedCert(ac) {
+		t.Fatal("canonical cert not revoked")
+	}
+	// Same logical cert re-encoded with different key order must match too.
+	var m map[string]any
+	if err := json.Unmarshal(ac, &m); err != nil {
+		t.Fatal(err)
+	}
+	reordered, err := json.Marshal(map[string]any{
+		"signature":      m["signature"],
+		"issuer_pubkey":  m["issuer_pubkey"],
+		"issued_at":      m["issued_at"],
+		"expires_at":     m["expires_at"],
+		"subject_pubkey": m["subject_pubkey"],
+		"peer_id":        m["peer_id"],
+		"network_id":     m["network_id"],
+		"v":              m["v"],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !trust.IsRevokedCert(reordered) {
+		t.Fatal("re-encoded cert did not match canonical fingerprint")
 	}
 }
