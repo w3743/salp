@@ -148,6 +148,19 @@ func (g *CommunityGuard) Validate(e *pb.CommunityIndexEntry, now time.Time) erro
 	if len(m.GetPublisherPubkey()) != ed25519.PublicKeySize {
 		return fmt.Errorf("%w: invalid publisher key", ErrInvalidIndex)
 	}
+	// SALP-L31: the publish time is attacker-controlled; reject anything
+	// outside a window around now instead of letting far-future stamps
+	// stretch the daily rate-limit window.
+	if pa := e.GetPublishedAtUnix(); pa != 0 {
+		nowT := now
+		if nowT.IsZero() {
+			nowT = g.Now()
+		}
+		paT := time.Unix(pa, 0)
+		if paT.After(nowT.Add(5*time.Minute)) || paT.Before(nowT.Add(-24*time.Hour)) {
+			return fmt.Errorf("%w: published_at outside accepted window", ErrInvalidIndex)
+		}
+	}
 	var verified *identity.AdmissionClaims
 	var lastErr error
 	for _, root := range g.Trust.Roots() {
@@ -267,7 +280,15 @@ func (g *CommunityGuard) AcceptLoaded(e *pb.CommunityIndexEntry) {
 	hash := strings.ToLower(e.Manifest.GetArtifactSha256())
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.publishTimes[pubKey] = append(g.publishTimes[pubKey], now)
+	// SALP-L31: reloaded stamps are trimmed to the same 24h window as Add.
+	cutoff := now.Add(-24 * time.Hour)
+	kept := g.publishTimes[pubKey][:0]
+	for _, t := range g.publishTimes[pubKey] {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	g.publishTimes[pubKey] = append(kept, now)
 	g.seenNonces[nonceKey] = struct{}{}
 	g.seenHashes[pubKey+":"+hash] = struct{}{}
 	g.hashOwners[hash] = pubKey

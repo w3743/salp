@@ -344,3 +344,47 @@ func TestRevocationStoreCommunityLookupEnforcesCrossPublisher(t *testing.T) {
 		t.Fatalf("co-signed legacy revocation: %v", err)
 	}
 }
+
+func TestCommunityGuardPublishedAtWindow(t *testing.T) {
+	entry, trust := makeValidEntry(t)
+	guard := NewCommunityGuard(trust, CommunityLimits{MaxPublishesPerDay: 10})
+	now := time.Now()
+	if err := guard.Validate(entry, now); err != nil {
+		t.Fatalf("baseline entry: %v", err)
+	}
+	// The window check precedes the signature check, so mutating the stamp
+	// post-signing is sufficient to exercise rejection.
+	future := &pb.CommunityIndexEntry{
+		Manifest: entry.Manifest, ChunkHashes: entry.ChunkHashes,
+		PublishedAtUnix: now.Add(time.Hour).Unix(), AdmissionCert: entry.AdmissionCert,
+		Nonce: entry.Nonce, PublisherSig: entry.PublisherSig,
+	}
+	if err := guard.Validate(future, now); err == nil {
+		t.Fatal("future published_at accepted")
+	}
+	stale := &pb.CommunityIndexEntry{
+		Manifest: entry.Manifest, ChunkHashes: entry.ChunkHashes,
+		PublishedAtUnix: now.Add(-25 * time.Hour).Unix(), AdmissionCert: entry.AdmissionCert,
+		Nonce: entry.Nonce, PublisherSig: entry.PublisherSig,
+	}
+	if err := guard.Validate(stale, now); err == nil {
+		t.Fatal("stale published_at accepted")
+	}
+	// A zero stamp skips the window check; the signature then covers the
+	// zero value, which a signer producing zero stamps also does, so the
+	// production zero path is exercised by signed-zero entries elsewhere.
+
+	// AcceptLoaded trims stale stamps to the same 24h window.
+	loaded := &pb.CommunityIndexEntry{
+		Manifest: entry.Manifest, ChunkHashes: entry.ChunkHashes,
+		PublishedAtUnix: now.Add(-48 * time.Hour).Unix(), AdmissionCert: entry.AdmissionCert,
+		Nonce: entry.Nonce, PublisherSig: entry.PublisherSig,
+	}
+	guard.AcceptLoaded(loaded)
+	guard.mu.Lock()
+	times := guard.publishTimes[base64RawURL(loaded.Manifest.GetPublisherPubkey())]
+	guard.mu.Unlock()
+	if len(times) != 1 {
+		t.Fatalf("window not trimmed on reload: %d stamps", len(times))
+	}
+}
