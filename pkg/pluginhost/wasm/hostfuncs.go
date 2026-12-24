@@ -121,6 +121,38 @@ func registerHostModule(ctx context.Context, rt wazero.Runtime, e *Engine) error
 			stack[0] = uint64(writeGuest(mod, outPtr, outCap, []byte("0")))
 		}
 	})
+	// salp_verify_peer_cert(peer_ptr, peer_len, cert_ptr, cert_len, out_ptr, out_cap) -> i32
+	// Same admission decision as salp_verify_peer but with the peer's admission
+	// certificate bytes supplied (SALP-M2 option a): plugins needing cert
+	// validity/expiry admission use this variant; the legacy function remains
+	// a peer-ID revocation query.
+	add("salp_verify_peer_cert", []api.ValueType{i32, i32, i32, i32, i32, i32}, func(ctx context.Context, mod api.Module, stack []uint64) {
+		peerPtr, peerLen, certPtr, certLen, outPtr, outCap := uint32(stack[0]), uint32(stack[1]), uint32(stack[2]), uint32(stack[3]), uint32(stack[4]), uint32(stack[5])
+		h := hostForModule(e, mod)
+		if h == nil {
+			stack[0] = neg32(-1)
+			return
+		}
+		peer, ok := readGuestString(mod, peerPtr, peerLen)
+		if !ok {
+			stack[0] = neg32(-3)
+			return
+		}
+		var cert []byte
+		if certLen > 0 {
+			cert, _ = readGuestBytes(mod, certPtr, certLen)
+		}
+		admitted, err := h.VerifyPeer(ctx, peer, cert)
+		if err != nil {
+			stack[0] = neg32(-2)
+			return
+		}
+		if admitted {
+			stack[0] = uint64(writeGuest(mod, outPtr, outCap, []byte("1")))
+		} else {
+			stack[0] = uint64(writeGuest(mod, outPtr, outCap, []byte("0")))
+		}
+	})
 	// salp_stream_dial(peer_ptr, peer_len, proto_ptr, proto_len, policy_ptr, policy_len) -> handle
 	add("salp_stream_dial", []api.ValueType{i32, i32, i32, i32, i32, i32}, func(ctx context.Context, mod api.Module, stack []uint64) {
 		h := hostForModule(e, mod)
