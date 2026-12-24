@@ -542,10 +542,16 @@ func (d *Node) refreshPublicRosterCert(cert *identity.DeviceCert) {
 	if r == nil {
 		return
 	}
-	if cert != nil {
-		c := *cert
-		r.setSelfCert(&c)
-		return
+	c := cert
+	if c != nil {
+		cc := *c
+		c = &cc
 	}
-	r.setSelfCert(nil)
+	// Off the caller's lock path: create/recover/rebind hold account.mu across
+	// this call while the roster gossip callbacks take account.mu again under
+	// roster.mu — setting the cert synchronously deadlocked that cycle on
+	// Linux runners (create → roster.mu; gossip → account.mu).
+	go func() {
+		r.setSelfCert(c)
+	}()
 }
