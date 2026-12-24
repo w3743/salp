@@ -36,6 +36,10 @@ type GradeOptions struct {
 	ProbeConeIPv4    func(ctx context.Context, seeds []string) bool
 }
 
+// PlatformOnACPower exposes the platform mains-power probe for grade
+// injection (SALP-L19); nil where the platform does not report one.
+func PlatformOnACPower() *bool { return platformOnACPower() }
+
 const minEdgeRelayUploadBps = 1024 * 1024 // >= 1 MiB/s (~8 Mbps) uplink required to promote to EdgeRelay
 
 // IsGlobalUnicastIPv6 reports whether ip is a globally routable public IPv6 GUA (2000::/3),
@@ -185,10 +189,17 @@ func defaultIPv6SocketProbe(localIPv6 string, seeds []string) (direct bool, punc
 	// With a bindable Global Unicast IPv6 UDP socket and no CGNAT port rewriting,
 	// stateful firewall simultaneous UDP hole-punching is viable; direct inbound
 	// requires seed echo confirmation or PCP pinhole confirmation.
+	return false, ipv6SeedPunchable(seeds)
+}
+
+// ipv6SeedPunchable decides punch viability from the seed address family
+// (SALP-L19): an IPv6 seed literal means the bindable GUA socket can be
+// punched; IPv4-only seeds cannot punch a v6 socket.
+func ipv6SeedPunchable(seeds []string) bool {
 	for _, s := range seeds {
 		if strings.Contains(s, "[") {
-			return false, true
+			return true
 		}
 	}
-	return false, true
+	return false
 }

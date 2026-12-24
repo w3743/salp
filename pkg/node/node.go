@@ -310,7 +310,7 @@ func New(cfg Config) (*Node, error) {
 		return nil, err
 	}
 
-	netProf, autoRole, _ := transport.EvaluateNodeGradeWithOptions(context.Background(), transport.GradeOptions{Seeds: cfg.Peers, AllowEdgeRelay: cfg.AllowEdgeRelay})
+	netProf, autoRole, _ := transport.EvaluateNodeGradeWithOptions(context.Background(), transport.GradeOptions{Seeds: cfg.Peers, AllowEdgeRelay: cfg.AllowEdgeRelay, OnACPower: transport.PlatformOnACPower()})
 	effectiveRole := routing.NodeRole(cfg.Role)
 	if cfg.Role == "" || cfg.Role == "auto" {
 		effectiveRole = autoRole
@@ -819,7 +819,7 @@ func (d *Node) handleNetGrade(w http.ResponseWriter, r *http.Request) {
 	d.mu.RLock()
 	peers := append([]string(nil), d.cfg.Peers...)
 	d.mu.RUnlock()
-	prof, autoRole, err := transport.EvaluateNodeGradeWithOptions(r.Context(), transport.GradeOptions{Seeds: peers, AllowEdgeRelay: d.cfg.AllowEdgeRelay})
+	prof, autoRole, err := transport.EvaluateNodeGradeWithOptions(r.Context(), transport.GradeOptions{Seeds: peers, AllowEdgeRelay: d.cfg.AllowEdgeRelay, OnACPower: transport.PlatformOnACPower()})
 	if err != nil {
 		if r.Context().Err() != nil {
 			http.Error(w, "network assessment timed out", http.StatusGatewayTimeout)

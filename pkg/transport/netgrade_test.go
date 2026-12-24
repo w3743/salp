@@ -81,3 +81,17 @@ func TestEvaluateNodeGradeDynamicPromotionAndSafetyDemotion(t *testing.T) {
 		t.Fatalf("expected pseudo/non-GUA IPv6 rejected and RoleLeaf, got role=%s prof=%+v", roleNoGUA, profNoGUA)
 	}
 }
+
+func TestDefaultIPv6SocketProbeSeedBranch(t *testing.T) {
+	// A bindable v6 socket is required for either outcome; with seeds present
+	// the punch decision must follow the seed address family (SALP-L19).
+	if !ipv6SeedPunchable([]string{"[2001:db8::2]:11010"}) {
+		t.Fatal("ipv6 seed not punchable")
+	}
+	if ipv6SeedPunchable([]string{"10.0.0.1:11010"}) {
+		t.Fatal("ipv4-only seed reported punchable")
+	}
+	if ipv6SeedPunchable(nil) {
+		t.Fatal("empty seeds reported punchable")
+	}
+}
