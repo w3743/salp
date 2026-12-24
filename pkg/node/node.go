@@ -418,6 +418,13 @@ func New(cfg Config) (*Node, error) {
 		_ = m.mux.RegisterProtocol(updater.PeerUpdateProtocolID, func(_ context.Context, stream transport.Stream) error {
 			return m.servePeerUpdateStream(stream)
 		})
+		_ = m.mux.RegisterProtocol(driveStreamProtocolID, func(ctx context.Context, stream transport.Stream) error {
+			if m.driveSvc == nil {
+				_ = stream.Close()
+				return nil
+			}
+			return m.driveSvc.Serve(ctx, stream)
+		})
 		_ = m.mux.RegisterProtocol(groupStreamProtocolID, func(ctx context.Context, stream transport.Stream) error {
 			return m.handleGroupStream(ctx, stream)
 		})
@@ -1095,6 +1102,11 @@ func (d *Node) handleJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]any{"ok": true, "dry_run": true, "signed": false, "invite_id": tok.InviteID, "network_id": tok.NetworkID, "bootstrap_peers": tok.BootstrapPeers})
 }
+
+// driveStreamProtocolID carries the drive plugin's wire ops (list/get_chunk)
+// over mux streams; the plugin's own Serve handles them peer-to-peer
+// (SALP #107 follow-up).
+const driveStreamProtocolID = "/salp/official/drive/1.0"
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")

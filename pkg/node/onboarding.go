@@ -410,7 +410,7 @@ func (d *Node) wireDrivePeerStream() {
 		}
 		var conns []net.Conn
 		for _, pid := range candidates {
-			stream, err := mux.OpenStream(ctx, pid, groupStreamProtocolID)
+			stream, err := mux.OpenStream(ctx, pid, driveStreamProtocolID)
 			if err != nil {
 				continue
 			}
