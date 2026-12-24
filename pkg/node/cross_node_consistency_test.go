@@ -32,13 +32,13 @@ func TestCrossNodeConsistencyRegression(t *testing.T) {
 		return relayOnlyFabric{easytier.NewAdapter()}
 	}
 	t.Cleanup(func() { sharedFabricBackend = oldBackend })
-	seedAddress := "127.0.0.1:11010"
-	if mode != "loopback" {
-		t.Skip("consistency regression currently wires loopback only")
-	}
+	// Bare IPs default to the gossip port (8810); the LAN beacon port 17913
+	// is UDP and never answers a TCP gossip dial.
+	t.Setenv("SALP_PUBLIC_GROUP_SEEDS", "100.64.71.1,100.64.71.2,100.64.71.3")
+	// Both modes dial the seed over 127.0.0.1 (it listens on 0.0.0.0), which
+	// validateRelayURI only accepts with the loopback test flag raised.
 	allowLoopbackTest(t)
-	// Public group gossip needs seed addresses on loopback (no LAN beacon).
-	t.Setenv("SALP_PUBLIC_GROUP_SEEDS", "100.64.71.1:17913,100.64.71.2:17913,100.64.71.3:17913")
+	seedAddress := "127.0.0.1:11010"
 	newProfile := func(ip string, isSeed bool) Config {
 		cfg := Config{Mode: "desktop", DataDir: t.TempDir(), Role: "leaf", SharedFabricIPv4: ip, SharedFabricListen: isSeed, Listen: "127.0.0.1:0"}
 		if !isSeed {
