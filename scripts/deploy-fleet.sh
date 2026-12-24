@@ -55,6 +55,15 @@ deploy_local
 deploy_c3743
 deploy_vps
 
+# health scripts are version-controlled in scripts/health/ (#94) and pushed to
+# the nodes on every deploy run: parameterized ps1 (env-derived paths, works on
+# both Windows nodes) and the VPS mesh probe (with drift self-check).
+HDIR="$(cd "$(dirname "$0")" && pwd)/health"
+cp "$HDIR/salp-health.ps1" "/c/Users/S3743/AppData/Local/Salp/salp-local-health.ps1"
+ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "cat > C:/Users/wangj/AppData/Local/Salp/salp-c3743-health.ps1" < "$HDIR/salp-health.ps1"
+ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /usr/local/bin/salp-mesh-health.sh" < "$HDIR/salp-mesh-health.sh"
+ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "chmod +x /usr/local/bin/salp-mesh-health.sh"
+
 # sha baseline automation (#93): record per-platform sha of the deployed binaries
 # and push baseline.json next to each node's health script so every health run
 # self-checks drift (no manual log-reading chore per deploy).
