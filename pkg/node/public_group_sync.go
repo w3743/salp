@@ -36,8 +36,13 @@ const (
 	// presence discovery so peers on the same LAN find each other immediately.
 	PublicGroupLANPort uint16 = 17913
 
-	publicGroupGossipKind        = "salp-public-group-v1"
+	publicGroupGossipKind = "salp-public-group-v1"
+	// publicGroupGossipKindV2 carries the account revocation records (SALP
+	// #115 follow-up); v1 receivers drop v2 frames via their kind check and
+	// new receivers keep parsing v1 for one compatibility version.
+	publicGroupGossipKindV2      = "salp-public-group-v2"
 	publicGroupLANKind           = "salp-public-lan-v1"
+	publicGroupLANKindV2         = "salp-public-lan-v2"
 	publicGroupMaxPeers          = 512
 	publicGroupMaxFrameBytes     = 64 * 1024
 	publicGroupMaxChatFrameBytes = 4 << 20
@@ -419,7 +424,7 @@ func (r *publicRoster) buildLANBeacon(now time.Time) publicLANBeacon {
 	defer r.mu.Unlock()
 	accID, cert := verifiedAccountID(r.selfID, r.selfCert, now, r.revokedFn)
 	beacon := publicLANBeacon{
-		Kind:       publicGroupLANKind,
+		Kind:       publicGroupLANKindV2,
 		PeerID:     r.selfID,
 		FabricIPv4: r.selfIPv4,
 		AccountID:  accID,
@@ -487,7 +492,7 @@ func (r *publicRoster) buildFrame(now time.Time) publicGroupFrame {
 	}
 	accID, cert := verifiedAccountID(r.selfID, r.selfCert, now, r.revokedFn)
 	frame := publicGroupFrame{
-		Kind:       publicGroupGossipKind,
+		Kind:       publicGroupGossipKindV2,
 		PeerID:     r.selfID,
 		FabricIPv4: r.selfIPv4,
 		AccountID:  accID,
@@ -531,10 +536,13 @@ func (r *publicRoster) buildFrameFor(now time.Time, full bool) publicGroupFrame 
 		})
 	}
 	frame := publicGroupFrame{
-		Kind:       publicGroupGossipKind,
+		Kind:       publicGroupGossipKindV2,
 		PeerID:     r.selfID,
 		FabricIPv4: r.selfIPv4,
 		Peers:      list,
+	}
+	if r.revocationsFn != nil {
+		frame.Revocations = r.revocationsFn()
 	}
 	if r.selfKey != nil {
 		if pub, err := r.selfKey.PublicKey(); err == nil {
@@ -692,7 +700,7 @@ func (r *publicRoster) handleConn(conn net.Conn) {
 		return
 	}
 	var in publicGroupFrame
-	if err := json.Unmarshal(line, &in); err != nil || in.Kind != publicGroupGossipKind || in.PeerID == "" || in.PeerID == r.selfID {
+	if err := json.Unmarshal(line, &in); err != nil || (in.Kind != publicGroupGossipKind && in.Kind != publicGroupGossipKindV2) || in.PeerID == "" || in.PeerID == r.selfID {
 		return
 	}
 	now := time.Now()
@@ -756,7 +764,7 @@ func (r *publicRoster) exchangeWith(ctx context.Context, dial func(context.Conte
 		return err
 	}
 	in, err := readPublicGroupFrame(conn)
-	if err != nil || in.Kind != publicGroupGossipKind || in.PeerID == "" || in.PeerID == r.selfID {
+	if err != nil || (in.Kind != publicGroupGossipKind && in.Kind != publicGroupGossipKindV2) || in.PeerID == "" || in.PeerID == r.selfID {
 		return err
 	}
 	frameTrusted := verifyPublicFrameSig(in.SenderPub, in.Sig, frameCopyWithoutSig(in), in.PeerID)
@@ -888,7 +896,7 @@ func startPublicLANPresenceLoop(
 				continue
 			}
 			id := strings.TrimSpace(b.PeerID)
-			if b.Kind != publicGroupLANKind || id == "" || id == roster.selfID || len(id) > 128 {
+			if (b.Kind != publicGroupLANKind && b.Kind != publicGroupLANKindV2) || id == "" || id == roster.selfID || len(id) > 128 {
 				continue
 			}
 			now := time.Now()

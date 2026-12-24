@@ -189,6 +189,7 @@ func (s *accountStore) mergeRemoteRevocations(recs []identity.DeviceRevocation) 
 	}
 	if applied > 0 {
 		s.revocationsSynced = true
+		_ = s.saveRevocationsLocked(context.Background())
 		_ = s.saveStateLocked(context.Background())
 	}
 	return applied
