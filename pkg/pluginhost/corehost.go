@@ -39,17 +39,19 @@ var _ wasm.Host = (*LocalCoreHost)(nil)
 // Every call is gated by the plugin's TrustTier, publisher namespace and
 // user-granted capabilities. KV keys are always prefixed with the plugin ID.
 type LocalCoreHost struct {
-	Identity      *identity.NodeIdentity
-	Trust         *identity.TrustStore
-	Mux           transport.StreamMux
-	MuxProvider   func() transport.StreamMux
-	Mailbox       *mailbox.Store
-	Guard         *CapabilityGuard
-	PluginID      string
-	Tier          pb.TrustTier
-	PublisherPub  []byte
-	KVQuotaBytes  int64
-	UIRespondFunc func(ctx context.Context, requestID uint32, status int, body []byte) error
+	Identity     *identity.NodeIdentity
+	Trust        *identity.TrustStore
+	Mux          transport.StreamMux
+	MuxProvider  func() transport.StreamMux
+	Mailbox      *mailbox.Store
+	Guard        *CapabilityGuard
+	PluginID     string
+	Tier         pb.TrustTier
+	PublisherPub []byte
+	KVQuotaBytes int64
+	// UIRespondFunc receives the responding plugin's identity so the wiring
+	// layer can enforce request ownership (SALP-L35).
+	UIRespondFunc func(ctx context.Context, requestID uint32, pluginID string, status int, body []byte) error
 
 	mu         sync.Mutex
 	kv         map[string][]byte
@@ -322,12 +324,16 @@ func (h *LocalCoreHost) UIRespond(ctx context.Context, requestID uint32, status 
 		return err
 	}
 	if h.Guard != nil {
-		if err := h.Guard.Authorize(h.PluginID, CapUIMount, "*"); err != nil {
+		// SALP-L35: ui:mount authorizes through the M15 segment-boundary
+		// syntax on the canonical "/ui" resource instead of a literal "*";
+		// the wiring layer additionally authorizes the recorded request
+		// scope and enforces request ownership.
+		if err := h.Guard.Authorize(h.PluginID, CapUIMount, "/ui"); err != nil {
 			return err
 		}
 	}
 	if h.UIRespondFunc == nil {
 		return errors.New("pluginhost: no UI responder configured")
 	}
-	return h.UIRespondFunc(ctx, requestID, status, body)
+	return h.UIRespondFunc(ctx, requestID, h.PluginID, status, body)
 }

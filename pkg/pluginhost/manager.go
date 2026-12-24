@@ -39,8 +39,56 @@ type Manager struct {
 	hostIdentity   *identity.NodeIdentity
 	hostMux        transport.StreamMux
 	hostMailbox    *mailbox.Store
-	hostUI         func(ctx context.Context, requestID uint32, status int, body []byte) error
+	hostUI         func(ctx context.Context, requestID uint32, pluginID string, status int, body []byte) error
 	protocolOwners map[string]string
+	// uiRequests maps an in-flight UI request to the plugin it was issued
+	// to, so a plugin cannot answer another plugin's request (SALP-L35).
+	uiRequests map[uint32]uiRequestRecord
+}
+
+// uiRequestRecord is the wiring-layer record of an issued UI request.
+type uiRequestRecord struct {
+	pluginID string
+	scope    string
+}
+
+// UIResponseBodyMax caps a single UI response body independently of the
+// 16 MiB host read limit (SALP-L35 item 3).
+const UIResponseBodyMax = 4 << 20
+
+// RecordUIRequest registers an issued UI request with its plugin and the
+// scope the response must satisfy under the M15 grant syntax (SALP-L35).
+func (m *Manager) RecordUIRequest(pluginID string, requestID uint32, scope string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.uiRequests == nil {
+		m.uiRequests = make(map[uint32]uiRequestRecord)
+	}
+	m.uiRequests[requestID] = uiRequestRecord{pluginID: pluginID, scope: scope}
+	return nil
+}
+
+// serveUIRequest is the wiring-layer responder gate: unknown requests,
+// foreign plugins, scope-denied targets and oversized bodies are refused.
+func (m *Manager) serveUIRequest(ctx context.Context, requestID uint32, pluginID string, status int, body []byte, ui func(ctx context.Context, requestID uint32, pluginID string, status int, body []byte) error) error {
+	m.mu.RLock()
+	rec, ok := m.uiRequests[requestID]
+	uiMap := m.uiRequests != nil
+	_ = uiMap
+	m.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("pluginhost: ui request %d was not issued", requestID)
+	}
+	if rec.pluginID != pluginID {
+		return fmt.Errorf("pluginhost: ui request %d belongs to %s", requestID, rec.pluginID)
+	}
+	if err := m.guard.Authorize(pluginID, CapUIMount, rec.scope); err != nil {
+		return err
+	}
+	if len(body) > UIResponseBodyMax {
+		return fmt.Errorf("pluginhost: ui response body %d exceeds cap %d", len(body), UIResponseBodyMax)
+	}
+	return ui(ctx, requestID, pluginID, status, body)
 }
 
 // ConfigureRuntime installs the node identity, transport, mailbox and UI
@@ -48,7 +96,7 @@ type Manager struct {
 // moves already-started builtin plugin protocols to the new transport so a
 // plugin started before the node joins a private network immediately becomes
 // reachable without being restarted.
-func (m *Manager) ConfigureRuntime(ident *identity.NodeIdentity, mux transport.StreamMux, mb *mailbox.Store, ui func(ctx context.Context, requestID uint32, status int, body []byte) error) error {
+func (m *Manager) ConfigureRuntime(ident *identity.NodeIdentity, mux transport.StreamMux, mb *mailbox.Store, ui func(ctx context.Context, requestID uint32, pluginID string, status int, body []byte) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -326,6 +374,7 @@ func NewManager(dir string, trust *identity.TrustStore) (*Manager, error) {
 		records:        make(map[string]*pb.PluginRecord),
 		started:        make(map[string]bool),
 		ipc:            NewIPCRuntime(),
+		uiRequests:     make(map[uint32]uiRequestRecord),
 		protocolOwners: make(map[string]string),
 	}
 	if err := m.loadRecords(); err != nil {
@@ -497,7 +546,11 @@ func (m *Manager) StartPlugin(ctx context.Context, pluginID string) error {
 		host.Mux = m.hostMux
 		host.MuxProvider = m.currentMux
 		host.Mailbox = m.hostMailbox
-		host.UIRespondFunc = m.hostUI
+		if m.hostUI != nil {
+			host.UIRespondFunc = func(ctx context.Context, requestID uint32, pluginID string, status int, body []byte) error {
+				return m.serveUIRequest(ctx, requestID, pluginID, status, body, m.hostUI)
+			}
+		}
 		// SALP-M3: host-level KV quota priority = granted numeric scope >
 		// engine config (default 1MiB) > unlimited (explicitly documented).
 		if host.KVQuotaBytes == 0 {
