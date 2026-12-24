@@ -81,6 +81,9 @@ func openAccountStore(ctx context.Context, dataDir string, seal sealer.Sealer, i
 			var revs []identity.DeviceRevocation
 			if json.Unmarshal(plain, &revs) == nil {
 				s.revocations = revs
+				// Disk files written by older binaries can carry duplicate
+				// records for one PeerID; sanitize on load.
+				s.dedupRevocationsLocked()
 			}
 			clear(plain)
 		}
@@ -131,10 +134,31 @@ func (s *accountStore) saveCertLocked(ctx context.Context, cert *identity.Device
 // isRevokedDeviceLocked reports whether the account revoked this device peer
 // id (SALP-M8 read side: the sealed revocation list must gate reads, not just
 // be written by the revoke endpoint).
-// mergeRemoteRevocations applies account-root-signed revocation records
-// received over gossip (SALP #115 follow-up): only records for the local
-// account, verified against the local account root key, deduplicated by
-// (PeerID, Seq) and monotonic per PeerID. Returns the number applied and
+// dedupRevocationsLocked enforces at most one revocation record per PeerID,
+// keeping the newest sequence, in first-appearance order. Callers hold s.mu.
+func (s *accountStore) dedupRevocationsLocked() {
+	if len(s.revocations) < 2 {
+		return
+	}
+	keep := make(map[string]int, len(s.revocations))
+	for i := range s.revocations {
+		id := s.revocations[i].PeerID
+		if j, ok := keep[id]; !ok || s.revocations[i].Seq > s.revocations[j].Seq {
+			keep[id] = i
+		}
+	}
+	out := make([]identity.DeviceRevocation, 0, len(keep))
+	for i := range s.revocations {
+		if keep[s.revocations[i].PeerID] == i {
+			out = append(out, s.revocations[i])
+		}
+	}
+	s.revocations = out
+}
+
+// mergeRemoteRevocations merges propagated revocations: each record is
+// verified against the local account root key, deduplicated by (PeerID, Seq)
+// and monotonic per PeerID. It returns the number applied and reports
 // whether the node has now seen propagated revocations.
 func (s *accountStore) mergeRemoteRevocations(recs []identity.DeviceRevocation) int {
 	if s == nil || len(recs) == 0 {
@@ -146,6 +170,8 @@ func (s *accountStore) mergeRemoteRevocations(recs []identity.DeviceRevocation) 
 		log.Printf("SALPDEBUG merge rev: no account loaded")
 		return 0
 	}
+	// Sanitize before merging so duplicates loaded from disk cannot survive.
+	s.dedupRevocationsLocked()
 	rootRaw, err := base64.RawURLEncoding.DecodeString(s.account.PublicKey)
 	if err != nil || len(rootRaw) != ed25519.PublicKeySize {
 		return 0
@@ -530,6 +556,7 @@ func (d *Node) handleAccountDeviceRevoke(w http.ResponseWriter, r *http.Request)
 	}
 	d.account.revocations = append(d.account.revocations, *rev)
 	d.account.nextSeq = seq + 1
+	d.account.dedupRevocationsLocked()
 	_ = d.account.saveRevocationsLocked(r.Context())
 	_ = d.account.saveStateLocked(r.Context())
 	writeJSON(w, map[string]any{"ok": true, "revocation": rev})
