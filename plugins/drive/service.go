@@ -341,7 +341,12 @@ func (s *Service) handleWire(req driveWireRequest) map[string]any {
 
 // CallStream sends one drive request over conn and decodes the response.
 func CallStream(conn net.Conn, op, hash string, data []byte) (map[string]any, error) {
-	req := driveWireRequest{Op: op, Hash: hash}
+	return CallStreamGroup(conn, op, "", hash, data)
+}
+
+// CallStreamGroup sends one drive request scoped to groupID over conn.
+func CallStreamGroup(conn net.Conn, op, groupID, hash string, data []byte) (map[string]any, error) {
+	req := driveWireRequest{Op: op, GroupID: groupID, Hash: hash}
 	if len(data) > 0 {
 		req.Data64 = base64.StdEncoding.EncodeToString(data)
 	}
