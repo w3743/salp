@@ -28,6 +28,14 @@ if ($null -eq $s) {
     # mechanism proven to keep the desktop process alive.
     $act = (Get-ScheduledTask -TaskName $taskName).Actions[0]
     Add-Content -Path $log -Value ("=== HEAL restarting via " + $taskName + " ===")
+    # This health script may run under a principal whose APPDATA differs from
+    # the node owner's (the task's own comment: SYSTEM resolves LOCALAPPDATA to
+    # systemprofile). The launched wrapper inherits this environment, so without
+    # the correction the healed node reads the wrong profile: no account loaded,
+    # a drifted fabric identity, and fabric_listen_port 0.
+    $env:APPDATA = $appData
+    $env:LOCALAPPDATA = $localApp
+    $env:USERPROFILE = Split-Path $appData -Parent
     Start-Process -FilePath $act.Execute -ArgumentList @('-NoProfile', '-Command', $act.Arguments) -WindowStyle Hidden
     Start-Sleep -Seconds 12
     $s = Invoke-RestMethod -Uri http://127.0.0.1:8848/api/status -TimeoutSec 5 -ErrorAction SilentlyContinue
