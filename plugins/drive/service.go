@@ -63,6 +63,17 @@ type Service struct {
 	chunkOrder    []string
 	files         map[string]FileRecord
 	relays        []string
+	// peerStream opens a group-stream connection to any online member of the
+	// group; nil until the node wires it (SALP #107 follow-up).
+	peerStream func(ctx context.Context, groupID string) (net.Conn, func(), error)
+}
+
+// SetPeerStream installs the group-stream dialer used by the refresh entry
+// and by on-demand content pulls. Passing nil disables both.
+func (s *Service) SetPeerStream(fn func(ctx context.Context, groupID string) (net.Conn, func(), error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.peerStream = fn
 }
 
 // NewService creates a drive plugin service.
@@ -465,6 +476,15 @@ func CallStreamGroup(conn net.Conn, op, groupID, hash string, data []byte) (map[
 	return out, json.Unmarshal(respRaw, &out)
 }
 
+// getRecord returns the manifest record for fileID without loading chunks;
+// peer records (LocalSaved=false) are included.
+func (s *Service) getRecord(fileID string) (FileRecord, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.files[fileID]
+	return rec, ok
+}
+
 // ServeHTTP serves the official Drive plugin workspace mounted at /p/drive/.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/p/drive")
@@ -509,8 +529,35 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		rec, data, err := s.ReadFile(fileID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
-			return
+			// List-first design (SALP #107 follow-up): content is pulled from
+			// a peer only when clicked and the local store lacks it.
+			rec0, ok0 := s.getRecord(fileID)
+			s.mu.RLock()
+			peerStream := s.peerStream
+			s.mu.RUnlock()
+			if !ok0 || peerStream == nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+			conn, done, derr := peerStream(ctx, rec0.GroupID)
+			if derr != nil {
+				cancel()
+				http.Error(w, "drive: no online peer for "+fileID+": "+derr.Error(), http.StatusBadGateway)
+				return
+			}
+			if _, _, _, ferr := s.FetchFileFromPeer(conn, rec0); ferr != nil {
+				done()
+				cancel()
+				http.Error(w, ferr.Error(), http.StatusBadGateway)
+				return
+			}
+			done()
+			cancel()
+			if rec, data, err = s.ReadFile(fileID); err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
 		}
 		reqGroup := strings.TrimSpace(r.URL.Query().Get("group_id"))
 		if rec.GroupID != "" && rec.GroupID != "public" && reqGroup != rec.GroupID {
@@ -523,6 +570,37 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"file":        rec,
 			"data_base64": base64.StdEncoding.EncodeToString(data),
 		})
+	case path == "/api/refresh" && r.Method == http.MethodPost:
+		var req struct {
+			GroupID string `json:"group_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		groupID := strings.TrimSpace(req.GroupID)
+		s.mu.RLock()
+		peerStream := s.peerStream
+		s.mu.RUnlock()
+		if peerStream == nil {
+			http.Error(w, "drive: no peer connection configured", http.StatusNotImplemented)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		conn, done, err := peerStream(ctx, groupID)
+		if err != nil {
+			http.Error(w, "drive: no online group peer: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer done()
+		added, err := s.SyncFileTable(conn, groupID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "added": added, "files": s.ListGroupFiles(groupID)})
 	case path == "/api/confirm_replica" && r.Method == http.MethodPost:
 		var req struct {
 			FileID string `json:"file_id"`

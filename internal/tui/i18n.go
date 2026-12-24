@@ -123,6 +123,7 @@ type Messages struct {
 	ActNetProbe     string
 	ActNetNearby    string
 	ActUpload       string
+	DriveActRefresh string
 	ActVoiceJoin    string
 	ActBalance      string
 	ActCredit       string
@@ -296,6 +297,7 @@ var catalogs = map[Lang]Messages{
 		ActNetProbe:     "探测连通",
 		ActNetNearby:    "发现附近设备",
 		ActUpload:       "上传本地文件",
+		DriveActRefresh: "刷新群网盘列表",
 		ActVoiceJoin:    "加入语音房间",
 		ActBalance:      "查询贡献",
 		ActCredit:       "增加贡献",
@@ -465,6 +467,7 @@ var catalogs = map[Lang]Messages{
 		ActNetProbe:     "Probe Link",
 		ActNetNearby:    "Discover Nearby Devices",
 		ActUpload:       "Upload File",
+		DriveActRefresh: "Refresh group drive list",
 		ActVoiceJoin:    "Join Voice Room",
 		ActBalance:      "Query Points",
 		ActCredit:       "Add Points",
