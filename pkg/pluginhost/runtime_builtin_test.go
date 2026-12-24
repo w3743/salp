@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/w3743/salp/pkg/identity"
 	"github.com/w3743/salp/pkg/pluginhost/pb"
@@ -102,6 +103,41 @@ func TestBuiltinPluginProtocolRouting(t *testing.T) {
 	}
 	if _, ok := mux.handlers["/salp/official/demo/1.0"]; ok {
 		t.Fatal("protocol still registered after StopPlugin")
+	}
+}
+
+func TestDisablePluginClosesRuntimeStreams(t *testing.T) {
+	mgr, err := NewManager("", identity.NewTrustStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := &fakeMux{handlers: make(map[string]transport.StreamHandler)}
+	mgr.ConfigureRuntime(nil, mux, nil, nil)
+	plugin := &demoBuiltin{manifest: &pb.PluginManifest{
+		PluginId: "demo", Name: "Demo", Version: "1.0.0",
+		RuntimeType: pb.RuntimeType_RUNTIME_BUILTIN,
+		ProtocolIds: []string{"/salp/official/demo/1.0"},
+	}}
+	if err := mgr.RegisterBuiltin(plugin); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.StartPlugin(context.Background(), "demo"); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := mgr.Builtin().OpenStream(context.Background(), "demo")
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	if err := mgr.EnablePlugin("demo", false); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	stream.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 4)
+	if _, err := stream.Read(buf); err == nil {
+		t.Fatal("stream survived disable (M16)")
+	}
+	if _, ok := mux.handlers["/salp/official/demo/1.0"]; ok {
+		t.Fatal("protocol still registered after disable")
 	}
 }
 
