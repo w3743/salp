@@ -79,6 +79,7 @@ type publicPeerEntry struct {
 type publicPeerSnapshot struct {
 	PeerID     string `json:"peer_id"`
 	FabricIPv4 string `json:"fabric_ipv4,omitempty"`
+	FabricPort uint16 `json:"fabric_port,omitempty"`
 	LANAddr    string `json:"lan_addr,omitempty"`
 	AccountID  string `json:"account_id,omitempty"`
 	Online     bool   `json:"online"`
@@ -453,6 +454,7 @@ func (r *publicRoster) snapshot(now time.Time) []publicPeerSnapshot {
 		out = append(out, publicPeerSnapshot{
 			PeerID:     e.PeerID,
 			FabricIPv4: e.FabricIPv4,
+			FabricPort: e.FabricPort,
 			LANAddr:    e.LANAddr,
 			AccountID:  e.AccountID,
 			Online:     nowUnix-e.SeenAt <= onlineSec,
@@ -756,6 +758,7 @@ func (r *publicRoster) handleConn(conn net.Conn) {
 	}
 	now := time.Now()
 	frameTrusted := verifyPublicFrameSig(in.SenderPub, in.Sig, frameCopyWithoutSig(in), in.PeerID)
+	log.Printf("SALPDEBUG gossip recv peer=%s kind=%s fabricPort=%d peers=%d", in.PeerID[:8], in.Kind, in.FabricPort, len(in.Peers))
 	entries := make([]publicPeerEntry, 0, len(in.Peers)+1)
 	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, FabricPort: in.FabricPort, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: now.Unix(), Trusted: frameTrusted, SenderKey: in.SenderPub})
 	entries = append(entries, in.Peers...)
