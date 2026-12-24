@@ -758,7 +758,11 @@ func (r *publicRoster) handleConn(conn net.Conn) {
 	}
 	now := time.Now()
 	frameTrusted := verifyPublicFrameSig(in.SenderPub, in.Sig, frameCopyWithoutSig(in), in.PeerID)
-	log.Printf("SALPDEBUG gossip recv peer=%s kind=%s fabricPort=%d peers=%d", in.PeerID[:8], in.Kind, in.FabricPort, len(in.Peers))
+	peerTag := in.PeerID
+	if len(peerTag) > 8 {
+		peerTag = peerTag[:8]
+	}
+	log.Printf("SALPDEBUG gossip recv peer=%s kind=%s fabricPort=%d peers=%d", peerTag, in.Kind, in.FabricPort, len(in.Peers))
 	entries := make([]publicPeerEntry, 0, len(in.Peers)+1)
 	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, FabricPort: in.FabricPort, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: now.Unix(), Trusted: frameTrusted, SenderKey: in.SenderPub})
 	entries = append(entries, in.Peers...)
