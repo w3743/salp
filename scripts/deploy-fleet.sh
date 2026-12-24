@@ -67,7 +67,8 @@ ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /usr/local/bin/salp-mes
 ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /usr/local/bin/salp-backup.sh" < "$HDIR/salp-backup.sh"
 ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "chmod +x /usr/local/bin/salp-mesh-health.sh /usr/local/bin/salp-backup.sh"
 ssh -o BatchMode=yes -o ConnectTimeout=6 hub-gz "sudo tee /usr/local/bin/easytier-health.sh >/dev/null" < "$HDIR/easytier-health.sh"
-ssh -o BatchMode=yes -o ConnectTimeout=6 hub-gz "sudo chmod +x /usr/local/bin/easytier-health.sh"
+ssh -o BatchMode=yes -o ConnectTimeout=6 hub-gz "sudo tee /usr/local/bin/health-log-backup.sh >/dev/null" < "$HDIR/easytier-health-log-backup.sh"
+ssh -o BatchMode=yes -o ConnectTimeout=6 hub-gz "sudo chmod +x /usr/local/bin/easytier-health.sh /usr/local/bin/health-log-backup.sh"
 
 # sha baseline automation (#93): record per-platform sha of the deployed binaries
 # and push baseline.json next to each node's health script so every health run
