@@ -113,6 +113,8 @@ type publicGroupFrame struct {
 	AccountID  string               `json:"account_id,omitempty"`
 	DeviceCert *identity.DeviceCert `json:"device_cert,omitempty"`
 	Peers      []publicPeerEntry    `json:"peers,omitempty"`
+	// FabricPort is the sender's overlay listen port (SALP #107 follow-up).
+	FabricPort uint16 `json:"fabric_port,omitempty"`
 	// SenderPub and Sig carry the SALP-M5 signature (see publicLANBeacon).
 	SenderPub string `json:"sender_pub,omitempty"`
 	Sig       string `json:"sig,omitempty"`
@@ -532,6 +534,7 @@ func (r *publicRoster) buildFrame(now time.Time) publicGroupFrame {
 		Kind:       publicGroupGossipKindV2,
 		PeerID:     r.selfID,
 		FabricIPv4: r.selfIPv4,
+		FabricPort: r.selfPort,
 		AccountID:  accID,
 		DeviceCert: cert,
 		Peers:      list,
@@ -577,6 +580,7 @@ func (r *publicRoster) buildFrameFor(now time.Time, full bool) publicGroupFrame 
 		Kind:       publicGroupGossipKindV2,
 		PeerID:     r.selfID,
 		FabricIPv4: r.selfIPv4,
+		FabricPort: r.selfPort,
 		Peers:      list,
 	}
 	if r.revocationsFn != nil {
@@ -744,7 +748,7 @@ func (r *publicRoster) handleConn(conn net.Conn) {
 	now := time.Now()
 	frameTrusted := verifyPublicFrameSig(in.SenderPub, in.Sig, frameCopyWithoutSig(in), in.PeerID)
 	entries := make([]publicPeerEntry, 0, len(in.Peers)+1)
-	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: now.Unix(), Trusted: frameTrusted, SenderKey: in.SenderPub})
+	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, FabricPort: in.FabricPort, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: now.Unix(), Trusted: frameTrusted, SenderKey: in.SenderPub})
 	entries = append(entries, in.Peers...)
 	r.merge(now, entries...)
 	r.applyRemoteRevocations(in.Revocations)
