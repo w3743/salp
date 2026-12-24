@@ -23,4 +23,10 @@ Salp 把多台设备连进同一个私人网络，提供终端协作界面、命
 - **运行服务或接入 Agent**　使用 `salp serve` 或 `salp mcp`。参阅[开发与部署](docs/DEVELOPMENT.md)和 [Agent 指南](docs/AGENT_SKILL.md)。
 - **参与开发**　从[双机基线](docs/ROADMAP.md)开始。发布包与开发构建的版本规则见[发布说明](docs/RELEASE_AND_HOSTING.md)。
 
+## 运维（机群操作）
+
+- **批量部署**　`sh ./scripts/deploy-fleet.sh`：tagged 双平台构建＋三节点确定序部署＋幂等 skip（节点已跑构建版本即跳；`--force` 覆盖）＋部署后版本验证＋自动写 `baseline.json` 并推送健康脚本到各节点。
+- **健康监控**　`scripts/health/`：Windows 参数化 ps1（env 派生路径，双节点通用）＋VPS mesh 探针；每次运行写 `Salp\health.log` / `/var/log/salp-mesh-health.log`，二进制 sha 与 `baseline.json` 不符时追加 `DRIFT` 行。
+- **replay 防御**　`SALP_VOICE_STRICT_REPLAY=1` 时生效：timestamp window＋per-sender 单调 seq＋key epoch＋nonce 查重（nonce 查重先于 seq high-water）。
+
 [贡献指南](CONTRIBUTING.md) · [项目管理](docs/PROJECT_MANAGEMENT.md) · [行为准则](CODE_OF_CONDUCT.md) · [获取支持](SUPPORT.md) · [许可证](LICENSE)
