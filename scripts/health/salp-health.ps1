@@ -33,11 +33,25 @@ if ($null -eq $s) {
     $s = Invoke-RestMethod -Uri http://127.0.0.1:8848/api/status -TimeoutSec 5 -ErrorAction SilentlyContinue
   }
 }
+# WeChat library resync visibility (wechat-resync-capture skill §1): record the
+# newest message_0.db mtime so a PC-library re-sync shows up in this health log
+# and can be diffed against the recorded capture cutoff. Empty on nodes without
+# the WeChat library.
+$wechat = ""
+try {
+  $db = Get-ChildItem (Join-Path $env:USERPROFILE 'Documents\xwechat_files') -Directory -ErrorAction Stop |
+    ForEach-Object { Join-Path $_.FullName 'db_storage\message\message_0.db' } |
+    Where-Object { Test-Path $_ } |
+    Get-Item -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1
+  if ($db) { $wechat = $db.LastWriteTime.ToString('yyyy-MM-dd HH:mm') }
+} catch {}
 $sess = @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object RemotePort -eq 11010).Count
 $t = (Get-Content (Join-Path $appData 'salp\desktop\agent\admin-token') -Raw).Trim()
 $rooms = 0
 try { $r = Invoke-RestMethod -Uri http://127.0.0.1:8848/api/desktop/voice/api/rooms -Headers @{Authorization="Bearer $t"} -TimeoutSec 5 -ErrorAction Stop; $rooms = @($r.rooms).Count } catch {}
-Add-Content -Path $log -Value ("=== " + (Get-Date -Format o) + " === version=" + $s.version + " flp=" + $s.fabric_listen_port + " sessions11010=" + $sess + " rooms=" + $rooms + " sha=" + $sha + " sig=" + $s.voice_strict_sig + " replay=" + $s.voice_strict_replay)
+Add-Content -Path $log -Value ("=== " + (Get-Date -Format o) + " === version=" + $s.version + " flp=" + $s.fabric_listen_port + " sessions11010=" + $sess + " rooms=" + $rooms + " sha=" + $sha + " sig=" + $s.voice_strict_sig + " replay=" + $s.voice_strict_replay + " wechat=" + $wechat)
 $bpath = Join-Path (Split-Path $log -Parent) 'baseline.json'
 if (Test-Path $bpath) {
   $b = Get-Content $bpath -Raw | ConvertFrom-Json
