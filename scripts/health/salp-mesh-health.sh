@@ -20,9 +20,15 @@ print('yes' if d.get('connected') else 'no')" 2>/dev/null || echo no)
 if [ "$CONNECTED" != "yes" ]; then
   echo "=== HEAL probe not connected ($PROBE); restarting salp-vps.service ===" >> "$LOG"
   systemctl restart salp-vps.service >> "$LOG" 2>&1
-  sleep 8
-  PROBE2=$(curl -sS -m 10 -X POST -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" -d '{}' http://127.0.0.1:18848/api/network/probe 2>/dev/null)
-  echo "=== post-restart probe=$PROBE2 ===" >> "$LOG"
+  # A restarted node needs a few seconds to re-establish overlay and admission;
+  # a single too-early probe reports connected=false as a timing artifact.
+  PROBE2=""
+  for attempt in 1 2 3; do
+    sleep 8
+    PROBE2=$(curl -sS -m 10 -X POST -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" -d '{}' http://127.0.0.1:18848/api/network/probe 2>/dev/null)
+    printf '%s' "$PROBE2" | grep -q '"connected":true' && break
+  done
+  echo "=== post-restart probe=$PROBE2 (attempts=$attempt) ===" >> "$LOG"
 fi
 BASE=/root/salp-mesh-baseline.json
 if [ -f "$BASE" ]; then
