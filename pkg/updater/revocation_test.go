@@ -359,7 +359,7 @@ func TestCommunityGuardPublishedAtWindow(t *testing.T) {
 		PublishedAtUnix: now.Add(time.Hour).Unix(), AdmissionCert: entry.AdmissionCert,
 		Nonce: entry.Nonce, PublisherSig: entry.PublisherSig,
 	}
-	if err := guard.Validate(&future, now); err == nil {
+	if err := guard.Validate(future, now); err == nil {
 		t.Fatal("future published_at accepted")
 	}
 	stale := &pb.CommunityIndexEntry{
@@ -367,7 +367,7 @@ func TestCommunityGuardPublishedAtWindow(t *testing.T) {
 		PublishedAtUnix: now.Add(-25 * time.Hour).Unix(), AdmissionCert: entry.AdmissionCert,
 		Nonce: entry.Nonce, PublisherSig: entry.PublisherSig,
 	}
-	if err := guard.Validate(&stale, now); err == nil {
+	if err := guard.Validate(stale, now); err == nil {
 		t.Fatal("stale published_at accepted")
 	}
 	// A zero stamp skips the window check; the signature then covers the
@@ -380,7 +380,7 @@ func TestCommunityGuardPublishedAtWindow(t *testing.T) {
 		PublishedAtUnix: now.Add(-48 * time.Hour).Unix(), AdmissionCert: entry.AdmissionCert,
 		Nonce: entry.Nonce, PublisherSig: entry.PublisherSig,
 	}
-	guard.AcceptLoaded(&loaded)
+	guard.AcceptLoaded(loaded)
 	guard.mu.Lock()
 	times := guard.publishTimes[base64RawURL(loaded.Manifest.GetPublisherPubkey())]
 	guard.mu.Unlock()
