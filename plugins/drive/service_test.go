@@ -142,3 +142,38 @@ func TestDriveDeleteFileSweepsOrphanChunks(t *testing.T) {
 		t.Fatal("orphan chunk survived")
 	}
 }
+
+func TestDriveChunkQuotaEvictsOldest(t *testing.T) {
+	svc := NewService(nil)
+	svc.SetChunkQuota(24)
+	a := bytes.Repeat([]byte("a"), 16)
+	b := bytes.Repeat([]byte("b"), 16)
+	recA, err := svc.StoreFile("a.txt", a, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.chunks) != 1 {
+		t.Fatalf("chunks = %d, want 1", len(svc.chunks))
+	}
+	if _, err := svc.StoreFile("b.txt", b, 0); err != nil {
+		t.Fatal(err)
+	}
+	// 32 bytes over a 24-byte cap: the oldest chunk (a) is evicted.
+	if len(svc.chunks) != 1 {
+		t.Fatalf("chunks = %d, want 1 after cap eviction", len(svc.chunks))
+	}
+	if _, ok := svc.chunks[recA.ChunkHashes[0]]; ok {
+		t.Fatal("oldest chunk survived cap eviction")
+	}
+	for _, rec := range svc.ListFiles() {
+		for _, h := range rec.ChunkHashes {
+			if _, ok := svc.chunks[h]; !ok {
+				// a's record references an evicted chunk: expected under cap.
+				if rec.FileID == recA.FileID {
+					continue
+				}
+				t.Fatalf("newer chunk missing: %s", h)
+			}
+		}
+	}
+}
