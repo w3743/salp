@@ -42,6 +42,9 @@ type voiceRoom struct {
 	// replay defense; sequence numbering is per sender, not per room, and a
 	// KeyEpoch change marks a restarted sender whose counter begins again.
 	senderSeq map[string]senderSeqState
+	// seenNonces FIFO-caps replay-nonce memory under strict replay mode.
+	seenNonces map[string]struct{}
+	nonceOrder []string
 }
 
 type senderSeqState struct {
@@ -278,6 +281,18 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 			st.seq = frame.Seq
 			rm.senderSeq[frame.SenderPub] = st
 		}
+		if frame.Nonce != "" {
+			if _, dup := rm.seenNonces[frame.Nonce]; dup {
+				s.mu.Unlock()
+				return nil, errors.New("voice: replayed nonce")
+			}
+			rm.seenNonces[frame.Nonce] = struct{}{}
+			rm.nonceOrder = append(rm.nonceOrder, frame.Nonce)
+			if len(rm.nonceOrder) > 4096 {
+				delete(rm.seenNonces, rm.nonceOrder[0])
+				rm.nonceOrder = rm.nonceOrder[1:]
+			}
+		}
 	}
 	if frame.Seq > rm.latestSeq {
 		rm.latestSeq = frame.Seq
@@ -347,6 +362,7 @@ func (s *Service) getOrCreateRoomLocked(groupID string) *voiceRoom {
 			groupID:      groupID,
 			participants: make(map[string]VoiceParticipant),
 			senderSeq:    make(map[string]senderSeqState),
+			seenNonces:   make(map[string]struct{}),
 		}
 		s.rooms[groupID] = rm
 	}

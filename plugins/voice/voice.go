@@ -45,6 +45,10 @@ type VoiceFrame struct {
 	BucketSize   int    `json:"bucket_size"`
 	Timestamp    int64  `json:"ts"`
 	SigB64       string `json:"sig,omitempty"`
+	// Nonce is an optional per-frame random value. Under
+	// SALP_VOICE_STRICT_REPLAY=1 a repeated nonce within a room is rejected
+	// (defense against same-window duplicates monotonic seq cannot catch).
+	Nonce string `json:"nonce,omitempty"`
 }
 
 // VoiceDecodedFrame is a decrypted voice frame.
