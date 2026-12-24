@@ -29,6 +29,7 @@ import (
 	"github.com/w3743/salp/pkg/gateway"
 	"github.com/w3743/salp/pkg/identity"
 	"github.com/w3743/salp/pkg/mailbox"
+	"github.com/w3743/salp/pkg/netauth"
 	"github.com/w3743/salp/pkg/pluginhost"
 	"github.com/w3743/salp/pkg/pluginhost/pb"
 	"github.com/w3743/salp/pkg/routing"
@@ -1063,6 +1064,20 @@ func (d *Node) handleJoin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"joined": true, "network_name": n.Name, "link_probe": probe})
 		return
 	}
+	rawInvite := strings.TrimSpace(req.Invite)
+	if strings.HasPrefix(strings.ToUpper(rawInvite), "INV4") {
+		// SALP-L9: the netauth root-signed short INV4 is tried first; the
+		// identity-layer INV4 JSON dialect falls through when the code is
+		// not a compact id.token pair and is reported as unsigned.
+		if inviteID, _, derr := netauth.DecodeJoinInviteShort(rawInvite); derr == nil {
+			if !dryRun {
+				http.Error(w, "INV4 require an enrollment service; use a device-bound private invitation for this setup", http.StatusNotImplemented)
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true, "dry_run": true, "signed": true, "invite_id": inviteID})
+			return
+		}
+	}
 	tok, err := identity.ParseInviteCode(req.Invite)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1072,7 +1087,7 @@ func (d *Node) handleJoin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "INV3/INV4 require an enrollment service; use a device-bound private invitation for this setup", http.StatusNotImplemented)
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true, "dry_run": true, "invite_id": tok.InviteID, "network_id": tok.NetworkID, "bootstrap_peers": tok.BootstrapPeers})
+	writeJSON(w, map[string]any{"ok": true, "dry_run": true, "signed": false, "invite_id": tok.InviteID, "network_id": tok.NetworkID, "bootstrap_peers": tok.BootstrapPeers})
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
