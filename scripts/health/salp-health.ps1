@@ -15,6 +15,20 @@ foreach ($e in @('local-stderr.log','c3743-stderr.log')) {
 }
 $sha = (Get-FileHash (Join-Path $localApp 'Salp\bin\salp.exe') -Algorithm SHA256).Hash.Substring(0,12)
 $s = Invoke-RestMethod -Uri http://127.0.0.1:8848/api/status -TimeoutSec 5 -ErrorAction SilentlyContinue
+if ($null -eq $s) {
+  # SALP: a dead desktop node otherwise reports an empty line forever; restart
+  # through whichever bootstrap task exists on this node and retry once.
+  $taskName = 'salp-local-bootstrap'
+  if (-not (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) {
+    $taskName = 'salp-installed-bootstrap'
+  }
+  if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+    Add-Content -Path $log -Value ("=== HEAL restarting via " + $taskName + " ===")
+    Start-ScheduledTask -TaskName $taskName
+    Start-Sleep -Seconds 10
+    $s = Invoke-RestMethod -Uri http://127.0.0.1:8848/api/status -TimeoutSec 5 -ErrorAction SilentlyContinue
+  }
+}
 $sess = @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object RemotePort -eq 11010).Count
 $t = (Get-Content (Join-Path $appData 'salp\desktop\agent\admin-token') -Raw).Trim()
 $rooms = 0
