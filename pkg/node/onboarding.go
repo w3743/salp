@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -380,7 +381,31 @@ func (d *Node) restorePrivateNetwork() error {
 	}
 	d.privateMux, d.privateCRL, d.privateTrust, d.tunnelSvc = mux, crl, trust, tunnelSvc
 	crl.startSync(mux, len(n.Issuer) != 0)
+	d.wireDrivePeerStream()
 	return nil
+}
+
+// wireDrivePeerStream installs the drive plugin's group-stream dialer so the
+// group-drive refresh entry and on-demand content pulls can reach an online
+// member (SALP #107 follow-up).
+func (d *Node) wireDrivePeerStream() {
+	if d.driveSvc == nil {
+		return
+	}
+	d.driveSvc.SetPeerStream(func(ctx context.Context, groupID string) (net.Conn, func(), error) {
+		mux := d.activeMuxLocked()
+		if mux == nil {
+			return nil, nil, errors.New("drive: private network not active")
+		}
+		for _, pid := range mux.Peers() {
+			stream, err := mux.OpenStream(ctx, pid, groupStreamProtocolID)
+			if err != nil {
+				continue
+			}
+			return stream, func() { _ = stream.Close() }, nil
+		}
+		return nil, nil, errors.New("drive: no online group peer")
+	})
 }
 
 // Called under privateMu. Only the first admission may change this profile.
@@ -419,6 +444,7 @@ func (d *Node) activatePrivateNetwork(ctx context.Context, n privateNetwork) err
 		return privateFailure{"storage_failed", err}
 	}
 	d.privateNet, d.privateMux, d.privateCRL, d.privateTrust, d.tunnelSvc = &n, mux, crl, trust, tunnelSvc
+	d.wireDrivePeerStream()
 	crl.startSync(mux, len(n.Issuer) != 0)
 	d.gateway.SetStreamMux(mux)
 	return nil

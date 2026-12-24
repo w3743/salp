@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -66,6 +67,22 @@ type Mux struct {
 	budgetMu  sync.Mutex
 	budgets   map[string]*peerBudget
 	nextSweep time.Time
+
+	peerMu    sync.Mutex
+	connsPeer map[net.Conn]string
+}
+
+// Peers returns the authenticated peer identities currently connected,
+// sorted; empty when nothing is up.
+func (m *Mux) Peers() []string {
+	m.peerMu.Lock()
+	defer m.peerMu.Unlock()
+	out := make([]string, 0, len(m.connsPeer))
+	for _, id := range m.connsPeer {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // NewStreamMux creates a mux that listens on the given overlay TCP port.
@@ -81,6 +98,7 @@ func NewStreamMux(backend OverlayBackend, listenPort uint16, cert tls.Certificat
 		handlers:   make(map[string]StreamHandler),
 		conns:      make(map[net.Conn]struct{}),
 		budgets:    make(map[string]*peerBudget),
+		connsPeer:  make(map[net.Conn]string),
 	}
 }
 
@@ -165,6 +183,14 @@ func (m *Mux) handleConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 	defer m.releasePeerSlot(peerID)
+	m.peerMu.Lock()
+	m.connsPeer[conn] = peerID
+	m.peerMu.Unlock()
+	defer func() {
+		m.peerMu.Lock()
+		delete(m.connsPeer, conn)
+		m.peerMu.Unlock()
+	}()
 	// The original bounded handshake deadline also protects these reads.
 	// Do not impose that deadline on an established application stream;
 	// long-lived protocols own their own read deadline.

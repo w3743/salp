@@ -38,6 +38,7 @@ import (
 	"github.com/w3743/salp/pkg/transport/easytier"
 	"github.com/w3743/salp/pkg/transport/ipv6"
 	"github.com/w3743/salp/pkg/updater"
+	"github.com/w3743/salp/plugins/drive"
 	"github.com/w3743/salp/plugins/ledger"
 	"github.com/w3743/salp/plugins/tunnel"
 	"github.com/w3743/salp/plugins/voice"
@@ -156,6 +157,7 @@ type Node struct {
 	gateway                 *gateway.Gateway
 	ledger                  *ledger.Service
 	voiceRoom               *voice.Service
+	driveSvc                *drive.Service
 	fallback                *updater.FallbackClient
 	trust                   *identity.TrustStore
 	community               *updater.IndexStore
@@ -357,6 +359,7 @@ func New(cfg Config) (*Node, error) {
 		casSwarm:    casSwarm,
 		ledger:      bundle.Ledger,
 		voiceRoom:   bundle.Voice,
+		driveSvc:    bundle.Drive,
 		fallback:    fbClient,
 		trust:       trust,
 		community:   communityStore,

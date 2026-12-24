@@ -6,11 +6,13 @@ import (
 	"net"
 )
 
-// SyncFileTable exchanges group file tables over conn (#38/F8): sends the
-// local records for groupID via the wire "list" op, then merges the peer's
-// records into the local index. Peer records arrive known-but-unsaved
-// (LocalSaved=false); chunked pull happens on demand through
-// FetchFileFromPeer. Local records win on conflict (richer local state).
+// SyncFileTable pulls the peer's group file table over conn (#38/F8) and
+// merges it into the local index: the wire "list" op returns the peer's
+// records for groupID, and unseen records are stored known-but-unsaved
+// (LocalSaved=false). This is a one-way merge of peer metadata under the
+// list-first design — file content is fetched only on click through
+// FetchFileFromPeer, local records win conflicts, and there is no background
+// periodic sync and no bidirectional state replication.
 func (s *Service) SyncFileTable(conn net.Conn, groupID string) (int, error) {
 	resp, err := CallStreamGroup(conn, "list", groupID, "", nil)
 	if err != nil {

@@ -145,6 +145,28 @@ func (*chatModule) Actions(app *App) []Action {
 			},
 		},
 		{
+			ID: "group.refresh", Key: 'r',
+			Label: func(m Messages) string { return m.DriveActRefresh },
+			Desc: func(m Messages) string {
+				return "拉取对端群网盘文件列表并单向合并（内容仍按点击拉取）"
+			},
+			Slash: "/drive-refresh", Usage: "/drive-refresh",
+			Run: func(ctx context.Context, app *App, v map[string]string) error {
+				gid := "public"
+				if c := app.activeConv(); c != nil && c.ID != "" {
+					gid = c.ID
+				}
+				added, err := app.client.DriveRefresh(ctx, gid)
+				if err != nil {
+					return err
+				}
+				app.setToast(fmt.Sprintf("群网盘刷新：合并 %d 条新条目", added), false)
+				app.selectChatTab(1)
+				app.Refresh(ctx)
+				return nil
+			},
+		},
+		{
 			ID: "group.sort", Key: 'o',
 			Label: func(m Messages) string { return pickStr(m, "切换排序", "Sort") },
 			Desc: func(m Messages) string {

@@ -524,6 +524,24 @@ func (c *Client) DriveDownloadInGroup(ctx context.Context, groupID, fileID, dest
 	return out.File, nil
 }
 
+// DriveRefresh pulls the peer's group file table through the group-drive
+// refresh entry (list-first design) and returns the number of newly merged
+// entries. Content stays local until a download is clicked.
+func (c *Client) DriveRefresh(ctx context.Context, groupID string) (int, error) {
+	var out struct {
+		OK    bool   `json:"ok"`
+		Added int    `json:"added"`
+		Error string `json:"error"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/desktop/drive/api/refresh", map[string]string{"group_id": groupID}, &out); err != nil {
+		return 0, err
+	}
+	if !out.OK && out.Error != "" {
+		return 0, errors.New(out.Error)
+	}
+	return out.Added, nil
+}
+
 func (c *Client) DriveConfirmReplica(ctx context.Context, fileID, peerID string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/desktop/drive/api/confirm_replica", map[string]string{
 		"file_id": fileID,

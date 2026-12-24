@@ -668,6 +668,7 @@ func renderExplorerDrive(app *App, c *Conversation, mainW, avail, leftCol int, m
 		{pickStr(m, "⬆ 上传", "⬆ Upload"), "group.upload"},
 		{pickStr(m, "⬇ 下载", "⬇ Download"), "group.download"},
 		{pickStr(m, "✕ 删除", "✕ Delete"), "group.delete"},
+		{pickStr(m, "⟳ 刷新", "⟳ Refresh"), "group.refresh"},
 		{pickStr(m, "⇅ 排序:"+sortLbl, "⇅ Sort:"+sortLbl), "group.sort"},
 	}
 	var tb strings.Builder
