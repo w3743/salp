@@ -64,7 +64,8 @@ cp "$HDIR/salp-win-config-backup.ps1" "/c/Users/S3743/AppData/Local/Salp/salp-wi
 ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "cat > C:/Users/wangj/AppData/Local/Salp/salp-c3743-health.ps1" < "$HDIR/salp-health.ps1"
 ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "cat > C:/Users/wangj/AppData/Local/Salp/salp-win-config-backup.ps1" < "$HDIR/salp-win-config-backup.ps1"
 ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /usr/local/bin/salp-mesh-health.sh" < "$HDIR/salp-mesh-health.sh"
-ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "chmod +x /usr/local/bin/salp-mesh-health.sh"
+ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /usr/local/bin/salp-backup.sh" < "$HDIR/salp-backup.sh"
+ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "chmod +x /usr/local/bin/salp-mesh-health.sh /usr/local/bin/salp-backup.sh"
 
 # sha baseline automation (#93): record per-platform sha of the deployed binaries
 # and push baseline.json next to each node's health script so every health run
