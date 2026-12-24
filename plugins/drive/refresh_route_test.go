@@ -21,12 +21,12 @@ func TestDriveRefreshRouteMergesOnceAndPullsOnDemand(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	dial := func(groupID string) (net.Conn, func(), error) {
+	dial := func(groupID string) ([]net.Conn, func(), error) {
 		cA, cB := net.Pipe()
 		go svcA.Serve(ctx, cA)
-		return cB, func() { cA.Close(); cB.Close() }, nil
+		return []net.Conn{cB}, func() { cA.Close(); cB.Close() }, nil
 	}
-	svcB.SetPeerStream(func(ctx context.Context, groupID string) (net.Conn, func(), error) {
+	svcB.SetPeerStream(func(ctx context.Context, groupID string) ([]net.Conn, func(), error) {
 		return dial(groupID)
 	})
 	post := func(body string) *httptest.ResponseRecorder {
@@ -88,4 +88,43 @@ func decodeB64(t *testing.T, s string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestDriveRefreshSkipsWrongGroupPeer(t *testing.T) {
+	svcA := NewService(nil)
+	svcWrong := NewService(nil) // holds no g1 records
+	svcB := NewService(nil)
+	payload := []byte("drive-wrong-peer-payload")
+	if _, err := svcA.StoreGroupFile("g1", "w.txt", payload, 0); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	cAw, cBw := net.Pipe()
+	go svcWrong.Serve(ctx, cAw)
+	cA, cB := net.Pipe()
+	go svcA.Serve(ctx, cA)
+	svcB.SetPeerStream(func(ctx context.Context, groupID string) ([]net.Conn, func(), error) {
+		return []net.Conn{cBw, cB}, func() {
+			cAw.Close()
+			cBw.Close()
+			cA.Close()
+			cB.Close()
+		}, nil
+	})
+	r := httptest.NewRequest(http.MethodPost, "/p/drive/api/refresh", strings.NewReader(`{"group_id":"g1"}`))
+	w := httptest.NewRecorder()
+	svcB.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("refresh: %d %s", w.Code, w.Body.String())
+	}
+	var out struct {
+		OK    bool `json:"ok"`
+		Added int  `json:"added"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.OK || out.Added != 1 {
+		t.Fatalf("wrong-peer-first refresh = %+v (silent zero would mask a missing group table)", out)
+	}
 }

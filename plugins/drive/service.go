@@ -63,14 +63,14 @@ type Service struct {
 	chunkOrder    []string
 	files         map[string]FileRecord
 	relays        []string
-	// peerStream opens a group-stream connection to any online member of the
-	// group; nil until the node wires it (SALP #107 follow-up).
-	peerStream func(ctx context.Context, groupID string) (net.Conn, func(), error)
+	// peerStream opens group-stream connections to the online peers; nil
+	// until the node wires it (SALP #107 follow-up).
+	peerStream func(ctx context.Context, groupID string) ([]net.Conn, func(), error)
 }
 
 // SetPeerStream installs the group-stream dialer used by the refresh entry
 // and by on-demand content pulls. Passing nil disables both.
-func (s *Service) SetPeerStream(fn func(ctx context.Context, groupID string) (net.Conn, func(), error)) {
+func (s *Service) SetPeerStream(fn func(ctx context.Context, groupID string) ([]net.Conn, func(), error)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.peerStream = fn
@@ -540,20 +540,24 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-			conn, done, derr := peerStream(ctx, rec0.GroupID)
+			conns, done, derr := peerStream(ctx, rec0.GroupID)
 			if derr != nil {
 				cancel()
 				http.Error(w, "drive: no online peer for "+fileID+": "+derr.Error(), http.StatusBadGateway)
 				return
 			}
-			if _, _, _, ferr := s.FetchFileFromPeer(conn, rec0); ferr != nil {
-				done()
-				cancel()
-				http.Error(w, ferr.Error(), http.StatusBadGateway)
-				return
+			var ferr error
+			for _, conn := range conns {
+				if _, _, _, ferr = s.FetchFileFromPeer(conn, rec0); ferr == nil {
+					break
+				}
 			}
 			done()
 			cancel()
+			if ferr != nil {
+				http.Error(w, ferr.Error(), http.StatusBadGateway)
+				return
+			}
 			if rec, data, err = s.ReadFile(fileID); err != nil {
 				http.Error(w, err.Error(), http.StatusNotFound)
 				return
@@ -588,16 +592,24 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
-		conn, done, err := peerStream(ctx, groupID)
+		conns, done, err := peerStream(ctx, groupID)
 		if err != nil {
 			http.Error(w, "drive: no online group peer: "+err.Error(), http.StatusBadGateway)
 			return
 		}
 		defer done()
-		added, err := s.SyncFileTable(conn, groupID)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
+		// Iterate peers until one holds the group's table: a peer outside
+		// the group answers an empty list and would silently merge zero.
+		added := 0
+		for _, conn := range conns {
+			n, serr := s.SyncFileTable(conn, groupID)
+			if serr != nil {
+				continue
+			}
+			added += n
+			if added > 0 {
+				break
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "added": added, "files": s.ListGroupFiles(groupID)})
