@@ -285,14 +285,14 @@ func (h *LocalCoreHost) KVPut(ctx context.Context, key string, value []byte) err
 	internal := h.kvKey(key)
 	old := int64(len(h.kv[internal]))
 	delta := int64(len(value)) - old
-	if h.KVQuotaBytes > 0 {
-		if h.kvUsed+delta > h.KVQuotaBytes {
-			return fmt.Errorf("%w: plugin KV quota %d exceeded", ErrQuotaDenied, h.KVQuotaBytes)
-		}
-		if h.Guard != nil && delta > 0 {
-			if err := h.Guard.Consume(h.PluginID, CapKVRW, delta); err != nil {
-				return err
-			}
+	if h.KVQuotaBytes > 0 && h.kvUsed+delta > h.KVQuotaBytes {
+		return fmt.Errorf("%w: plugin KV quota %d exceeded", ErrQuotaDenied, h.KVQuotaBytes)
+	}
+	// SALP-M3: charge the granted numeric quota independently of the
+	// host-level KVQuotaBytes, so quota-only grants enforce their cap.
+	if h.Guard != nil && delta > 0 {
+		if err := h.Guard.Consume(h.PluginID, CapKVRW, delta); err != nil {
+			return err
 		}
 	}
 	h.kv[internal] = append([]byte(nil), value...)

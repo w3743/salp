@@ -133,8 +133,29 @@ func (g *CapabilityGuard) Authorize(pluginID, capType, requested string) error {
 				return nil
 			}
 		}
+		// SALP-M3: a numeric scope doubles as access for its capability type
+		// (quota-only grants stay usable); Consume enforces the byte cap.
+		if _, err := strconv.ParseInt(strings.TrimSpace(scope), 10, 64); err == nil {
+			return nil
+		}
 	}
 	return fmt.Errorf("%w: %s lacks %s for %q", ErrCapabilityDenied, pluginID, capType, requested)
+}
+
+// NumericQuota returns the strictest explicit byte quota granted for
+// pluginID/capType, or -1 when no numeric scope is granted (SALP-M3).
+func (g *CapabilityGuard) NumericQuota(pluginID, capType string) int64 {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	limit := int64(-1)
+	for _, scope := range g.grants[pluginID][capType] {
+		if n, err := strconv.ParseInt(strings.TrimSpace(scope), 10, 64); err == nil {
+			if limit < 0 || n < limit {
+				limit = n
+			}
+		}
+	}
+	return limit
 }
 
 // CheckProtocol enforces both the trusted namespace rule and the capability
