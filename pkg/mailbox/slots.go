@@ -25,6 +25,11 @@ const slotMaxPerSlot = 128
 var ErrAckDenied = errors.New("mailbox acknowledgment denied")
 var ErrSlotCapacity = errors.New("mailbox capacity reached")
 
+// ErrSlotRateLimited reports a peer exceeding its per-window put budget
+// (SALP-M12 item 1: the slot RPC authorizes by seed knowledge alone, so a
+// rate limit bounds what a stranger can fill).
+var ErrSlotRateLimited = errors.New("mailbox slot put rate limit exceeded")
+
 type SlotEnvelope struct {
 	EnvelopeID     string `json:"envelope_id"`
 	SlotID         string `json:"slot_id"`

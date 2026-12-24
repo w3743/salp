@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/w3743/salp/pkg/transport"
@@ -82,10 +83,50 @@ func slotRPCCode(err error) string {
 		return "not-found"
 	case errors.Is(err, ErrSlotCapacity):
 		return "capacity"
+	case errors.Is(err, ErrSlotRateLimited):
+		return "rate-limited"
 	default:
 		return "internal"
 	}
 }
+
+// slotPeerBudget is a fixed-window per-peer put budget (SALP-M12 item 1).
+type slotPeerBudget struct {
+	count int
+	reset time.Time
+}
+
+type slotPeerLimiter struct {
+	mu      sync.Mutex
+	window  time.Duration
+	maxPer  int
+	now     func() time.Time
+	budgets map[string]*slotPeerBudget
+}
+
+func newSlotPeerLimiter(window time.Duration, maxPer int) *slotPeerLimiter {
+	return &slotPeerLimiter{window: window, maxPer: maxPer, now: time.Now, budgets: make(map[string]*slotPeerBudget)}
+}
+
+func (l *slotPeerLimiter) allow(peer string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	b := l.budgets[peer]
+	if b == nil || !now.Before(b.reset) {
+		l.budgets[peer] = &slotPeerBudget{count: 1, reset: now.Add(l.window)}
+		return true
+	}
+	if b.count >= l.maxPer {
+		return false
+	}
+	b.count++
+	return true
+}
+
+// defaultSlotPeerLimiter bounds stranger puts on the slot RPC (10/min/peer).
+var defaultSlotPeerLimiter = newSlotPeerLimiter(time.Minute, 10)
+
 func slotRPCError(code string) error {
 	switch code {
 	case "":
@@ -133,7 +174,11 @@ func RegisterSlotRPC(mux *transport.Mux, s *SlotStore) error {
 		switch req.Op {
 		case "put":
 			if req.Envelope != nil && req.Slot == "" && req.Cursor == "" && req.ID == "" && req.Limit == 0 && len(req.Token) == 0 {
-				err = s.Put(ctx, *req.Envelope)
+				if !defaultSlotPeerLimiter.allow(stream.PeerID()) {
+					err = ErrSlotRateLimited
+				} else {
+					err = s.Put(ctx, *req.Envelope)
+				}
 			}
 		case "pull":
 			if req.Envelope == nil && req.ID == "" && len(req.Token) == 0 {
