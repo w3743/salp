@@ -334,6 +334,18 @@ func (d *Node) startPrivateNetworkFull(n privateNetwork) (*transport.Mux, *priva
 	}); err != nil {
 		return nil, nil, nil, nil, err
 	}
+	// The drive wire protocol must exist on the private mux too: the drive
+	// dialer runs over activeMux(), which is the private mux once joined
+	// (SALP #107 fleet acceptance).
+	if err = m.RegisterProtocol(driveStreamProtocolID, func(ctx context.Context, s transport.Stream) error {
+		if d.driveSvc == nil {
+			_ = s.Close()
+			return nil
+		}
+		return d.driveSvc.Serve(ctx, s)
+	}); err != nil {
+		return nil, nil, nil, nil, err
+	}
 	tunnelSvc, err := d.buildPrivateTunnelService(m, n, trust, crl)
 	if err != nil {
 		return nil, nil, nil, nil, err
