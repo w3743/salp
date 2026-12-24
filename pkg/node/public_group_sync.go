@@ -362,6 +362,7 @@ func (r *publicRoster) mergeEntries(now time.Time, entries ...publicPeerEntry) (
 			r.peers[id] = publicPeerEntry{
 				PeerID:     id,
 				FabricIPv4: ipStr,
+				FabricPort: e.FabricPort,
 				LANAddr:    lanStr,
 				AccountID:  accID,
 				DeviceCert: cert,
@@ -397,6 +398,13 @@ func (r *publicRoster) mergeEntries(now time.Time, entries ...publicPeerEntry) (
 			if accID == "" {
 				accID, cert = prev.AccountID, prev.DeviceCert
 			}
+			// The advertised port follows the newest knowledge (SALP #107
+			// follow-up): a portless legacy entry is upgraded when the peer
+			// starts advertising one.
+			port := prev.FabricPort
+			if e.FabricPort > 0 {
+				port = e.FabricPort
+			}
 			trusted, senderKey := prev.Trusted, prev.SenderKey
 			if e.Trusted {
 				trusted, senderKey = e.Trusted, e.SenderKey
@@ -404,6 +412,7 @@ func (r *publicRoster) mergeEntries(now time.Time, entries ...publicPeerEntry) (
 			r.peers[id] = publicPeerEntry{
 				PeerID:     id,
 				FabricIPv4: ipStr,
+				FabricPort: port,
 				LANAddr:    lanStr,
 				AccountID:  accID,
 				DeviceCert: cert,

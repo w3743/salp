@@ -224,3 +224,34 @@ func TestStatusIncludesPublicPeers(t *testing.T) {
 		t.Fatalf("unexpected public_peers: %+v", doc.PublicPeers)
 	}
 }
+
+func TestMergeEntriesPreservesFabricPort(t *testing.T) {
+	r := newPublicRoster("self", "100.64.1.1", 0, nil)
+	now := time.Now()
+	_, added := r.mergeEntries(now, publicPeerEntry{
+		PeerID:     "peer-a",
+		FabricIPv4: "100.64.1.2",
+		FabricPort: 8800,
+		SeenAt:     now.Unix(),
+		Trusted:    true,
+	})
+	if !added {
+		t.Fatal("entry not added")
+	}
+	// A later portless observation must not drop the known port.
+	r.mergeEntries(now.Add(time.Second), publicPeerEntry{
+		PeerID:     "peer-a",
+		FabricIPv4: "100.64.1.2",
+		SeenAt:     now.Add(time.Second).Unix(),
+		Trusted:    true,
+	})
+	r.mu.Lock()
+	e := r.peers["peer-a"]
+	r.mu.Unlock()
+	if e.FabricPort != 8800 {
+		t.Fatalf("fabric port lost on merge: %+v", e)
+	}
+	if got := r.publicPeerEndpoints(); len(got) != 1 || got[0] != "peer-a@100.64.1.2:8800" {
+		t.Fatalf("endpoints = %v", got)
+	}
+}
