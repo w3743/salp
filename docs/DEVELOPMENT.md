@@ -63,3 +63,9 @@ pwsh -NoProfile -Command {
 - [systemd 模板](../deploy/systemd/salp.service)要求准备 `salp` 用户、可执行文件、配置和可写数据目录。将 `data_dir` 指向 `/var/lib/salp`。每个目录只交给一个进程。
 - [Docker 模板](../deploy/docker/Dockerfile)默认构建基础节点，未启用内置插件标签。配置挂载到 `/etc/salp/salpd.json`，数据卷挂载到 `/var/lib/salp` 并在配置中指定。仅使用干净源码构建，管理 API 保持回环访问。
 - 本机 CLI/MCP 的凭据范围和迁移见 [Agent 指南](AGENT_SKILL.md)。操作系统自启、软件更新和开机后能否恢复连接要分开验证。
+
+## 机群运维脚本
+
+- [scripts/deploy-fleet.sh](../scripts/deploy-fleet.sh)：tagged 双平台构建＋三节点确定序部署＋幂等 skip（`--force` 覆盖）＋部署后版本验证＋自动写 `baseline.json`＋推送健康/备份脚本到各节点。
+- [scripts/health/](../scripts/health/)：Windows 参数化健康 ps1、VPS mesh 探针与周备份、hub-gz 探针与日志备份、Windows 配置备份 ps1——全部仓内化，由 deploy-fleet 推送；健康日志带二进制 sha 与 baseline 自校（DRIFT 行）。
+- 面向用户的运维说明见 [README 运维节](../README.md#运维机群操作)。
