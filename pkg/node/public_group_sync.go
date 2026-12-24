@@ -552,6 +552,7 @@ func (r *publicRoster) buildFrame(now time.Time) publicGroupFrame {
 	}
 	if r.revocationsFn != nil {
 		frame.Revocations = r.revocationsFn()
+		log.Printf("SALPDEBUG gossip send revocations=%d", len(frame.Revocations))
 	}
 	if r.selfKey != nil {
 		if pub, err := r.selfKey.PublicKey(); err == nil {
@@ -767,6 +768,7 @@ func (r *publicRoster) handleConn(conn net.Conn) {
 	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, FabricPort: in.FabricPort, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: now.Unix(), Trusted: frameTrusted, SenderKey: in.SenderPub})
 	entries = append(entries, in.Peers...)
 	r.merge(now, entries...)
+	log.Printf("SALPDEBUG gossip recv revocations=%d", len(in.Revocations))
 	r.applyRemoteRevocations(in.Revocations)
 	_ = writePublicGroupFrame(conn, r.buildFrame(now))
 }
