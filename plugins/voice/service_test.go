@@ -541,3 +541,38 @@ func TestVoiceStrictReplayNonce(t *testing.T) {
 		t.Fatal("strict accepted duplicate nonce")
 	}
 }
+
+func TestVoiceNonceDupDoesNotConsumeSeq(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	senderPub := base64.RawURLEncoding.EncodeToString(pub)
+	roomKey := []byte("0123456789abcdef0123456789abcdef")
+	svc := NewService(senderPub, "Alice", func(groupID string, epoch uint64) ([]byte, bool) {
+		return roomKey, true
+	})
+	svc.Join("room-1", senderPub, "Alice", "owner")
+	padded, bucket, err := PadCBR("audio/ogg", []byte("opus-packet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Now().Unix()
+	mk := func(seq uint64, nonce string) VoiceFrame {
+		c, err := SealPayload(roomKey, "room-1", 1, seq, senderPub, ts, padded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return VoiceFrame{Seq: seq, GroupID: "room-1", SenderPub: senderPub, SenderName: "Alice", KeyEpoch: 1, CipherB64: c, BucketSize: bucket, Timestamp: ts, Nonce: nonce}
+	}
+	t.Setenv("SALP_VOICE_STRICT_REPLAY", "1")
+	if _, err := svc.IngestFrame(mk(7, "n1")); err != nil {
+		t.Fatalf("first nonce frame rejected: %v", err)
+	}
+	if _, err := svc.IngestFrame(mk(8, "n1")); err == nil {
+		t.Fatal("dup nonce at larger seq accepted")
+	}
+	if _, err := svc.IngestFrame(mk(8, "n2")); err != nil {
+		t.Fatalf("legit frame at same seq rejected after nonce dup: %v", err)
+	}
+}

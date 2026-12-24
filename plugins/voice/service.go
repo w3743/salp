@@ -270,6 +270,16 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 	// Off by default (live peers may resend); SALP_VOICE_STRICT_REPLAY=1
 	// rejects same-window duplicates the timestamp window cannot catch.
 	if os.Getenv("SALP_VOICE_STRICT_REPLAY") == "1" {
+		// Nonce duplication is checked BEFORE the seq high-water advances: a
+		// duplicate-nonce frame carrying a larger seq must not consume the
+		// high-water, or the next legitimate frame at that seq would be
+		// wrongly rejected as a replayed sequence number.
+		if frame.Nonce != "" {
+			if _, dup := rm.seenNonces[frame.Nonce]; dup {
+				s.mu.Unlock()
+				return nil, errors.New("voice: replayed nonce")
+			}
+		}
 		st := rm.senderSeq[frame.SenderPub]
 		switch {
 		case st.epoch != frame.KeyEpoch:
@@ -282,10 +292,6 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 			rm.senderSeq[frame.SenderPub] = st
 		}
 		if frame.Nonce != "" {
-			if _, dup := rm.seenNonces[frame.Nonce]; dup {
-				s.mu.Unlock()
-				return nil, errors.New("voice: replayed nonce")
-			}
 			rm.seenNonces[frame.Nonce] = struct{}{}
 			rm.nonceOrder = append(rm.nonceOrder, frame.Nonce)
 			if len(rm.nonceOrder) > 4096 {
