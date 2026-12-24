@@ -465,7 +465,11 @@ func VerifyEnrollmentServiceGrant(net TrustedNetwork, g EnrollmentServiceGrant, 
 	if err := VerifyRootQuorum(net.SegmentPub, CanonicalEnrollGrantBytes(g), g.RootSigB64, g.RootCosigs); err != nil {
 		return fmt.Errorf("enrollment service grant signature invalid: %w", err)
 	}
-	if rev.Status == RevocationStatusSynced && rev.List != nil {
+	switch rev.Status {
+	case RevocationStatusSynced:
+		if rev.List == nil {
+			return errors.New("revocation_state_unknown")
+		}
 		if _, err := VerifyAdminRevocationList(net, *rev.List, rev.KnownMinSeq, nowUnix, skewSecs); err != nil {
 			return err
 		}
@@ -474,6 +478,11 @@ func VerifyEnrollmentServiceGrant(net TrustedNetwork, g EnrollmentServiceGrant, 
 				return errors.New("enrollment service key has been revoked")
 			}
 		}
+	default:
+		// Unknown or Stale fail closed, mirroring the admin path (SALP-M9):
+		// an enrollment service must not issue while revocation state is
+		// unconfirmed.
+		return fmt.Errorf("revocation_state_%s", strings.ToLower(string(rev.Status)))
 	}
 	return nil
 }

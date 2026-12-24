@@ -382,6 +382,11 @@ func NewEnrollService(cfg EnrollServiceConfig) (*EnrollService, error) {
 	if strings.TrimSpace(cfg.Network.SegmentPub) == "" {
 		return nil, errors.New("enrollment service missing network segment_pub")
 	}
+	if cfg.Revocation == nil {
+		// SALP-M9: never silent — grant verification fails closed on
+		// unknown revocation state, so operators must know the list is absent.
+		fmt.Fprintln(os.Stderr, "enroll: revocation list missing at startup; enrollment grant verification fails closed until a list is synced")
+	}
 	netID, err := NetworkIDFromSegmentPub(cfg.Network.SegmentPub)
 	if err != nil {
 		return nil, err
