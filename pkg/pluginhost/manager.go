@@ -636,6 +636,10 @@ func (m *Manager) EnablePlugin(pluginID string, enabled bool) error {
 	}
 	if !enabled {
 		m.unregisterPluginProtocols(pluginID)
+		// SALP-M16: disable is stop — close the runtimes too, otherwise
+		// active streams and wasm instances outlive the disabled state.
+		_ = m.builtin.ClosePlugin(pluginID)
+		_ = m.wasm.ClosePlugin(pluginID)
 	}
 	return nil
 }
