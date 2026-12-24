@@ -34,7 +34,10 @@ jobs:
         run: go vet ./...
 
       - name: go test
-        run: go test -count=1 -timeout 300s ./...
+        # -p 1 serializes package test execution: the pkg/node gossip and
+        # update-timing tests starve under parallel CPU contention and flake
+        # red without a real regression (CI firmware fix).
+        run: go test -count=1 -timeout 300s -p 1 ./...
 
       - name: go test -race (voice service)
         run: go test -race -count=1 -timeout 300s ./plugins/voice/
