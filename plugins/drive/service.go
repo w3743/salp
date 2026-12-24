@@ -385,11 +385,22 @@ func (s *Service) handleWire(req driveWireRequest) map[string]any {
 			return map[string]any{"ok": false, "error": "chunk hash mismatch"}
 		}
 		s.mu.Lock()
+		_, existed := s.chunks[got]
+		// SALP-M14 item 3: inbound wire chunks charge the storage quota too,
+		// so a remote peer cannot fill a node past its byte budget.
+		if !existed && s.maxBytes > 0 && s.usedBytesLocked()+int64(len(data)) > s.maxBytes {
+			s.mu.Unlock()
+			return map[string]any{"ok": false, "error": ErrQuotaExceeded.Error()}
+		}
 		if err := s.persistChunkLocked(got, data); err != nil {
 			s.mu.Unlock()
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
+		if !existed {
+			s.chunkOrder = append(s.chunkOrder, got)
+		}
 		s.chunks[got] = data
+		s.enforceChunkCapLocked()
 		s.mu.Unlock()
 		return map[string]any{"ok": true, "hash": got}
 	case "get_chunk":
@@ -404,7 +415,13 @@ func (s *Service) handleWire(req driveWireRequest) map[string]any {
 		}
 		return map[string]any{"ok": true, "hash": strings.ToLower(req.Hash), "data_b64": base64.StdEncoding.EncodeToString(data)}
 	case "list":
-		return map[string]any{"ok": true, "files": s.ListGroupFiles(req.GroupID)}
+		resp := map[string]any{"ok": true, "files": s.ListGroupFiles(req.GroupID)}
+		// SALP-M14 item 1: an unscoped list spans groups; label the response
+		// so consumers know the metadata is cross-group.
+		if strings.TrimSpace(req.GroupID) == "" {
+			resp["cross_group"] = true
+		}
+		return resp
 	default:
 		return map[string]any{"ok": false, "error": "unknown op"}
 	}
