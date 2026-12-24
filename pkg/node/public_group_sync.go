@@ -248,9 +248,11 @@ func (r *publicRoster) applyRemoteRevocations(recs []identity.DeviceRevocation) 
 	r.mu.Lock()
 	fn := r.onRevocations
 	r.mu.Unlock()
-	if fn != nil {
-		fn(recs)
+	if fn == nil {
+		log.Printf("SALPDEBUG applyRemoteRevocations: no consumer wired (%d recs)", len(recs))
+		return
 	}
+	fn(recs)
 }
 
 const publicFrameSigDomain = "salp-public-frame-v1\x00"
