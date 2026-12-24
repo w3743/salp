@@ -23,9 +23,13 @@ if ($null -eq $s) {
     $taskName = 'salp-installed-bootstrap'
   }
   if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+    # The scheduler-spawned wrapper exits silently on this host (salp never
+    # appears); launching the task's own action through Start-Process is the
+    # mechanism proven to keep the desktop process alive.
+    $act = (Get-ScheduledTask -TaskName $taskName).Actions[0]
     Add-Content -Path $log -Value ("=== HEAL restarting via " + $taskName + " ===")
-    Start-ScheduledTask -TaskName $taskName
-    Start-Sleep -Seconds 10
+    Start-Process -FilePath $act.Execute -ArgumentList @('-NoProfile', '-Command', $act.Arguments) -WindowStyle Hidden
+    Start-Sleep -Seconds 12
     $s = Invoke-RestMethod -Uri http://127.0.0.1:8848/api/status -TimeoutSec 5 -ErrorAction SilentlyContinue
   }
 }
