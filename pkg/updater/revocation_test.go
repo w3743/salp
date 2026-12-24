@@ -388,3 +388,102 @@ func TestCommunityGuardPublishedAtWindow(t *testing.T) {
 		t.Fatalf("window not trimmed on reload: %d stamps", len(times))
 	}
 }
+
+func TestRevocationStoreSelfClaimCaughtByIndex(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := identity.NewTrustStore(rootPub)
+	guard := NewCommunityGuard(trust, CommunityLimits{MaxPublishesPerDay: 10})
+	idx := NewCommunityPluginIndex(guard)
+	identA, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubA, _ := identA.PublicKey()
+	privA, _ := identA.PrivateKey()
+	identB, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB, _ := identB.PublicKey()
+	privB, _ := identB.PrivateKey()
+	certA, err := identity.IssueAdmissionCert(identity.AdmissionCert{
+		SubjectPubKey: identA.SignPublic,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
+	}, rootPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certB, err := identity.IssueAdmissionCert(identity.AdmissionCert{
+		SubjectPubKey: identB.SignPublic,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
+	}, rootPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("self-claim-artifact"))
+	sha := hex.EncodeToString(sum[:])
+	now := time.Now()
+	manifestA := &pb.PluginManifest{
+		PluginId: "echo", Name: "Echo", Version: "0.1.0",
+		RuntimeType:    pb.RuntimeType_RUNTIME_WASM_SANDBOX,
+		ProtocolIds:    []string{"/pub/" + pluginhost.PublisherKeyPrefix(pubA) + "/echo/0.1.0/echo"},
+		ArtifactSha256: sha, ArtifactSize: uint64(len(sum)),
+		PublisherPubkey: pubA, AdmissionCert: certA,
+	}
+	if err := pluginhost.SignPluginManifestCommunity(manifestA, privA); err != nil {
+		t.Fatal(err)
+	}
+	entryA := &pb.CommunityIndexEntry{
+		Manifest: manifestA, ChunkHashes: []string{sha},
+		PublishedAtUnix: now.Unix(), AdmissionCert: certA, Nonce: []byte("sc-na"),
+	}
+	if err := SignCommunityEntry(entryA, privA, pubA); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.Add(entryA, now); err != nil {
+		t.Fatalf("index add: %v", err)
+	}
+	store, err := OpenRevocationStore(t.TempDir(), trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetOriginalPublisherLookup(idx.PublisherOf)
+	manifestB := &pb.PluginManifest{
+		PluginId: "echo", Name: "Echo", Version: "0.1.0",
+		RuntimeType:    pb.RuntimeType_RUNTIME_WASM_SANDBOX,
+		ProtocolIds:    []string{"/pub/" + pluginhost.PublisherKeyPrefix(pubB) + "/echo/0.1.0/echo"},
+		ArtifactSha256: sha, ArtifactSize: uint64(len(sum)),
+		PublisherPubkey: pubB, AdmissionCert: certB,
+	}
+	if err := pluginhost.SignPluginManifestCommunity(manifestB, privB); err != nil {
+		t.Fatal(err)
+	}
+	// B revokes A's artifact and claims itself as the original publisher.
+	rec := &PublisherRevocation{
+		PluginID: "echo", Version: "0.1.0", ArtifactSHA256: sha,
+		PublisherPubkey:         pubB,
+		OriginalPublisherPubkey: pubB,
+		AdmissionCert:           certB, Nonce: []byte("sc-nb"),
+		TimestampUnix: now.Unix(),
+	}
+	if err := SignPublisherRevocation(rec, privB); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(rec, now); err == nil {
+		t.Fatal("self-claim cross-publisher revocation accepted")
+	}
+	// The official-root co-signature closes it.
+	canonical, err := canonicalRevocationBytes(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.RootSignature = ed25519.Sign(rootPriv, canonical)
+	if err := store.Add(rec, now); err != nil {
+		t.Fatalf("co-signed self-claim revocation: %v", err)
+	}
+}

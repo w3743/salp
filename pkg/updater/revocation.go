@@ -299,11 +299,13 @@ func (s *RevocationStore) Add(rec *PublisherRevocation, now time.Time) error {
 	// publisher for records that do not declare it; a signer other than that
 	// publisher still requires the official-root co-signature.
 	if s.originalPublisherLookup != nil {
+		// SALP-L29 follow-up: the local index is authoritative when it holds
+		// an entry, so a false self-claim (OriginalPublisherPubkey = self
+		// while the index names another publisher) is caught; the declared
+		// value only fills gaps the index does not cover.
 		orig := rec.OriginalPublisherPubkey
-		if len(orig) == 0 {
-			if looked, ok := s.originalPublisherLookup(rec.PluginID, rec.ArtifactSHA256); ok && len(looked) > 0 {
-				orig = looked
-			}
+		if looked, ok := s.originalPublisherLookup(rec.PluginID, rec.ArtifactSHA256); ok && len(looked) > 0 {
+			orig = looked
 		}
 		if len(orig) > 0 && !bytes.Equal(orig, rec.PublisherPubkey) {
 			cosigned := false
