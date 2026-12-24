@@ -72,6 +72,21 @@ func (r *BuiltinRuntime) Plugins() []string {
 	return out
 }
 
+// builtinPeerIDKey carries the mux stream peer identity into a builtin
+// plugin's Serve context (SALP-M14 item 4): the manager injects it at
+// OpenStream time so per-peer policy becomes possible without a wire change.
+type builtinPeerIDKey struct{}
+
+// PeerIDFromContext returns the peer identity of the stream a builtin plugin
+// is serving; empty when the caller did not inject one.
+func PeerIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(builtinPeerIDKey{}).(string)
+	return id
+}
+
 // OpenStream opens one in-memory pipe to a builtin plugin, starting its Serve
 // loop if not already running. The first call owns the plugin lifetime.
 func (r *BuiltinRuntime) OpenStream(ctx context.Context, pluginID string) (net.Conn, error) {

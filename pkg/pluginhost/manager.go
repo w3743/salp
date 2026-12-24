@@ -249,6 +249,9 @@ func (m *Manager) startBuiltin(pluginID string) error {
 func (m *Manager) builtinProtocolHandler(pluginID string) transport.StreamHandler {
 	pid := pluginID
 	return func(streamCtx context.Context, stream transport.Stream) error {
+		// SALP-M14 item 4: carry the peer identity into the plugin's Serve
+		// context so builtin plugins can apply per-peer policy.
+		streamCtx = context.WithValue(streamCtx, builtinPeerIDKey{}, stream.PeerID())
 		conn, err := m.builtin.OpenStream(streamCtx, pid)
 		if err != nil {
 			return err

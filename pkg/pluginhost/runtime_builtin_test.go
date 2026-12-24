@@ -277,3 +277,54 @@ func TestBuiltinStartDuringRuntimeSwitch(t *testing.T) {
 		}
 	}
 }
+
+type peerCapturingBuiltin struct {
+	manifest *pb.PluginManifest
+	seen     chan string
+}
+
+func (d *peerCapturingBuiltin) Manifest() *pb.PluginManifest { return d.manifest }
+func (d *peerCapturingBuiltin) Serve(ctx context.Context, conn net.Conn) error {
+	d.seen <- PeerIDFromContext(ctx)
+	return nil
+}
+
+func TestBuiltinServeContextCarriesPeerID(t *testing.T) {
+	mgr, err := NewManager("", identity.NewTrustStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := &fakeMux{handlers: make(map[string]transport.StreamHandler)}
+	mgr.ConfigureRuntime(nil, mux, nil, nil)
+	plugin := &peerCapturingBuiltin{
+		manifest: &pb.PluginManifest{
+			PluginId: "peerctx", Name: "PeerCtx", Version: "1.0.0",
+			RuntimeType: pb.RuntimeType_RUNTIME_BUILTIN,
+			ProtocolIds: []string{"/salp/official/peerctx/1.0"},
+		},
+		seen: make(chan string, 1),
+	}
+	if err := mgr.RegisterBuiltin(plugin); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.StartPlugin(context.Background(), "peerctx"); err != nil {
+		t.Fatal(err)
+	}
+	handler := mux.handlers["/salp/official/peerctx/1.0"]
+	if handler == nil {
+		t.Fatal("protocol not registered")
+	}
+	client, server := net.Pipe()
+	defer client.Close()
+	go func() {
+		_ = handler(context.Background(), &testStreamConn{Conn: server, protocol: "/salp/official/peerctx/1.0", peer: "p9"})
+	}()
+	select {
+	case got := <-plugin.seen:
+		if got != "p9" {
+			t.Fatalf("PeerIDFromContext = %q, want p9", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("serve context peer id never observed")
+	}
+}

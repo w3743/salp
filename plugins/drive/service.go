@@ -13,6 +13,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -244,6 +246,23 @@ func (s *Service) DeleteFile(fileID string) bool {
 	}
 	prev := s.files[fileID]
 	delete(s.files, fileID)
+	// SALP-M14 item 2: chunks are content-addressed and shared; sweep the
+	// ones no remaining file references so deletes actually free bytes.
+	used := make(map[string]struct{})
+	for _, rec := range s.files {
+		for _, h := range rec.ChunkHashes {
+			used[strings.ToLower(strings.TrimSpace(h))] = struct{}{}
+		}
+	}
+	for h := range s.chunks {
+		if _, keep := used[h]; keep {
+			continue
+		}
+		delete(s.chunks, h)
+		if s.storeDir != "" {
+			_ = os.Remove(filepath.Join(s.storeDir, driveChunksDir, h))
+		}
+	}
 	if err := s.persistManifestLocked(); err != nil {
 		s.files[fileID] = prev
 		return false
