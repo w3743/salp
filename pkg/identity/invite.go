@@ -70,6 +70,11 @@ func EncodeInviteCodeShort(tok InviteToken) (string, error) {
 // its own by design — anchoring comes from the client's fixed network profile
 // and netauth.VerifyInviteReleaseAnchor applies anchors to the enrollment
 // response, where both sides are known.
+//
+// Entry-point separation: the node /api/join handler parses the identity-layer
+// INV3 dialect only; the netauth INV3 dialect lives on the enrollment service
+// side and has no node consumer; INV4 ownership sits with the netauth short
+// invite. The two INV3 dialects therefore never meet in one parser.
 func ParseInviteCode(raw string) (*InviteToken, error) {
 	raw = strings.TrimSpace(raw)
 	prefix, encoded, ok := strings.Cut(raw, ":")
