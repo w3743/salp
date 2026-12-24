@@ -392,19 +392,29 @@ func (d *Node) wireDrivePeerStream() {
 	if d.driveSvc == nil {
 		return
 	}
-	d.driveSvc.SetPeerStream(func(ctx context.Context, groupID string) (net.Conn, func(), error) {
-		mux := d.activeMuxLocked()
+	d.driveSvc.SetPeerStream(func(ctx context.Context, groupID string) ([]net.Conn, func(), error) {
+		// The refresh/download handlers run without privateMu, so use the
+		// locking entry point rather than activeMuxLocked.
+		mux := d.activeMux()
 		if mux == nil {
 			return nil, nil, errors.New("drive: private network not active")
 		}
+		var conns []net.Conn
 		for _, pid := range mux.Peers() {
 			stream, err := mux.OpenStream(ctx, pid, groupStreamProtocolID)
 			if err != nil {
 				continue
 			}
-			return stream, func() { _ = stream.Close() }, nil
+			conns = append(conns, stream)
 		}
-		return nil, nil, errors.New("drive: no online group peer")
+		if len(conns) == 0 {
+			return nil, nil, errors.New("drive: no online group peer")
+		}
+		return conns, func() {
+			for _, c := range conns {
+				_ = c.Close()
+			}
+		}, nil
 	})
 }
 
