@@ -2,6 +2,7 @@ package updater
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -27,20 +28,28 @@ type PublisherRevocation struct {
 	Version         string `json:"version"`
 	ArtifactSHA256  string `json:"artifact_sha256"`
 	PublisherPubkey []byte `json:"publisher_pubkey"`
-	AdmissionCert   []byte `json:"admission_cert"`
-	Nonce           []byte `json:"nonce"`
-	TimestampUnix   int64  `json:"timestamp_unix"`
-	Signature       []byte `json:"signature"`
+	// OriginalPublisherPubkey names the publisher that shipped the revoked
+	// artifact; a different signer is only accepted with a root co-signature
+	// (SALP-L29). Empty keeps the legacy single-publisher semantics.
+	OriginalPublisherPubkey []byte `json:"original_publisher_pubkey,omitempty"`
+	AdmissionCert           []byte `json:"admission_cert"`
+	Nonce                   []byte `json:"nonce"`
+	TimestampUnix           int64  `json:"timestamp_unix"`
+	Signature               []byte `json:"signature"`
+	// RootSignature is an optional official-root co-signature over the same
+	// canonical bytes; required for cross-publisher revocations.
+	RootSignature []byte `json:"root_signature,omitempty"`
 }
 
 type canonicalPublisherRevocation struct {
-	PluginID        string `json:"plugin_id"`
-	Version         string `json:"version"`
-	ArtifactSHA256  string `json:"artifact_sha256"`
-	PublisherPubkey []byte `json:"publisher_pubkey"`
-	AdmissionCert   []byte `json:"admission_cert"`
-	Nonce           []byte `json:"nonce"`
-	TimestampUnix   int64  `json:"timestamp_unix"`
+	PluginID                string `json:"plugin_id"`
+	Version                 string `json:"version"`
+	ArtifactSHA256          string `json:"artifact_sha256"`
+	PublisherPubkey         []byte `json:"publisher_pubkey"`
+	OriginalPublisherPubkey []byte `json:"original_publisher_pubkey,omitempty"`
+	AdmissionCert           []byte `json:"admission_cert"`
+	Nonce                   []byte `json:"nonce"`
+	TimestampUnix           int64  `json:"timestamp_unix"`
 }
 
 func canonicalRevocationBytes(rec *PublisherRevocation) ([]byte, error) {
@@ -51,6 +60,7 @@ func canonicalRevocationBytes(rec *PublisherRevocation) ([]byte, error) {
 		PluginID: rec.PluginID, Version: rec.Version, ArtifactSHA256: rec.ArtifactSHA256,
 		PublisherPubkey: rec.PublisherPubkey, AdmissionCert: rec.AdmissionCert,
 		Nonce: rec.Nonce, TimestampUnix: rec.TimestampUnix,
+		OriginalPublisherPubkey: rec.OriginalPublisherPubkey,
 	})
 }
 
@@ -111,6 +121,22 @@ func VerifyPublisherRevocation(rec *PublisherRevocation, trust *identity.TrustSt
 	}
 	if len(rec.Signature) != ed25519.SignatureSize || !ed25519.Verify(ed25519.PublicKey(rec.PublisherPubkey), payload, rec.Signature) {
 		return fmt.Errorf("%w: revocation signature", ErrInvalidIndex)
+	}
+	// SALP-L29: a revocation signed by a key other than the original publisher
+	// is only accepted with an official-root co-signature over the same
+	// canonical bytes; the local community index can supply the original
+	// publisher as a third lookup path where present.
+	if len(rec.OriginalPublisherPubkey) > 0 && !bytes.Equal(rec.OriginalPublisherPubkey, rec.PublisherPubkey) {
+		coSigned := false
+		for _, root := range trust.Roots() {
+			if len(rec.RootSignature) == ed25519.SignatureSize && ed25519.Verify(root, payload, rec.RootSignature) {
+				coSigned = true
+				break
+			}
+		}
+		if !coSigned {
+			return fmt.Errorf("%w: cross-publisher revocation requires root co-signature", ErrInvalidIndex)
+		}
 	}
 	ts := time.Unix(rec.TimestampUnix, 0)
 	if ts.After(now.Add(24*time.Hour)) || ts.Before(now.Add(-365*24*time.Hour)) {

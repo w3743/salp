@@ -165,3 +165,83 @@ func TestRevocationStoreAppliesCertAndPeerClasses(t *testing.T) {
 		t.Fatal("re-encoded cert did not match canonical fingerprint")
 	}
 }
+
+func TestVerifyPublisherRevocationCrossPublisherRequiresRootCosign(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := identity.NewTrustStore(rootPub)
+	origIdent, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPub, _ := origIdent.PublicKey()
+	otherIdent, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPub, _ := otherIdent.PublicKey()
+	otherPriv, _ := otherIdent.PrivateKey()
+	cert, err := identity.IssueAdmissionCert(identity.AdmissionCert{
+		SubjectPubKey: otherIdent.SignPublic,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
+	}, rootPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("cross-publisher-artifact"))
+	base := PublisherRevocation{
+		PluginID: "echo", Version: "0.1.0", ArtifactSHA256: hex.EncodeToString(sum[:]),
+		PublisherPubkey:         otherPub,
+		OriginalPublisherPubkey: origPub,
+		AdmissionCert:           cert, Nonce: []byte("cross-nonce"),
+		TimestampUnix: time.Now().Unix(),
+	}
+	if err := SignPublisherRevocation(&base, otherPriv); err != nil {
+		t.Fatal(err)
+	}
+	// Cross-publisher without root co-signature is refused.
+	if err := VerifyPublisherRevocation(&base, trust, time.Now()); err == nil {
+		t.Fatal("cross-publisher revocation accepted without root co-signature")
+	}
+	// With an official-root co-signature over the same canonical bytes it is
+	// accepted.
+	canonical, err := canonicalRevocationBytes(&base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.RootSignature = ed25519.Sign(rootPriv, canonical)
+	if err := VerifyPublisherRevocation(&base, trust, time.Now()); err != nil {
+		t.Fatalf("co-signed cross-publisher revocation: %v", err)
+	}
+	// Same-publisher revocation (original == signer) needs no co-signature.
+	sameIdent, err := identity.GenerateNodeIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	samePub, _ := sameIdent.PublicKey()
+	samePriv, _ := sameIdent.PrivateKey()
+	sameCert, err := identity.IssueAdmissionCert(identity.AdmissionCert{
+		SubjectPubKey: sameIdent.SignPublic,
+		IssuedAt:      time.Now().Add(-time.Minute).Unix(),
+		ExpiresAt:     time.Now().Add(time.Hour).Unix(),
+	}, rootPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same := PublisherRevocation{
+		PluginID: "echo", Version: "0.1.0", ArtifactSHA256: hex.EncodeToString(sum[:]),
+		PublisherPubkey:         samePub,
+		OriginalPublisherPubkey: samePub,
+		AdmissionCert:           sameCert, Nonce: []byte("same-nonce"),
+		TimestampUnix: time.Now().Unix(),
+	}
+	if err := SignPublisherRevocation(&same, samePriv); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPublisherRevocation(&same, trust, time.Now()); err != nil {
+		t.Fatalf("same-publisher revocation: %v", err)
+	}
+}
