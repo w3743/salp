@@ -483,10 +483,10 @@ func (c *FallbackClient) CheckAndRecover(ctx context.Context, p2pHealthy bool, f
 				CoreVersion:    bundle.CoreVersion,
 				Sequence:       bundle.Sequence,
 				ArtifactSHA256: selected.ArtifactSHA256,
-				ArtifactSize:   uint64(len(artifact)),
+				ArtifactSize:   selected.ArtifactSize,
 				StagedPath:     stagedPath,
 				MirrorUsed:     mirrorURL,
-				StagedAtUnix:   time.Now().Unix(),
+				StagedAtUnix:   now.Unix(),
 			}); err != nil {
 				return nil, err
 			}
