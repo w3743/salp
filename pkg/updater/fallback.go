@@ -490,6 +490,9 @@ func (c *FallbackClient) CheckAndRecover(ctx context.Context, p2pHealthy bool, f
 			}); err != nil {
 				return nil, err
 			}
+			// SALP-L33 parity: StartupStage also caches the verified manifest
+			// so the recovered node can seed neighbors afterwards.
+			_ = SaveVerifiedManifest(c.StageDir, bundle)
 		}
 		return &FallbackResult{
 			Action:         FallbackActionArtifactStaged,

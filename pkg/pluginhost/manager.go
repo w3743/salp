@@ -75,8 +75,6 @@ func (m *Manager) RecordUIRequest(pluginID string, requestID uint32, scope strin
 func (m *Manager) serveUIRequest(ctx context.Context, requestID uint32, pluginID string, status int, body []byte, ui func(ctx context.Context, requestID uint32, pluginID string, status int, body []byte) error) error {
 	m.mu.RLock()
 	rec, ok := m.uiRequests[requestID]
-	uiMap := m.uiRequests != nil
-	_ = uiMap
 	m.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("pluginhost: ui request %d was not issued", requestID)
