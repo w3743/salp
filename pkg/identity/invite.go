@@ -63,6 +63,13 @@ func EncodeInviteCodeShort(tok InviteToken) (string, error) {
 // ParseInviteCode parses INV3: and INV4: codes. The built-in global network
 // root trust information is applied by the caller; this function validates
 // structure and expiry.
+//
+// SALP-L9: an INV4 here is the identity-layer JSON dialect, unsigned and
+// preview-only; the netauth root-signed short INV4 is a compact id.token pair
+// decoded by netauth.DecodeJoinInviteShort. INV4 carries no release anchor of
+// its own by design — anchoring comes from the client's fixed network profile
+// and netauth.VerifyInviteReleaseAnchor applies anchors to the enrollment
+// response, where both sides are known.
 func ParseInviteCode(raw string) (*InviteToken, error) {
 	raw = strings.TrimSpace(raw)
 	prefix, encoded, ok := strings.Cut(raw, ":")
