@@ -90,6 +90,10 @@ type publicLANBeacon struct {
 	// receivers verify Sig against SenderPub and PeerID derived from it.
 	SenderPub string `json:"sender_pub,omitempty"`
 	Sig       string `json:"sig,omitempty"`
+	// Revocations carries this account's device revocation records so they
+	// propagate with the account (SALP #115 follow-up); records are
+	// account-root signed and verified by the receiver independently.
+	Revocations []identity.DeviceRevocation `json:"revocations,omitempty"`
 }
 
 type publicGroupFrame struct {
@@ -102,6 +106,9 @@ type publicGroupFrame struct {
 	// SenderPub and Sig carry the SALP-M5 signature (see publicLANBeacon).
 	SenderPub string `json:"sender_pub,omitempty"`
 	Sig       string `json:"sig,omitempty"`
+	// Revocations carries this account's device revocation records over the
+	// LAN beacon as well (SALP #115 follow-up).
+	Revocations []identity.DeviceRevocation `json:"revocations,omitempty"`
 }
 
 // publicRoster tracks devices known to be present in the shared public group.
@@ -114,7 +121,11 @@ type publicRoster struct {
 	selfKey  *identity.NodeIdentity
 	// revokedFn gates account ids on revocation (SALP-M8); nil means no
 	// revocation knowledge (legacy/standalone rosters).
-	revokedFn        func(string) bool
+	revokedFn func(string) bool
+	// revocationsFn supplies this account's revocation records to gossip
+	// senders; onRevocations merges received records into the account store.
+	revocationsFn    func() []identity.DeviceRevocation
+	onRevocations    func([]identity.DeviceRevocation)
 	port             uint16
 	peers            map[string]publicPeerEntry
 	onChange         func(members []string)
@@ -173,6 +184,30 @@ func (r *publicRoster) setRevokedFn(fn func(string) bool) {
 	r.mu.Lock()
 	r.revokedFn = fn
 	r.mu.Unlock()
+}
+
+// setRevocationPropagation wires the account-root revocation propagation
+// pair (SALP #115 follow-up): the sender side supplies records to attach and
+// the receiver side merges verified records into the account store.
+func (r *publicRoster) setRevocationPropagation(sender func() []identity.DeviceRevocation, receiver func([]identity.DeviceRevocation)) {
+	r.mu.Lock()
+	r.revocationsFn = sender
+	r.onRevocations = receiver
+	r.mu.Unlock()
+}
+
+// applyRemoteRevocations hands received records to the account store when a
+// consumer is wired.
+func (r *publicRoster) applyRemoteRevocations(recs []identity.DeviceRevocation) {
+	if len(recs) == 0 {
+		return
+	}
+	r.mu.Lock()
+	fn := r.onRevocations
+	r.mu.Unlock()
+	if fn != nil {
+		fn(recs)
+	}
 }
 
 const publicFrameSigDomain = "salp-public-frame-v1\x00"
@@ -391,6 +426,9 @@ func (r *publicRoster) buildLANBeacon(now time.Time) publicLANBeacon {
 		DeviceCert: cert,
 		SentAt:     now.Unix(),
 	}
+	if r.revocationsFn != nil {
+		beacon.Revocations = r.revocationsFn()
+	}
 	if r.selfKey != nil {
 		if pub, err := r.selfKey.PublicKey(); err == nil {
 			beacon.SenderPub = base64.RawURLEncoding.EncodeToString(pub)
@@ -455,6 +493,9 @@ func (r *publicRoster) buildFrame(now time.Time) publicGroupFrame {
 		AccountID:  accID,
 		DeviceCert: cert,
 		Peers:      list,
+	}
+	if r.revocationsFn != nil {
+		frame.Revocations = r.revocationsFn()
 	}
 	if r.selfKey != nil {
 		if pub, err := r.selfKey.PublicKey(); err == nil {
@@ -660,6 +701,7 @@ func (r *publicRoster) handleConn(conn net.Conn) {
 	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: now.Unix(), Trusted: frameTrusted, SenderKey: in.SenderPub})
 	entries = append(entries, in.Peers...)
 	r.merge(now, entries...)
+	r.applyRemoteRevocations(in.Revocations)
 	_ = writePublicGroupFrame(conn, r.buildFrame(now))
 }
 
@@ -722,6 +764,7 @@ func (r *publicRoster) exchangeWith(ctx context.Context, dial func(context.Conte
 	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: time.Now().Unix(), Trusted: frameTrusted, SenderKey: in.SenderPub})
 	entries = append(entries, in.Peers...)
 	r.merge(time.Now(), entries...)
+	r.applyRemoteRevocations(in.Revocations)
 	return nil
 }
 
@@ -865,6 +908,7 @@ func startPublicLANPresenceLoop(
 				}
 			}
 			beaconTrusted := verifyPublicFrameSig(b.SenderPub, b.Sig, beaconCopyWithoutSig(b), id)
+			roster.applyRemoteRevocations(b.Revocations)
 			_, added := roster.mergeEntries(now, publicPeerEntry{
 				PeerID:     id,
 				FabricIPv4: b.FabricIPv4,
@@ -1149,6 +1193,16 @@ func (d *Node) initPublicRosterLocked() {
 		defer d.account.mu.Unlock()
 		return d.account.isRevokedDeviceLocked(pid)
 	})
+	d.publicRoster.setRevocationPropagation(
+		func() []identity.DeviceRevocation {
+			d.account.mu.RLock()
+			defer d.account.mu.RUnlock()
+			return append([]identity.DeviceRevocation(nil), d.account.revocations...)
+		},
+		func(recs []identity.DeviceRevocation) {
+			d.account.mergeRemoteRevocations(recs)
+		},
+	)
 	d.publicRoster.setUpdateHandler(d.servePeerUpdateFrame)
 	d.publicRoster.setChatHandler(d.handlePublicGroupChatFrame)
 	d.publicRoster.setVoiceRoomFrameHandler(d.handleVoiceRoomFrame)
