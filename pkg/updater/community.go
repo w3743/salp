@@ -75,7 +75,12 @@ type CommunityGuard struct {
 	mu           sync.Mutex
 	publishTimes map[string][]time.Time
 	seenNonces   map[string]struct{}
-	seenHashes   map[string]struct{}
+	// seenHashes is keyed per publisher (SALP-L30): the same artifact hash
+	// under two publishers is a collision, not a duplicate.
+	seenHashes map[string]struct{}
+	// hashOwners maps an artifact hash to the publisher that first registered
+	// it, so a later different publisher is rejected.
+	hashOwners map[string]string
 }
 
 // CommunityLimits configures default anti-abuse limits.
@@ -105,6 +110,7 @@ func NewCommunityGuard(trust *identity.TrustStore, limits CommunityLimits) *Comm
 		publishTimes:       make(map[string][]time.Time),
 		seenNonces:         make(map[string]struct{}),
 		seenHashes:         make(map[string]struct{}),
+		hashOwners:         make(map[string]string),
 	}
 }
 
@@ -164,6 +170,15 @@ func (g *CommunityGuard) Validate(e *pb.CommunityIndexEntry, now time.Time) erro
 	if g.Trust.IsRevokedPeer(verified.PeerID, verified.SubjectPubKey) {
 		return fmt.Errorf("%w: publisher revoked", ErrReplay)
 	}
+	// SALP-L30: the admission cert itself can be revoked independently of the
+	// publisher peer and the artifact hash.
+	if g.Trust.IsRevokedCert(e.GetAdmissionCert()) {
+		return fmt.Errorf("%w: admission cert revoked", ErrReplay)
+	}
+	// SALP-L30: the manifest artifact hash must be present and well formed.
+	if !ValidChunkHash(strings.ToLower(strings.TrimSpace(m.GetArtifactSha256()))) {
+		return fmt.Errorf("%w: invalid artifact sha256", ErrInvalidIndex)
+	}
 	if err := g.Trust.CheckRevocation(m.GetArtifactSha256(), m.GetPublisherPubkey()); err != nil {
 		return err
 	}
@@ -205,8 +220,18 @@ func (g *CommunityGuard) Add(e *pb.CommunityIndexEntry, now time.Time) error {
 	if _, ok := g.seenNonces[nonceKey]; ok {
 		return fmt.Errorf("%w: nonce replayed", ErrReplay)
 	}
-	if _, ok := g.seenHashes[hash]; ok {
+	hashKey := pubKey + ":" + hash
+	if _, ok := g.seenHashes[hashKey]; ok {
 		return fmt.Errorf("%w: duplicate artifact hash", ErrReplay)
+	}
+	// SALP-L30: the same hash under a different publisher is a collision;
+	// reject rather than let first-seen-wins confuse provenance.
+	if owner, ok := g.hashOwners[hash]; ok && owner != pubKey {
+		tag := owner
+		if len(tag) > 8 {
+			tag = tag[:8]
+		}
+		return fmt.Errorf("%w: artifact hash collision with publisher %s", ErrReplay, tag)
 	}
 	times := g.publishTimes[pubKey]
 	cutoff := now.Add(-24 * time.Hour)
@@ -221,7 +246,8 @@ func (g *CommunityGuard) Add(e *pb.CommunityIndexEntry, now time.Time) error {
 	}
 	g.publishTimes[pubKey] = append(kept, now)
 	g.seenNonces[nonceKey] = struct{}{}
-	g.seenHashes[hash] = struct{}{}
+	g.seenHashes[hashKey] = struct{}{}
+	g.hashOwners[hash] = pubKey
 	return nil
 }
 
@@ -243,7 +269,8 @@ func (g *CommunityGuard) AcceptLoaded(e *pb.CommunityIndexEntry) {
 	defer g.mu.Unlock()
 	g.publishTimes[pubKey] = append(g.publishTimes[pubKey], now)
 	g.seenNonces[nonceKey] = struct{}{}
-	g.seenHashes[hash] = struct{}{}
+	g.seenHashes[pubKey+":"+hash] = struct{}{}
+	g.hashOwners[hash] = pubKey
 }
 
 // CommunityPluginIndex is the in-memory, gossip-synchronised community index.
@@ -251,6 +278,27 @@ type CommunityPluginIndex struct {
 	mu      sync.RWMutex
 	guard   *CommunityGuard
 	entries map[string]*pb.CommunityIndexEntry
+}
+
+// PublisherOf returns the publisher key that shipped the given artifact hash
+// for the plugin, from the locally held community index (SALP-L29 point 2).
+func (i *CommunityPluginIndex) PublisherOf(pluginID, hash string) ([]byte, bool) {
+	if i == nil {
+		return nil, false
+	}
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	for _, e := range i.entries {
+		m := e.GetManifest()
+		if m == nil || m.GetPluginId() != pluginID {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(m.GetArtifactSha256())) == hash {
+			return m.GetPublisherPubkey(), true
+		}
+	}
+	return nil, false
 }
 
 // NewCommunityPluginIndex creates an empty community index.

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,27 @@ type IndexStore struct {
 	path    string
 	guard   *CommunityGuard
 	entries map[string]*pb.CommunityIndexEntry
+}
+
+// PublisherOf returns the publisher key that shipped the given artifact hash
+// for the plugin from the persisted community index (SALP-L29 point 2).
+func (s *IndexStore) PublisherOf(pluginID, hash string) ([]byte, bool) {
+	if s == nil {
+		return nil, false
+	}
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, e := range s.entries {
+		m := e.GetManifest()
+		if m == nil || m.GetPluginId() != pluginID {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(m.GetArtifactSha256())) == hash {
+			return m.GetPublisherPubkey(), true
+		}
+	}
+	return nil, false
 }
 
 // OpenIndexStore opens (or creates) a persistent community index store in dir.
