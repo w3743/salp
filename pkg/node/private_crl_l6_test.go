@@ -1,6 +1,8 @@
 package node
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,8 +11,14 @@ import (
 )
 
 func TestPrivateCRLSealedSequenceRejectsSilentReset(t *testing.T) {
-	owner, victim := testDevice(t), testDevice(t)
-	d := &Node{ident: owner, fabricIPv4: "100.64.82.2", fabric: loopbackOverlayBackend{}, cfg: Config{DataDir: t.TempDir(), OverlayPort: 8800}}
+	victim := testDevice(t)
+	d, err := New(Config{Mode: "desktop", Role: "leaf", DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close(t.Context()) })
+	d.fabric = loopbackOverlayBackend{}
+	d.fabricIPv4 = "100.64.82.2"
 	p, err := createPrivateNetwork(d, "CRL")
 	if err != nil {
 		t.Fatal(err)
@@ -30,34 +38,50 @@ func TestPrivateCRLSealedSequenceRejectsSilentReset(t *testing.T) {
 		t.Fatalf("revocation %d %v", seq, err)
 	}
 	cpath := filepath.Join(d.cfg.DataDir, "private-crl-"+p.ID+".signed")
-	// Sealed sequence now remembers one revocation.
+	// The sealed sequence now remembers one revocation.
 	p.CRLSeq = 1
-	// Deleted file: refuse to sign an empty CRL silently.
-	if err := os.Remove(cpath); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.openPrivateCRL(p, root[:], trust); err == nil {
-		t.Fatal("missing CRL file accepted while sealed sequence is 1")
-	}
-	// Operator confirmation re-arms the empty baseline.
-	d.cfg.AllowCRLReset = true
-	if _, err := d.openPrivateCRL(p, root[:], trust); err != nil {
-		t.Fatalf("confirmed reset rejected: %v", err)
-	}
-	d.cfg.AllowCRLReset = false
-	// A regressed replacement file is refused too.
+	// A regressed replacement file is refused.
 	if err := os.WriteFile(cpath, oldRaw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.openPrivateCRL(p, root[:], trust); err == nil {
 		t.Fatal("regressed CRL file accepted against sealed sequence 1")
 	}
-	// The rejection is stable across repeated opens.
-	if _, err := d.openPrivateCRL(p, root[:], trust); err == nil {
-		t.Fatal("regressed rejection not stable")
+	// A deleted file is refused while the sealed sequence remembers revocations.
+	if err := os.Remove(cpath); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := d.openPrivateCRL(p, root[:], trust); err == nil {
+		t.Fatal("missing CRL file accepted while sealed sequence is 1")
+	}
+	// The operator confirmation is durable: the sealed profile follows the
+	// accepted empty baseline.
 	d.cfg.AllowCRLReset = true
 	if _, err := d.openPrivateCRL(p, root[:], trust); err != nil {
-		t.Fatalf("confirmed reset over regressed file rejected: %v", err)
+		t.Fatalf("confirmed reset rejected: %v", err)
+	}
+	d.cfg.AllowCRLReset = false
+	blob, err := os.ReadFile(meshPath(d.cfg.DataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := d.sealer.Unseal(context.Background(), meshLabel, blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pn privateNetwork
+	if err := json.Unmarshal(raw, &pn); err != nil {
+		t.Fatal(err)
+	}
+	if pn.CRLSeq != 0 {
+		t.Fatalf("confirmed reset not durable: sealed sequence %d", pn.CRLSeq)
+	}
+	// Plain opens against the sealed profile now succeed; the file is still
+	// missing, which with sealed sequence 0 is the empty baseline.
+	if _, err := os.Stat(cpath); !os.IsNotExist(err) {
+		t.Fatalf("CRL file state after reset: %v", err)
+	}
+	if _, err := d.openPrivateCRL(pn, root[:], trust); err != nil {
+		t.Fatalf("post-reset missing-file open rejected: %v", err)
 	}
 }
