@@ -307,7 +307,15 @@ func (m *Mux) OpenStream(ctx context.Context, peerID string, protocolID string) 
 	}
 	_ = conn.SetDeadline(time.Time{})
 	m.track(conn, true)
-	return &streamConn{Conn: secured, protocolID: protocolID, peerID: actual, onClose: func() { m.track(conn, false) }}, nil
+	m.peerMu.Lock()
+	m.connsPeer[conn] = actual
+	m.peerMu.Unlock()
+	return &streamConn{Conn: secured, protocolID: protocolID, peerID: actual, onClose: func() {
+		m.track(conn, false)
+		m.peerMu.Lock()
+		delete(m.connsPeer, conn)
+		m.peerMu.Unlock()
+	}}, nil
 }
 
 // RegisterProtocol registers the handler for protocolID. Reserved official
