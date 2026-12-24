@@ -495,6 +495,15 @@ func (m *Manager) StartPlugin(ctx context.Context, pluginID string) error {
 		host.MuxProvider = m.currentMux
 		host.Mailbox = m.hostMailbox
 		host.UIRespondFunc = m.hostUI
+		// SALP-M3: host-level KV quota priority = granted numeric scope >
+		// engine config (default 1MiB) > unlimited (explicitly documented).
+		if host.KVQuotaBytes == 0 {
+			if q := m.guard.NumericQuota(pluginID, CapKVRW); q > 0 {
+				host.KVQuotaBytes = q
+			} else {
+				host.KVQuotaBytes = m.wasm.Config().KVQuotaBytes
+			}
+		}
 		m.mu.RUnlock()
 		if err := m.wasm.Instantiate(ctx, pluginID, raw, host); err != nil {
 			return err
