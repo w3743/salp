@@ -189,12 +189,17 @@ func (s *accountStore) identityHint() (accountID, deviceName string, cert *ident
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	// SALP-L7: statusSummary and identityHint agree on account priority.
+	if s.account != nil {
+		if s.deviceCert != nil {
+			c := *s.deviceCert
+			return s.account.AccountID, c.DeviceName, &c
+		}
+		return s.account.AccountID, "", nil
+	}
 	if s.deviceCert != nil {
 		c := *s.deviceCert
 		return c.AccountID, c.DeviceName, &c
-	}
-	if s.account != nil {
-		return s.account.AccountID, "", nil
 	}
 	return "", "", nil
 }
@@ -276,6 +281,8 @@ func (d *Node) handleAccountRecover(w http.ResponseWriter, r *http.Request) {
 		RecoveryCode string `json:"recovery_code"`
 		DisplayName  string `json:"display_name"`
 		DeviceName   string `json:"device_name"`
+		// Replace allows an explicit overwrite when an account is loaded.
+		Replace bool `json:"replace"`
 	}
 	if err := onboardingJSON(w, r, &req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
@@ -288,6 +295,11 @@ func (d *Node) handleAccountRecover(w http.ResponseWriter, r *http.Request) {
 	}
 	d.account.mu.Lock()
 	defer d.account.mu.Unlock()
+	// SALP-L7: recovery must not silently replace a loaded account.
+	if d.account.account != nil && !req.Replace {
+		http.Error(w, errors.New("account already present; retry with replace true").Error(), http.StatusConflict)
+		return
+	}
 	if err := acc.SaveSealed(r.Context(), d.account.seal, d.account.dir); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -379,6 +391,11 @@ func (d *Node) handleAccountDeviceBind(w http.ResponseWriter, r *http.Request) {
 	}
 	if d.account.ident == nil || cert.PeerID != d.account.ident.PeerID {
 		http.Error(w, errors.New("device cert does not match this device peer id").Error(), http.StatusBadRequest)
+		return
+	}
+	// SALP-L7: cross-check the cert account against a loaded local account.
+	if d.account.account != nil && cert.AccountID != "" && cert.AccountID != d.account.account.AccountID {
+		http.Error(w, errors.New("device cert account does not match local account").Error(), http.StatusConflict)
 		return
 	}
 	d.account.mu.Lock()

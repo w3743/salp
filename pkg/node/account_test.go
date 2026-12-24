@@ -145,3 +145,58 @@ func TestPublicRosterRejectsUnverifiedAccountID(t *testing.T) {
 		t.Fatalf("expected verified account_id %q, got %q", acc.AccountID, got)
 	}
 }
+
+func TestNodeAccountRecoverConflictGuard(t *testing.T) {
+	n, err := New(Config{Mode: "desktop", Role: "leaf", DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close(t.Context()) })
+	post := func(body string, wantCode int) map[string]any {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/account/create", strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:10101"
+		r.Header.Set("X-Salp-CSRF", n.csrf)
+		w := httptest.NewRecorder()
+		n.Handler().ServeHTTP(w, r)
+		if w.Code != wantCode {
+			t.Fatalf("create: got %d want %d: %s", w.Code, wantCode, w.Body.String())
+		}
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return out
+	}
+	created := post(`{"display_name":"first"}`, http.StatusOK)
+	rec := func(body string, wantCode int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/account/recover", strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:10101"
+		r.Header.Set("X-Salp-CSRF", n.csrf)
+		w := httptest.NewRecorder()
+		n.Handler().ServeHTTP(w, r)
+		if w.Code != wantCode {
+			t.Fatalf("recover: got %d want %d: %s", w.Code, wantCode, w.Body.String())
+		}
+	}
+	code, _ := created["recovery_code"].(string)
+	rec(`{"recovery_code":"`+code+`","display_name":"again"}`, http.StatusConflict)
+	rec(`{"recovery_code":"`+code+`","display_name":"again","replace":true}`, http.StatusOK)
+	// After recovery an account is loaded again: create conflicts.
+	post(`{"display_name":"first"}`, http.StatusConflict)
+}
+
+func TestIdentityHintPrefersLoadedAccount(t *testing.T) {
+	s := &accountStore{
+		account:    &identity.AccountIdentity{AccountID: "acct-1", DisplayName: "dn"},
+		deviceCert: &identity.DeviceCert{AccountID: "cert-acct", DeviceName: "dev"},
+	}
+	id, name, cert := s.identityHint()
+	if id != "acct-1" || name != "dev" || cert == nil {
+		t.Fatalf("hint = (%q,%q,%v)", id, name, cert)
+	}
+	s2 := &accountStore{deviceCert: &identity.DeviceCert{AccountID: "c2", DeviceName: "d2"}}
+	id2, name2, _ := s2.identityHint()
+	if id2 != "c2" || name2 != "d2" {
+		t.Fatalf("cert-only hint = (%q,%q)", id2, name2)
+	}
+}
