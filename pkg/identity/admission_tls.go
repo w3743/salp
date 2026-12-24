@@ -23,7 +23,9 @@ func checkAdmission(raw []byte, pub ed25519.PublicKey, trust *TrustStore, networ
 		if err != nil {
 			continue
 		}
-		if claims.NetworkID != network || !claims.SubjectPubKey.Equal(pub) || now.Before(claims.IssuedAt) || !now.Before(claims.ExpiresAt) {
+		// SALP-L5: the admission gate uses the same issuance skew as
+		// VerifyAdmissionCert so a cert verified with skew cannot fail here.
+		if claims.NetworkID != network || !claims.SubjectPubKey.Equal(pub) || now.Before(claims.IssuedAt.Add(-clockSkew)) || !now.Before(claims.ExpiresAt) {
 			return nil, errors.New("transport: admission does not match network, key or current time")
 		}
 		if trust.IsRevokedPeer(PeerIDFromPublic(pub), pub) || trust.IsRevokedCert(raw) {

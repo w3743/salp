@@ -62,7 +62,12 @@ func VerifyAdmissionCert(certBytes []byte, rootPub []byte, now time.Time) (*Admi
 		return nil, certErr("invalid subject public key")
 	}
 	subjectPub := ed25519.PublicKey(subjectRaw)
-	if cert.PeerID != "" && cert.PeerID != PeerIDFromPublic(subjectPub) {
+	// SALP-L5: an empty peer_id is derived from the subject key (spec rule 5
+	// stays enforced); a populated mismatch is still rejected.
+	peerID := cert.PeerID
+	if peerID == "" {
+		peerID = PeerIDFromPublic(subjectPub)
+	} else if peerID != PeerIDFromPublic(subjectPub) {
 		return nil, certErr("peer id does not match subject public key")
 	}
 	issuerRaw, err := base64.RawURLEncoding.DecodeString(cert.IssuerPubKey)
@@ -70,6 +75,11 @@ func VerifyAdmissionCert(certBytes []byte, rootPub []byte, now time.Time) (*Admi
 		return nil, certErr("invalid issuer public key")
 	}
 	issuerPub := ed25519.PublicKey(issuerRaw)
+	// SALP-L5: a supplied root of the wrong length is an error, not a silent
+	// skip of anchoring; nil keeps the self-signed verification semantics.
+	if len(rootPub) != 0 && len(rootPub) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("%w: invalid trusted root length %d", SignatureError, len(rootPub))
+	}
 	if len(rootPub) == ed25519.PublicKeySize && !issuerPub.Equal(ed25519.PublicKey(rootPub)) {
 		return nil, fmt.Errorf("%w: issuer is not the trusted root", SignatureError)
 	}
@@ -105,7 +115,7 @@ func VerifyAdmissionCert(certBytes []byte, rootPub []byte, now time.Time) (*Admi
 	return &AdmissionClaims{
 		Version:       cert.Version,
 		NetworkID:     cert.NetworkID,
-		PeerID:        cert.PeerID,
+		PeerID:        peerID,
 		SubjectPubKey: subjectPub,
 		KEMPubKey:     kem,
 		IssuedAt:      issued,
