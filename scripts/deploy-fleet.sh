@@ -33,22 +33,42 @@ ver_vps() { ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "curl -sS -m 5 htt
 
 deploy_local() {
   if [ "$FORCE" = 0 ] && [ "$(ver_local)" = "$V" ]; then echo "== local: already $V, skip"; return 0; fi
-  powershell -NoProfile -Command "Stop-Process -Name salp -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; for (\$i=0; \$i -lt 20; \$i++) { if (-not (Get-Process salp -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Seconds 1 }; Copy-Item '$WIN_STAGE\salp.exe' C:\Users\S3743\AppData\Local\Salp\bin\salp.exe -Force; Start-ScheduledTask -TaskName salp-local-bootstrap; Start-Sleep -Seconds 10" >/dev/null 2>&1 || true
-  echo "== local deployed: $(ver_local)"
+  # Transient ssh/powershell hiccups can leave a node on the old build (seen
+  # once on the VPS step): verify after the push and retry once on mismatch.
+  local got=""
+  for attempt in 1 2; do
+    powershell -NoProfile -Command "Stop-Process -Name salp -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; for (\$i=0; \$i -lt 20; \$i++) { if (-not (Get-Process salp -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Seconds 1 }; Copy-Item '$WIN_STAGE\salp.exe' C:\Users\S3743\AppData\Local\Salp\bin\salp.exe -Force; Start-ScheduledTask -TaskName salp-local-bootstrap; Start-Sleep -Seconds 10" >/dev/null 2>&1 || true
+    got="$(ver_local)"
+    [ "$got" = "$V" ] && break
+    echo "== local: attempt $attempt left '$got', retrying"
+  done
+  echo "== local deployed: $got"
 }
 
 deploy_c3743() {
   if [ "$FORCE" = 0 ] && [ "$(ver_c3743)" = "$V" ]; then echo "== c3743: already $V, skip"; return 0; fi
-  ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "cat > C:/Users/wangj/AppData/Local/Temp/salp-fleet-new.exe" < "$STAGE/salp.exe"
-  ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 'powershell -NoProfile -Command "Stop-Process -Name salp -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; for (\$i=0; \$i -lt 20; \$i++) { if (-not (Get-Process salp -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Seconds 1 }; Move-Item C:\Users\wangj\AppData\Local\Salp\bin\salp.exe C:\Users\wangj\AppData\Local\Salp\bin\salp.exe.bak-fleet -Force -ErrorAction SilentlyContinue; Copy-Item C:\Users\wangj\AppData\Local\Temp\salp-fleet-new.exe C:\Users\wangj\AppData\Local\Salp\bin\salp.exe -Force; Start-ScheduledTask -TaskName salp-installed-bootstrap; Start-Sleep -Seconds 10"' >/dev/null 2>&1 || true
-  echo "== c3743 deployed: $(ver_c3743)"
+  local got=""
+  for attempt in 1 2; do
+    ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "cat > C:/Users/wangj/AppData/Local/Temp/salp-fleet-new.exe" < "$STAGE/salp.exe"
+    ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 'powershell -NoProfile -Command "Stop-Process -Name salp -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3; for (\$i=0; \$i -lt 20; \$i++) { if (-not (Get-Process salp -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Seconds 1 }; Move-Item C:\Users\wangj\AppData\Local\Salp\bin\salp.exe C:\Users\wangj\AppData\Local\Salp\bin\salp.exe.bak-fleet -Force -ErrorAction SilentlyContinue; Copy-Item C:\Users\wangj\AppData\Local\Temp\salp-fleet-new.exe C:\Users\wangj\AppData\Local\Salp\bin\salp.exe -Force; Start-ScheduledTask -TaskName salp-installed-bootstrap; Start-Sleep -Seconds 10"' >/dev/null 2>&1 || true
+    got="$(ver_c3743)"
+    [ "$got" = "$V" ] && break
+    echo "== c3743: attempt $attempt left '$got', retrying"
+  done
+  echo "== c3743 deployed: $got"
 }
 
 deploy_vps() {
   if [ "$FORCE" = 0 ] && [ "$(ver_vps)" = "$V" ]; then echo "== vps: already $V, skip"; return 0; fi
-  ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /root/salp-fleet-new" < "$STAGE/salp-linux"
-  ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us 'systemctl stop salp-vps; mv /root/salp-test /root/salp-test.bak-fleet; mv /root/salp-fleet-new /root/salp-test; chmod +x /root/salp-test; systemctl start salp-vps; sleep 12' >/dev/null 2>&1 || true
-  echo "== vps deployed: $(ver_vps)"
+  local got=""
+  for attempt in 1 2; do
+    ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /root/salp-fleet-new" < "$STAGE/salp-linux"
+    ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us 'systemctl stop salp-vps; mv /root/salp-test /root/salp-test.bak-fleet; mv /root/salp-fleet-new /root/salp-test; chmod +x /root/salp-test; systemctl start salp-vps; sleep 12' >/dev/null 2>&1 || true
+    got="$(ver_vps)"
+    [ "$got" = "$V" ] && break
+    echo "== vps: attempt $attempt left '$got', retrying"
+  done
+  echo "== vps deployed: $got"
 }
 
 deploy_local
