@@ -50,6 +50,10 @@ type privateNetwork struct {
 	SeedMuxPort    uint16
 	FabricAddress  string `json:",omitempty"`
 	FabricRealm    string `json:",omitempty"`
+	// CRLSeq is the sealed last-known private CRL sequence (SALP-L6): an
+	// openPrivateCRL whose file regressed or disappeared against it refuses
+	// to start unless the operator confirms a reset.
+	CRLSeq uint64 `json:",omitempty"`
 }
 type pairingDevice struct {
 	Signing, Encryption string

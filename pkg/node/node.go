@@ -56,27 +56,30 @@ var DefaultFallbackMirrors = []string{
 
 // Config is the salpd JSON configuration file format.
 type Config struct {
-	SharedFabricIPv4       string   `json:"shared_fabric_ipv4,omitempty"`
-	SharedFabricListen     bool     `json:"shared_fabric_listen,omitempty"`
-	AutoPublicFabric       bool     `json:"auto_public_fabric,omitempty"`
-	SealerRequireHardware  bool     `json:"sealer_require_hardware,omitempty"`
-	SealerPassphraseFile   string   `json:"sealer_passphrase_file,omitempty"`
-	DesktopStartupArgs     []string `json:"-"`
-	OfflineContactsFile    string   `json:"offline_contacts_file,omitempty"`
-	OfflineMailboxPeers    []string `json:"offline_mailbox_peers,omitempty"`
-	ServeOfflineMailbox    bool     `json:"serve_offline_mailbox,omitempty"`
-	Mode                   string   `json:"mode,omitempty"`
-	Listen                 string   `json:"listen,omitempty"`
-	Role                   string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
-	NetworkName            string   `json:"network_name"`
-	NetworkSecret          string   `json:"network_secret"`
-	Peers                  []string `json:"peers"`
-	OverlayPort            uint16   `json:"overlay_port"`
-	APIPort                int      `json:"api_port"`
-	DataDir                string   `json:"data_dir"`
-	RootPublicKeys         []string `json:"root_public_keys"`
-	AdmissionCertFile      string   `json:"admission_cert_file,omitempty"`
-	AllowEdgeRelay         bool     `json:"allow_edge_relay,omitempty"`
+	SharedFabricIPv4      string   `json:"shared_fabric_ipv4,omitempty"`
+	SharedFabricListen    bool     `json:"shared_fabric_listen,omitempty"`
+	AutoPublicFabric      bool     `json:"auto_public_fabric,omitempty"`
+	SealerRequireHardware bool     `json:"sealer_require_hardware,omitempty"`
+	SealerPassphraseFile  string   `json:"sealer_passphrase_file,omitempty"`
+	DesktopStartupArgs    []string `json:"-"`
+	OfflineContactsFile   string   `json:"offline_contacts_file,omitempty"`
+	OfflineMailboxPeers   []string `json:"offline_mailbox_peers,omitempty"`
+	ServeOfflineMailbox   bool     `json:"serve_offline_mailbox,omitempty"`
+	Mode                  string   `json:"mode,omitempty"`
+	Listen                string   `json:"listen,omitempty"`
+	Role                  string   `json:"role"` // "auto" | "leaf" | "edge_relay" | "core_seed" | "relay"
+	NetworkName           string   `json:"network_name"`
+	NetworkSecret         string   `json:"network_secret"`
+	Peers                 []string `json:"peers"`
+	OverlayPort           uint16   `json:"overlay_port"`
+	APIPort               int      `json:"api_port"`
+	DataDir               string   `json:"data_dir"`
+	RootPublicKeys        []string `json:"root_public_keys"`
+	AdmissionCertFile     string   `json:"admission_cert_file,omitempty"`
+	AllowEdgeRelay        bool     `json:"allow_edge_relay,omitempty"`
+	// AllowCRLReset confirms a private CRL reset when the sealed sequence
+	// (SALP-L6) no longer matches the durable file.
+	AllowCRLReset          bool     `json:"allow_crl_reset,omitempty"`
 	AllowLAN               bool     `json:"allow_lan"`
 	MaxRelayRatio          float64  `json:"max_relay_ratio"`
 	UpdateRootPublicKeys   []string `json:"update_root_public_keys,omitempty"`

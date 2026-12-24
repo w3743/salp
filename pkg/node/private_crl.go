@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
@@ -76,7 +78,8 @@ func (d *Node) openPrivateCRL(n privateNetwork, root ed25519.PublicKey, trust *i
 		trust: trust,
 	}
 	f, err := os.Open(c.path)
-	if err == nil {
+	switch {
+	case err == nil:
 		defer f.Close()
 		raw, err := io.ReadAll(io.LimitReader(f, int64(identity.MaxPrivateCRLSize+1)))
 		if err != nil {
@@ -89,16 +92,35 @@ func (d *Node) openPrivateCRL(n privateNetwork, root ed25519.PublicKey, trust *i
 		if c.snapshot.Contains(c.owner) {
 			return nil, errors.New("private CRL cannot revoke the network owner")
 		}
+		// SALP-L6: a durable file that regressed against the sealed sequence
+		// was replaced or rolled back; refuse instead of accepting it silently.
+		if c.snapshot.Sequence < n.CRLSeq && !d.cfg.AllowCRLReset {
+			return nil, fmt.Errorf("private CRL sequence %d regressed against sealed sequence %d; set allow_crl_reset to confirm", c.snapshot.Sequence, n.CRLSeq)
+		}
 		c.raw = raw
 		c.trust.ApplyPrivateCRL(c.snapshot)
-	} else if !errors.Is(err, os.ErrNotExist) {
+	case errors.Is(err, os.ErrNotExist):
+		// SALP-L6: a missing file while the sealed sequence remembers
+		// revocations would sign an empty CRL and lose that history.
+		if n.CRLSeq > 0 && !d.cfg.AllowCRLReset {
+			return nil, fmt.Errorf("private CRL file missing while sealed sequence is %d; set allow_crl_reset to confirm a reset", n.CRLSeq)
+		}
+		if len(n.Issuer) == ed25519.SeedSize {
+			issuer := ed25519.NewKeyFromSeed(n.Issuer)
+			defer clear(issuer)
+			c.raw, err = identity.SignPrivateCRL(c.network, c.snapshot, issuer)
+			if err != nil {
+				return nil, err
+			}
+		}
+	default:
 		return nil, err
-	} else if len(n.Issuer) == ed25519.SeedSize {
-		issuer := ed25519.NewKeyFromSeed(n.Issuer)
-		defer clear(issuer)
-		c.raw, err = identity.SignPrivateCRL(c.network, c.snapshot, issuer)
-		if err != nil {
-			return nil, err
+	}
+	// Seal the observed sequence so the next open can detect a reset.
+	if d.sealer != nil && n.CRLSeq < c.snapshot.Sequence {
+		n.CRLSeq = c.snapshot.Sequence
+		if profile, merr := json.Marshal(n); merr == nil {
+			_ = sealer.AtomicWriteSealedFile(context.Background(), d.sealer, meshPath(d.cfg.DataDir), meshLabel, profile, 0o600)
 		}
 	}
 	return c, nil
