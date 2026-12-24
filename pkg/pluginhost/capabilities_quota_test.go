@@ -54,3 +54,55 @@ func TestNumericQuotaGrantUsableAndCapped(t *testing.T) {
 		t.Fatal("put beyond host quota accepted")
 	}
 }
+
+func TestUIResponderOwnershipScopeAndBodyCap(t *testing.T) {
+	g := NewCapabilityGuard()
+	if err := g.Grant("p1", []*pb.Capability{{Type: CapUIMount, Scope: "/ui"}}); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{guard: g, uiRequests: make(map[uint32]uiRequestRecord)}
+	var gotID uint32
+	var gotPlugin string
+	ui := func(ctx context.Context, requestID uint32, pluginID string, status int, body []byte) error {
+		gotID, gotPlugin = requestID, pluginID
+		return nil
+	}
+	if err := m.RecordUIRequest("p1", 7, "/ui/dialog"); err != nil {
+		t.Fatal(err)
+	}
+	// The issuing plugin answers its own request.
+	if err := m.serveUIRequest(context.Background(), 7, "p1", 200, []byte("ok"), ui); err != nil {
+		t.Fatalf("own request: %v", err)
+	}
+	if gotID != 7 || gotPlugin != "p1" {
+		t.Fatalf("responder saw (%d,%s)", gotID, gotPlugin)
+	}
+	// A foreign plugin cannot answer it.
+	if err := m.serveUIRequest(context.Background(), 7, "p2", 200, []byte("ok"), ui); err == nil {
+		t.Fatal("foreign plugin answered another plugin's request")
+	}
+	// An unrecorded request id is refused.
+	if err := m.serveUIRequest(context.Background(), 8, "p1", 200, []byte("ok"), ui); err == nil {
+		t.Fatal("unknown request id accepted")
+	}
+	// A recorded scope inside the granted "/ui" subtree passes the M15
+	// segment-boundary rule...
+	if err := m.RecordUIRequest("p1", 9, "/ui/other/deep"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.serveUIRequest(context.Background(), 9, "p1", 200, []byte("ok"), ui); err != nil {
+		t.Fatalf("in-subtree scope denied: %v", err)
+	}
+	// ...while a scope outside the grant is denied.
+	if err := m.RecordUIRequest("p1", 10, "/voice/deep"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.serveUIRequest(context.Background(), 10, "p1", 200, []byte("ok"), ui); err == nil {
+		t.Fatal("out-of-grant scope accepted")
+	}
+	// The body cap is independent of the host read limit.
+	big := make([]byte, UIResponseBodyMax+1)
+	if err := m.serveUIRequest(context.Background(), 7, "p1", 200, big, ui); err == nil {
+		t.Fatal("oversized body accepted")
+	}
+}
