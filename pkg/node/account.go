@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -153,9 +154,11 @@ func (s *accountStore) mergeRemoteRevocations(recs []identity.DeviceRevocation) 
 	for i := range recs {
 		rec := recs[i]
 		if rec.AccountID != s.account.AccountID {
+			log.Printf("SALPDEBUG merge rev skip account peer=%s", rec.PeerID)
 			continue
 		}
 		if err := identity.VerifyDeviceRevocation(&rec, rootPub); err != nil {
+			log.Printf("SALPDEBUG merge rev verify peer=%s err=%v", rec.PeerID, err)
 			continue
 		}
 		dup := false
