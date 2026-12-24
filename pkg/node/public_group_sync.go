@@ -3,6 +3,8 @@ package node
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +60,12 @@ type publicPeerEntry struct {
 	AccountID  string               `json:"account_id,omitempty"`
 	DeviceCert *identity.DeviceCert `json:"device_cert,omitempty"`
 	SeenAt     int64                `json:"seen_at"`
+	// Trusted marks entries observed directly over a signature-verified
+	// frame or beacon (SALP-M5); untrusted entries are discovery-only.
+	Trusted bool `json:"trusted,omitempty"`
+	// SenderKey is the base64 raw-url Ed25519 public key that signed the
+	// observation carrying this entry; empty for legacy unsigned entries.
+	SenderKey string `json:"sender_key,omitempty"`
 }
 
 type publicPeerSnapshot struct {
@@ -67,6 +75,7 @@ type publicPeerSnapshot struct {
 	AccountID  string `json:"account_id,omitempty"`
 	Online     bool   `json:"online"`
 	SeenAt     int64  `json:"seen_at,omitempty"`
+	Trusted    bool   `json:"trusted,omitempty"`
 }
 
 type publicLANBeacon struct {
@@ -76,6 +85,11 @@ type publicLANBeacon struct {
 	AccountID  string               `json:"account_id,omitempty"`
 	DeviceCert *identity.DeviceCert `json:"device_cert,omitempty"`
 	SentAt     int64                `json:"sent_at"`
+	// SenderPub and Sig carry the SALP-M5 signature: Sig signs the canonical
+	// frame bytes (Sig field zeroed) under the salp-public-frame-v1 domain;
+	// receivers verify Sig against SenderPub and PeerID derived from it.
+	SenderPub string `json:"sender_pub,omitempty"`
+	Sig       string `json:"sig,omitempty"`
 }
 
 type publicGroupFrame struct {
@@ -85,6 +99,9 @@ type publicGroupFrame struct {
 	AccountID  string               `json:"account_id,omitempty"`
 	DeviceCert *identity.DeviceCert `json:"device_cert,omitempty"`
 	Peers      []publicPeerEntry    `json:"peers,omitempty"`
+	// SenderPub and Sig carry the SALP-M5 signature (see publicLANBeacon).
+	SenderPub string `json:"sender_pub,omitempty"`
+	Sig       string `json:"sig,omitempty"`
 }
 
 // publicRoster tracks devices known to be present in the shared public group.
@@ -94,6 +111,7 @@ type publicRoster struct {
 	selfID           string
 	selfIPv4         string
 	selfCert         *identity.DeviceCert
+	selfKey          *identity.NodeIdentity
 	port             uint16
 	peers            map[string]publicPeerEntry
 	onChange         func(members []string)
@@ -137,6 +155,58 @@ func (r *publicRoster) setSelfCert(cert *identity.DeviceCert) {
 	r.mu.Lock()
 	r.selfCert = cert
 	r.mu.Unlock()
+}
+
+// setSelfKey wires the node identity used to sign public frames and beacons
+// (SALP-M5). Rosters without a key stay unsigned (legacy peers only).
+func (r *publicRoster) setSelfKey(ident *identity.NodeIdentity) {
+	r.mu.Lock()
+	r.selfKey = ident
+	r.mu.Unlock()
+}
+
+const publicFrameSigDomain = "salp-public-frame-v1\x00"
+
+// signPublicFrame signs v (a copy whose Sig field is zeroed) under the frame
+// domain and returns the base64 raw-url signature.
+func (r *publicRoster) signPublicFrame(sigTarget any) (string, error) {
+	if r.selfKey == nil {
+		return "", nil
+	}
+	priv, err := r.selfKey.PrivateKey()
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(sigTarget)
+	if err != nil {
+		return "", err
+	}
+	sig := ed25519.Sign(priv, append([]byte(publicFrameSigDomain), raw...))
+	return base64.RawURLEncoding.EncodeToString(sig), nil
+}
+
+// verifyPublicFrameSig checks sig over the canonical bytes of v (Sig zeroed
+// by the caller's copy) against senderPub, and that senderPub derives peerID.
+func verifyPublicFrameSig(senderPubB64, sigB64 string, v any, peerID string) bool {
+	if senderPubB64 == "" || sigB64 == "" {
+		return false
+	}
+	pub, err := base64.RawURLEncoding.DecodeString(senderPubB64)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return false
+	}
+	if identity.PeerIDFromPublic(ed25519.PublicKey(pub)) != peerID {
+		return false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(sigB64)
+	if err != nil {
+		return false
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return false
+	}
+	return ed25519.Verify(ed25519.PublicKey(pub), append([]byte(publicFrameSigDomain), raw...), sig)
 }
 
 func verifiedAccountID(peerID string, cert *identity.DeviceCert, now time.Time) (string, *identity.DeviceCert) {
@@ -205,12 +275,28 @@ func (r *publicRoster) mergeEntries(now time.Time, entries ...publicPeerEntry) (
 				AccountID:  accID,
 				DeviceCert: cert,
 				SeenAt:     e.SeenAt,
+				Trusted:    e.Trusted,
+				SenderKey:  e.SenderKey,
 			}
 			changed = true
 			added = true
 			continue
 		}
-		if e.SeenAt > prev.SeenAt || (prev.FabricIPv4 == "" && ipStr != "") || (prev.LANAddr == "" && lanStr != "") || (prev.AccountID == "" && accID != "") {
+		// SALP-M5: same peer_id under a different signing key is a conflict;
+		// keep the trusted side, and first-seen wins between equal trust.
+		if prev.SenderKey != "" && e.SenderKey != "" && prev.SenderKey != e.SenderKey {
+			if !prev.Trusted && e.Trusted {
+				// fall through to replace below
+			} else if prev.Trusted && !e.Trusted {
+				continue
+			} else {
+				continue
+			}
+		}
+		// SALP-M5: SeenAt only overwrites within the same signing key, so a
+		// future-dated claim from another key cannot hijack the entry.
+		sameKey := prev.SenderKey == "" || e.SenderKey == "" || prev.SenderKey == e.SenderKey
+		if sameKey && (e.SeenAt > prev.SeenAt || (prev.FabricIPv4 == "" && ipStr != "") || (prev.LANAddr == "" && lanStr != "") || (prev.AccountID == "" && accID != "")) {
 			if ipStr == "" {
 				ipStr = prev.FabricIPv4
 			}
@@ -220,6 +306,10 @@ func (r *publicRoster) mergeEntries(now time.Time, entries ...publicPeerEntry) (
 			if accID == "" {
 				accID, cert = prev.AccountID, prev.DeviceCert
 			}
+			trusted, senderKey := prev.Trusted, prev.SenderKey
+			if e.Trusted {
+				trusted, senderKey = e.Trusted, e.SenderKey
+			}
 			r.peers[id] = publicPeerEntry{
 				PeerID:     id,
 				FabricIPv4: ipStr,
@@ -227,6 +317,8 @@ func (r *publicRoster) mergeEntries(now time.Time, entries ...publicPeerEntry) (
 				AccountID:  accID,
 				DeviceCert: cert,
 				SeenAt:     max(e.SeenAt, prev.SeenAt),
+				Trusted:    trusted,
+				SenderKey:  senderKey,
 			}
 			if prev.FabricIPv4 != ipStr || prev.LANAddr != lanStr || prev.AccountID != accID {
 				changed = true
@@ -265,6 +357,7 @@ func (r *publicRoster) snapshot(now time.Time) []publicPeerSnapshot {
 			AccountID:  e.AccountID,
 			Online:     nowUnix-e.SeenAt <= onlineSec,
 			SeenAt:     e.SeenAt,
+			Trusted:    e.Trusted,
 		})
 	}
 	r.mu.Unlock()
@@ -276,7 +369,7 @@ func (r *publicRoster) buildLANBeacon(now time.Time) publicLANBeacon {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	accID, cert := verifiedAccountID(r.selfID, r.selfCert, now)
-	return publicLANBeacon{
+	beacon := publicLANBeacon{
 		Kind:       publicGroupLANKind,
 		PeerID:     r.selfID,
 		FabricIPv4: r.selfIPv4,
@@ -284,6 +377,17 @@ func (r *publicRoster) buildLANBeacon(now time.Time) publicLANBeacon {
 		DeviceCert: cert,
 		SentAt:     now.Unix(),
 	}
+	if r.selfKey != nil {
+		if pub, err := r.selfKey.PublicKey(); err == nil {
+			beacon.SenderPub = base64.RawURLEncoding.EncodeToString(pub)
+		}
+		copy := beacon
+		copy.Sig = ""
+		if sig, err := r.signPublicFrame(copy); err == nil {
+			beacon.Sig = sig
+		}
+	}
+	return beacon
 }
 
 func (r *publicRoster) memberIDsLocked() []string {
@@ -330,7 +434,7 @@ func (r *publicRoster) buildFrame(now time.Time) publicGroupFrame {
 		}
 	}
 	accID, cert := verifiedAccountID(r.selfID, r.selfCert, now)
-	return publicGroupFrame{
+	frame := publicGroupFrame{
 		Kind:       publicGroupGossipKind,
 		PeerID:     r.selfID,
 		FabricIPv4: r.selfIPv4,
@@ -338,6 +442,56 @@ func (r *publicRoster) buildFrame(now time.Time) publicGroupFrame {
 		DeviceCert: cert,
 		Peers:      list,
 	}
+	if r.selfKey != nil {
+		if pub, err := r.selfKey.PublicKey(); err == nil {
+			frame.SenderPub = base64.RawURLEncoding.EncodeToString(pub)
+		}
+		copy := frame
+		copy.Sig = ""
+		if sig, err := r.signPublicFrame(copy); err == nil {
+			frame.Sig = sig
+		}
+	}
+	return frame
+}
+
+// buildFrameFor builds the gossip frame; full=false sends only the self entry
+// (SALP-M5 dial-back leak mitigation for beacon-only unverified peers).
+func (r *publicRoster) buildFrameFor(now time.Time, full bool) publicGroupFrame {
+	if full {
+		return r.buildFrame(now)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	nowUnix := now.Unix()
+	var list []publicPeerEntry
+	if r.selfID != "" {
+		accID, cert := verifiedAccountID(r.selfID, r.selfCert, now)
+		list = append(list, publicPeerEntry{
+			PeerID:     r.selfID,
+			FabricIPv4: r.selfIPv4,
+			AccountID:  accID,
+			DeviceCert: cert,
+			SeenAt:     nowUnix,
+		})
+	}
+	frame := publicGroupFrame{
+		Kind:       publicGroupGossipKind,
+		PeerID:     r.selfID,
+		FabricIPv4: r.selfIPv4,
+		Peers:      list,
+	}
+	if r.selfKey != nil {
+		if pub, err := r.selfKey.PublicKey(); err == nil {
+			frame.SenderPub = base64.RawURLEncoding.EncodeToString(pub)
+		}
+		copy := frame
+		copy.Sig = ""
+		if sig, err := r.signPublicFrame(copy); err == nil {
+			frame.Sig = sig
+		}
+	}
+	return frame
 }
 
 // publicPeerDialTarget carries both address families of one peer so callers
@@ -368,6 +522,11 @@ func (r *publicRoster) pickTargetsTyped(maxCount int) []publicPeerDialTarget {
 	}
 	out := make([]publicPeerDialTarget, 0, len(r.peers))
 	for _, e := range r.peers {
+		// SALP-M5: dial-back targets must be signature-verified when this
+		// node signs; untrusted (beacon-only) entries stay discovery-only.
+		if r.selfKey != nil && !e.Trusted {
+			continue
+		}
 		t := publicPeerDialTarget{}
 		if e.FabricIPv4 != "" && e.FabricIPv4 != r.selfIPv4 {
 			t.FabricAddr = net.JoinHostPort(e.FabricIPv4, strconv.Itoa(int(r.port)))
@@ -482,11 +641,47 @@ func (r *publicRoster) handleConn(conn net.Conn) {
 		return
 	}
 	now := time.Now()
+	frameTrusted := verifyPublicFrameSig(in.SenderPub, in.Sig, frameCopyWithoutSig(in), in.PeerID)
 	entries := make([]publicPeerEntry, 0, len(in.Peers)+1)
-	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: now.Unix()})
+	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: now.Unix(), Trusted: frameTrusted, SenderKey: in.SenderPub})
 	entries = append(entries, in.Peers...)
 	r.merge(now, entries...)
 	_ = writePublicGroupFrame(conn, r.buildFrame(now))
+}
+
+// frameCopyWithoutSig returns a frame copy with Sig zeroed, the canonical
+// bytes the signature covers.
+func frameCopyWithoutSig(in publicGroupFrame) publicGroupFrame {
+	c := in
+	c.Sig = ""
+	return c
+}
+
+// beaconCopyWithoutSig returns a beacon copy with Sig zeroed.
+func beaconCopyWithoutSig(in publicLANBeacon) publicLANBeacon {
+	c := in
+	c.Sig = ""
+	return c
+}
+
+// peerTrustedFor reports whether a dial address belongs to a signature-
+// verified roster entry; unknown addresses count as untrusted.
+func (r *publicRoster) peerTrustedFor(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.peers {
+		if !e.Trusted {
+			continue
+		}
+		if e.FabricIPv4 == host || e.LANAddr == host {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *publicRoster) exchangeWith(ctx context.Context, dial func(context.Context, string) (net.Conn, error), addr string) error {
@@ -499,15 +694,18 @@ func (r *publicRoster) exchangeWith(ctx context.Context, dial func(context.Conte
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
 	now := time.Now()
-	if err := writePublicGroupFrame(conn, r.buildFrame(now)); err != nil {
+	// SALP-M5: a beacon-only unverified peer receives the reduced frame
+	// (self entry only); the full roster goes to verified fabric peers.
+	if err := writePublicGroupFrame(conn, r.buildFrameFor(now, r.peerTrustedFor(addr))); err != nil {
 		return err
 	}
 	in, err := readPublicGroupFrame(conn)
 	if err != nil || in.Kind != publicGroupGossipKind || in.PeerID == "" || in.PeerID == r.selfID {
 		return err
 	}
+	frameTrusted := verifyPublicFrameSig(in.SenderPub, in.Sig, frameCopyWithoutSig(in), in.PeerID)
 	entries := make([]publicPeerEntry, 0, len(in.Peers)+1)
-	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: time.Now().Unix()})
+	entries = append(entries, publicPeerEntry{PeerID: in.PeerID, FabricIPv4: in.FabricIPv4, AccountID: in.AccountID, DeviceCert: in.DeviceCert, SeenAt: time.Now().Unix(), Trusted: frameTrusted, SenderKey: in.SenderPub})
 	entries = append(entries, in.Peers...)
 	r.merge(time.Now(), entries...)
 	return nil
@@ -652,6 +850,7 @@ func startPublicLANPresenceLoop(
 					lanIP = ua.IP.String()
 				}
 			}
+			beaconTrusted := verifyPublicFrameSig(b.SenderPub, b.Sig, beaconCopyWithoutSig(b), id)
 			_, added := roster.mergeEntries(now, publicPeerEntry{
 				PeerID:     id,
 				FabricIPv4: b.FabricIPv4,
@@ -659,6 +858,8 @@ func startPublicLANPresenceLoop(
 				AccountID:  b.AccountID,
 				DeviceCert: b.DeviceCert,
 				SeenAt:     now.Unix(),
+				Trusted:    beaconTrusted,
+				SenderKey:  b.SenderPub,
 			})
 			if added || fromPort != localPort {
 				key := from.String()
@@ -915,6 +1116,7 @@ func (d *Node) initPublicRosterLocked() {
 	if d.publicRoster != nil {
 		d.publicRoster.setSelfIPv4(d.fabricIPv4)
 		d.publicRoster.setSelfCert(cert)
+		d.publicRoster.setSelfKey(d.ident)
 		return
 	}
 	peerID := ""
@@ -927,6 +1129,7 @@ func (d *Node) initPublicRosterLocked() {
 		}
 	})
 	d.publicRoster.setSelfCert(cert)
+	d.publicRoster.setSelfKey(d.ident)
 	d.publicRoster.setUpdateHandler(d.servePeerUpdateFrame)
 	d.publicRoster.setChatHandler(d.handlePublicGroupChatFrame)
 	d.publicRoster.setVoiceRoomFrameHandler(d.handleVoiceRoomFrame)

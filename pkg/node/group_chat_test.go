@@ -136,12 +136,19 @@ func TestTwoNodePublicGroupChatEndToEndAndRestart(t *testing.T) {
 	// Capture outgoing ciphertext from A so we can also replay it to verify dedup.
 	var capMu sync.Mutex
 	var captured []byte
+	pubB, err := nodeB.ident.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	senderKeyB := base64.RawURLEncoding.EncodeToString(pubB)
 	nodeA.privateMu.Lock()
 	nodeA.initPublicRosterLocked()
 	nodeA.publicRoster.merge(time.Now(), publicPeerEntry{
 		PeerID:     nodeB.ident.PeerID,
 		FabricIPv4: "100.64.9.2",
 		SeenAt:     time.Now().Unix(),
+		Trusted:    true,
+		SenderKey:  senderKeyB,
 	})
 	nodeA.privateMu.Unlock()
 
@@ -332,12 +339,19 @@ func TestTwoNodePublicGroupImageEndToEndAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	pubB, err := nodeB.ident.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	senderKeyB := base64.RawURLEncoding.EncodeToString(pubB)
 	nodeA.privateMu.Lock()
 	nodeA.initPublicRosterLocked()
 	nodeA.publicRoster.merge(time.Now(), publicPeerEntry{
 		PeerID:     nodeB.ident.PeerID,
 		FabricIPv4: "100.64.9.3",
 		SeenAt:     time.Now().Unix(),
+		Trusted:    true,
+		SenderKey:  senderKeyB,
 	})
 	nodeA.privateMu.Unlock()
 
