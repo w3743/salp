@@ -14,6 +14,7 @@ import (
 	"github.com/w3743/salp/pkg/identity"
 	"github.com/w3743/salp/pkg/pluginhost"
 	"github.com/w3743/salp/pkg/pluginhost/pb"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestPublisherRevocationVerifyAndStore(t *testing.T) {
@@ -461,5 +462,61 @@ func TestCommunityGuardPerPublisherHashRegistry(t *testing.T) {
 	trust.RevokeCert(certA)
 	if err := guard.Validate(entryA, now); err == nil {
 		t.Fatal("revoked admission cert accepted")
+	}
+}
+
+func TestPersistedOfficialIndexStaleTolerated(t *testing.T) {
+	var pubs []ed25519.PublicKey
+	var privs []ed25519.PrivateKey
+	for i := 0; i < 3; i++ {
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubs = append(pubs, pub)
+		privs = append(privs, priv)
+	}
+	trust := identity.NewTrustStore(pubs[0], pubs[1], pubs[2])
+	dir := t.TempDir()
+	staleEntry := &pb.OfficialIndexEntry{
+		CoreVersion: "1.0.0", CoreSequence: 1, Sequence: 1,
+		TimestampUnix: time.Now().Add(-366 * 24 * time.Hour).Unix(),
+	}
+	if err := SignOfficialIndex(staleEntry, privs[0], privs[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyOfficialIndex(staleEntry, trust, time.Now()); err == nil {
+		t.Fatal("fresh window accepted a 366-day-old entry")
+	}
+	if err := VerifyOfficialIndexPersisted(staleEntry, trust, time.Now()); err != nil {
+		t.Fatalf("persisted verify: %v", err)
+	}
+	store, err := OpenOfficialIndexStore(dir, trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Persist the stale entry by writing the store path directly is internal;
+	// instead open through a store that loaded it: re-open the same dir after
+	// applying via a fresh store is not possible (already opened), so verify
+	// the accessor on a store opened from a directory containing the entry.
+	if store.Stale() {
+		t.Fatal("empty store reports stale")
+	}
+	raw, err := protojson.Marshal(staleEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "official-index.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenOfficialIndexStore(dir, trust)
+	if err != nil {
+		t.Fatalf("stale persisted index failed startup: %v", err)
+	}
+	if !reopened.Stale() {
+		t.Fatal("stale persisted index not flagged")
+	}
+	if got := reopened.Current(); got == nil || got.GetSequence() != 1 {
+		t.Fatalf("current = %+v", got)
 	}
 }

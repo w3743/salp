@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -30,6 +31,9 @@ type OfficialIndexStore struct {
 	trust   *identity.TrustStore
 	current *pb.OfficialIndexEntry
 	seq     uint64
+	// stale marks a persisted index outside the freshness window at open
+	// time (SALP-L32); signature-verified state still serves.
+	stale bool
 }
 
 // OpenOfficialIndexStore opens a persisted official index store in dir and
@@ -57,13 +61,30 @@ func OpenOfficialIndexStore(dir string, trust *identity.TrustStore) (*OfficialIn
 	if err := protojson.Unmarshal(raw, e); err != nil {
 		return nil, fmt.Errorf("updater: decode official index: %w", err)
 	}
-	if err := VerifyOfficialIndex(e, trust, time.Now()); err != nil {
+	// SALP-L32: persisted state is verified for signature and structure only;
+	// a stale index warns and continues instead of failing startup.
+	if err := VerifyOfficialIndexPersisted(e, trust, time.Now()); err != nil {
 		return nil, fmt.Errorf("updater: verify persisted official index: %w", err)
+	}
+	if e.GetTimestampUnix() != 0 {
+		nowT := time.Now()
+		if !officialTimestampWithinWindow(time.Unix(e.GetTimestampUnix(), 0), nowT) {
+			s.stale = true
+			log.Printf("updater: persisted official index is stale (seq=%d published %s); continuing with signature-verified state", e.GetSequence(), time.Unix(e.GetTimestampUnix(), 0).UTC().Format(time.RFC3339))
+		}
 	}
 	s.current = e
 	s.seq = e.GetSequence()
 	ApplyOfficialRevocations(e, trust)
 	return s, nil
+}
+
+// Stale reports whether the persisted official index fell outside the
+// freshness window at open time (SALP-L32); the index still serves.
+func (s *OfficialIndexStore) Stale() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stale
 }
 
 // Apply verifies e, rejects sequence rollback, persists it and applies its

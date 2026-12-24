@@ -1303,6 +1303,15 @@ func (d *Node) handleOfficialIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// SALP-L32: annotate staleness so callers do not treat a signature-
+	// verified but window-exceeded persisted index as fresh.
+	var annotated map[string]any
+	if json.Unmarshal(raw, &annotated) == nil {
+		annotated["stale"] = d.official.Stale()
+		if rem, rerr := json.Marshal(annotated); rerr == nil {
+			raw = rem
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(raw)
 }
