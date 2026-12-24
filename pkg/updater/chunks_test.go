@@ -70,3 +70,31 @@ func TestSplitArtifactMatchesChunkHashes(t *testing.T) {
 		t.Fatal("assembled artifact mismatch")
 	}
 }
+
+func TestAssembleTotalCap(t *testing.T) {
+	cs, err := OpenChunkStore(t.TempDir(), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fill well past the assemble cap with repeated chunk references: the
+	// cap counts concatenated bytes, so duplicates inflate too.
+	chunk := make([]byte, 1<<20)
+	for i := range chunk {
+		chunk[i] = byte(i)
+	}
+	h, err := cs.Put(chunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hashes := make([]string, 0, MaxAssembleTotalBytes/(1<<20)+1)
+	for len(hashes) <= MaxAssembleTotalBytes/(1<<20) {
+		hashes = append(hashes, h)
+	}
+	if _, err := cs.Assemble(hashes); err == nil {
+		t.Fatal("oversized assembly accepted")
+	}
+	exact := hashes[:MaxAssembleTotalBytes/(1<<20)]
+	if _, err := cs.Assemble(exact); err != nil {
+		t.Fatalf("exact-cap assembly: %v", err)
+	}
+}

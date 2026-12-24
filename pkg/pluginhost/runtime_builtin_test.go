@@ -68,8 +68,9 @@ func TestBuiltinPluginProtocolRouting(t *testing.T) {
 	mgr.ConfigureRuntime(nil, mux, nil, nil)
 	plugin := &demoBuiltin{manifest: &pb.PluginManifest{
 		PluginId: "demo", Name: "Demo", Version: "1.0.0",
-		RuntimeType: pb.RuntimeType_RUNTIME_BUILTIN,
-		ProtocolIds: []string{"/salp/official/demo/1.0"},
+		RuntimeType:  pb.RuntimeType_RUNTIME_BUILTIN,
+		Capabilities: []*pb.Capability{{Type: CapNetListen, Scope: "/"}},
+		ProtocolIds:  []string{"/salp/official/demo/1.0"},
 	}}
 	if err := mgr.RegisterBuiltin(plugin); err != nil {
 		t.Fatal(err)
@@ -115,8 +116,9 @@ func TestDisablePluginClosesRuntimeStreams(t *testing.T) {
 	mgr.ConfigureRuntime(nil, mux, nil, nil)
 	plugin := &demoBuiltin{manifest: &pb.PluginManifest{
 		PluginId: "demo", Name: "Demo", Version: "1.0.0",
-		RuntimeType: pb.RuntimeType_RUNTIME_BUILTIN,
-		ProtocolIds: []string{"/salp/official/demo/1.0"},
+		RuntimeType:  pb.RuntimeType_RUNTIME_BUILTIN,
+		Capabilities: []*pb.Capability{{Type: CapNetListen, Scope: "/"}},
+		ProtocolIds:  []string{"/salp/official/demo/1.0"},
 	}}
 	if err := mgr.RegisterBuiltin(plugin); err != nil {
 		t.Fatal(err)
@@ -148,8 +150,9 @@ func TestRegisterBuiltinEnforcesOfficialNamespace(t *testing.T) {
 	}
 	bad := &demoBuiltin{manifest: &pb.PluginManifest{
 		PluginId: "bad", Name: "Bad", Version: "1.0.0",
-		RuntimeType: pb.RuntimeType_RUNTIME_BUILTIN,
-		ProtocolIds: []string{"/pub/abc/bad/1.0/echo"},
+		RuntimeType:  pb.RuntimeType_RUNTIME_BUILTIN,
+		Capabilities: []*pb.Capability{{Type: CapNetListen, Scope: "/"}},
+		ProtocolIds:  []string{"/pub/abc/bad/1.0/echo"},
 	}}
 	if err := mgr.RegisterBuiltin(bad); err == nil {
 		t.Fatal("builtin plugin with non-official namespace must be rejected")
@@ -167,8 +170,9 @@ func TestConfigureRuntimeMovesStartedBuiltinProtocols(t *testing.T) {
 	}
 	plugin := &demoBuiltin{manifest: &pb.PluginManifest{
 		PluginId: "joined", Name: "Joined", Version: "1.0.0",
-		RuntimeType: pb.RuntimeType_RUNTIME_BUILTIN,
-		ProtocolIds: []string{"/salp/official/joined/1.0"},
+		RuntimeType:  pb.RuntimeType_RUNTIME_BUILTIN,
+		Capabilities: []*pb.Capability{{Type: CapNetListen, Scope: "/"}},
+		ProtocolIds:  []string{"/salp/official/joined/1.0"},
 	}}
 	if err := mgr.RegisterBuiltin(plugin); err != nil {
 		t.Fatal(err)
@@ -242,8 +246,9 @@ func TestBuiltinStartDuringRuntimeSwitch(t *testing.T) {
 	const protocol = "/salp/official/concurrent/1.0"
 	if err := mgr.RegisterBuiltin(&demoBuiltin{manifest: &pb.PluginManifest{
 		PluginId: id, Name: "Concurrent", Version: "1.0.0",
-		RuntimeType: pb.RuntimeType_RUNTIME_BUILTIN,
-		ProtocolIds: []string{protocol},
+		RuntimeType:  pb.RuntimeType_RUNTIME_BUILTIN,
+		Capabilities: []*pb.Capability{{Type: CapNetListen, Scope: "/"}},
+		ProtocolIds:  []string{protocol},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -299,8 +304,9 @@ func TestBuiltinServeContextCarriesPeerID(t *testing.T) {
 	plugin := &peerCapturingBuiltin{
 		manifest: &pb.PluginManifest{
 			PluginId: "peerctx", Name: "PeerCtx", Version: "1.0.0",
-			RuntimeType: pb.RuntimeType_RUNTIME_BUILTIN,
-			ProtocolIds: []string{"/salp/official/peerctx/1.0"},
+			RuntimeType:  pb.RuntimeType_RUNTIME_BUILTIN,
+			Capabilities: []*pb.Capability{{Type: CapNetListen, Scope: "/"}},
+			ProtocolIds:  []string{"/salp/official/peerctx/1.0"},
 		},
 		seen: make(chan string, 1),
 	}

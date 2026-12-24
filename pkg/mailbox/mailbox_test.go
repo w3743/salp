@@ -29,7 +29,7 @@ func TestStorePutPullAckPaging(t *testing.T) {
 		}
 	}
 	// Idempotent put of identical envelope.
-	if err := s.PutEnvelope(ctx, BlindEnvelope{EnvelopeID: "e1", ProtocolID: "/salp/official/im/1.0", RecipientPubKey: recipient, Ciphertext: []byte{0, 0xff, 0x00, 0x01}, ExpireAt: time.Now().Add(time.Hour).Unix()}); err != nil {
+	if err := s.PutEnvelope(ctx, BlindEnvelope{SenderPubKey: []byte("sender-1"), EnvelopeID: "e1", ProtocolID: "/salp/official/im/1.0", RecipientPubKey: recipient, Ciphertext: []byte{0, 0xff, 0x00, 0x01}, ExpireAt: time.Now().Add(time.Hour).Unix()}); err != nil {
 		t.Fatalf("idempotent put: %v", err)
 	}
 	page1, err := s.PullEnvelopes(ctx, "/salp/official/im/1.0", recipient, "", 2)
@@ -64,13 +64,13 @@ func TestStorePersistsAndExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	if err := s.PutEnvelope(context.Background(), BlindEnvelope{
+	if err := s.PutEnvelope(context.Background(), BlindEnvelope{SenderPubKey: []byte("sender-1"),
 		EnvelopeID: "live", ProtocolID: "/p", RecipientPubKey: []byte("r"), Ciphertext: []byte("c"),
 		ExpireAt: now.Add(time.Hour).Unix(),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutEnvelope(context.Background(), BlindEnvelope{
+	if err := s.PutEnvelope(context.Background(), BlindEnvelope{SenderPubKey: []byte("sender-1"),
 		EnvelopeID: "expired", ProtocolID: "/p", RecipientPubKey: []byte("r"), Ciphertext: []byte("c"),
 		ExpireAt: now.Add(-time.Hour).Unix(),
 	}); !errors.Is(err, ErrExpired) {
@@ -92,7 +92,7 @@ func TestStorePersistsAndExpires(t *testing.T) {
 func TestStoreDoesNotInspectPayloadType(t *testing.T) {
 	s, _ := NewStore("")
 	for i, payload := range [][]byte{{1, 2, 3}, []byte("not a known chat struct"), []byte{}} {
-		env := BlindEnvelope{EnvelopeID: "id" + string(rune('a'+i)), ProtocolID: "/arbitrary/proto", RecipientPubKey: []byte("r"), Ciphertext: payload}
+		env := BlindEnvelope{SenderPubKey: []byte("sender-1"), EnvelopeID: "id" + string(rune('a'+i)), ProtocolID: "/arbitrary/proto", RecipientPubKey: []byte("r"), Ciphertext: payload}
 		err := s.PutEnvelope(context.Background(), env)
 		if len(payload) == 0 {
 			if !errors.Is(err, ErrInvalid) {
@@ -125,7 +125,7 @@ func TestReplicatorDeterministicAndReplicates(t *testing.T) {
 	store, _ := NewStore("")
 	ft := &fakeReplicaTransport{got: make(map[string][]BlindEnvelope)}
 	r := NewReplicator(store, peers, 2, ft)
-	env := BlindEnvelope{EnvelopeID: "envelope-1", ProtocolID: "/p", RecipientPubKey: []byte("r"), Ciphertext: []byte("c")}
+	env := BlindEnvelope{SenderPubKey: []byte("sender-1"), EnvelopeID: "envelope-1", ProtocolID: "/p", RecipientPubKey: []byte("r"), Ciphertext: []byte("c")}
 	if err := r.Put(context.Background(), env); err != nil {
 		t.Fatal(err)
 	}
@@ -147,13 +147,13 @@ func TestMailboxIndexAndEnvelopeIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.maxPerRecipient = 2
-	e := BlindEnvelope{EnvelopeID: "first", ProtocolID: "/one", RecipientPubKey: []byte("recipient"), Ciphertext: []byte("original")}
+	e := BlindEnvelope{SenderPubKey: []byte("sender-1"), EnvelopeID: "first", ProtocolID: "/one", RecipientPubKey: []byte("recipient"), Ciphertext: []byte("original")}
 	if err := s.PutEnvelope(ctx, e); err != nil {
 		t.Fatal(err)
 	}
 	e.RecipientPubKey[0] = 'X'
 	e.Ciphertext[0] = 'X'
-	e = BlindEnvelope{EnvelopeID: "second", ProtocolID: "/two", RecipientPubKey: []byte("recipient"), Ciphertext: []byte("another")}
+	e = BlindEnvelope{SenderPubKey: []byte("sender-1"), EnvelopeID: "second", ProtocolID: "/two", RecipientPubKey: []byte("recipient"), Ciphertext: []byte("another")}
 	if err := s.PutEnvelope(ctx, e); err != nil {
 		t.Fatal(err)
 	}

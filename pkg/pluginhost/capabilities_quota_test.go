@@ -106,3 +106,38 @@ func TestUIResponderOwnershipScopeAndBodyCap(t *testing.T) {
 		t.Fatal("oversized body accepted")
 	}
 }
+
+type fakeCASStore struct {
+	puts int
+}
+
+func (f *fakeCASStore) Put(data []byte) (string, error) {
+	f.puts++
+	return "hash-" + string(data), nil
+}
+
+func TestI12ListenAndCASCapabilityEnforcement(t *testing.T) {
+	g := NewCapabilityGuard()
+	m := &Manager{guard: g, uiRequests: make(map[uint32]uiRequestRecord), casStore: &fakeCASStore{}}
+	// cas:rw gate on CASPut.
+	if _, err := m.CASPut("p1", []byte("data")); err == nil {
+		t.Fatal("CASPut without cas:rw accepted")
+	}
+	if err := g.Grant("p1", []*pb.Capability{{Type: CapCASRW, Scope: "3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CASPut("p1", []byte("data")); err != nil {
+		t.Fatalf("CASPut with scope-mismatched grant: %v", err)
+	}
+	// net:listen gate on protocol registration is exercised through the
+	// guard directly: an ungranted listen surface is refused.
+	if err := g.Authorize("p1", CapNetListen, "/pub/x/1.0"); err == nil {
+		t.Fatal("net:listen authorized without grant")
+	}
+	if err := g.Grant("p1", []*pb.Capability{{Type: CapNetListen, Scope: "/pub/x/"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Authorize("p1", CapNetListen, "/pub/x/1.0"); err != nil {
+		t.Fatalf("segment-boundary listen grant: %v", err)
+	}
+}
