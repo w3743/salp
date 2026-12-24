@@ -399,8 +399,17 @@ func (d *Node) wireDrivePeerStream() {
 		if mux == nil {
 			return nil, nil, errors.New("drive: private network not active")
 		}
+		candidates := mux.Peers()
+		if len(candidates) == 0 && d.privateNet != nil && d.privateNet.SeedPublic != "" {
+			// The dialing side tracks its own outbound streams only after a
+			// stream exists; fall back to the owner seed peer so a guest node
+			// can still reach the network on a cold roster.
+			if p, perr := decode32(d.privateNet.SeedPublic); perr == nil {
+				candidates = []string{identity.PeerIDFromPublic(p[:])}
+			}
+		}
 		var conns []net.Conn
-		for _, pid := range mux.Peers() {
+		for _, pid := range candidates {
 			stream, err := mux.OpenStream(ctx, pid, groupStreamProtocolID)
 			if err != nil {
 				continue
