@@ -79,6 +79,10 @@ func SignOfficialIndex(e *pb.OfficialIndexEntry, rootPrivs ...ed25519.PrivateKey
 // VerifyOfficialIndex verifies that an official index is signed by at least a
 // 2/3 threshold of the trusted offline roots.
 func VerifyOfficialIndex(e *pb.OfficialIndexEntry, trust *identity.TrustStore, now time.Time) error {
+	return verifyOfficialIndexCore(e, trust, now, true)
+}
+
+func verifyOfficialIndexCore(e *pb.OfficialIndexEntry, trust *identity.TrustStore, now time.Time, window bool) error {
 	if e == nil || trust == nil {
 		return fmt.Errorf("%w: nil entry or trust store", ErrInvalidIndex)
 	}
@@ -111,16 +115,30 @@ func VerifyOfficialIndex(e *pb.OfficialIndexEntry, trust *identity.TrustStore, n
 	if valid < threshold {
 		return fmt.Errorf("%w: %d of %d root signatures, need %d", ErrInvalidIndex, valid, len(roots), threshold)
 	}
-	if e.GetTimestampUnix() != 0 {
+	if window && e.GetTimestampUnix() != 0 {
 		ts := time.Unix(e.GetTimestampUnix(), 0)
 		if now.IsZero() {
 			now = time.Now()
 		}
-		if ts.After(now.Add(24*time.Hour)) || ts.Before(now.Add(-365*24*time.Hour)) {
+		if !officialTimestampWithinWindow(ts, now) {
 			return fmt.Errorf("%w: timestamp outside accepted window", ErrInvalidIndex)
 		}
 	}
 	return nil
+}
+
+// officialTimestampWithinWindow reports whether ts falls inside the
+// accepted freshness window around now (SALP-L32 window helper).
+func officialTimestampWithinWindow(ts, now time.Time) bool {
+	return !ts.After(now.Add(24*time.Hour)) && !ts.Before(now.Add(-365*24*time.Hour))
+}
+
+// VerifyOfficialIndexPersisted verifies the signature and structure of a
+// persisted official index without the freshness window: a root key that
+// stopped publishing for a year must not make the node fail to start
+// (SALP-L32). Staleness is reported separately via OfficialIndexStore.Stale.
+func VerifyOfficialIndexPersisted(e *pb.OfficialIndexEntry, trust *identity.TrustStore, now time.Time) error {
+	return verifyOfficialIndexCore(e, trust, now, false)
 }
 
 // ApplyOfficialRevocations copies an official index's emergency revocation
