@@ -35,6 +35,9 @@ jobs:
 
       - name: go test
         run: go test -count=1 -timeout 300s ./...
+
+      - name: go test -race (voice service)
+        run: go test -race -count=1 -timeout 300s ./plugins/voice/
       - name: Test production desktop wiring
         run: go test -count=1 -timeout 300s -tags builtin_official_plugins ./pkg/node ./internal/tui
 
@@ -87,5 +90,8 @@ jobs:
 
       - name: go test
         run: go test -count=1 -timeout 300s ./...
+
+      - name: go test -race (voice service)
+        run: go test -race -count=1 -timeout 300s ./plugins/voice/
       - name: Test production desktop wiring
         run: go test -count=1 -timeout 300s -tags builtin_official_plugins ./pkg/node ./internal/tui
