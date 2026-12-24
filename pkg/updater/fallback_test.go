@@ -89,18 +89,21 @@ func TestFallbackSilentWhenP2PHealthyAndRecoversDespiteCompromisedMirror(t *test
 			return
 		}
 		legit := &FallbackBundle{
+			Schema:           FallbackSchemaV2,
 			CoreVersion:      "2.1.0",
 			Sequence:         18,
 			MinCompatibleSeq: 17,
-			Platform:         runtime.GOOS,
-			Arch:             runtime.GOARCH,
 			BootstrapPeers:   []string{"udp://[2408:8207:1::1]:11010"},
-			ArtifactSHA256:   binHash,
-			ArtifactSize:     uint64(len(newBinary)),
-			ChunkHashes:      chunkHashes,
-			WebSeedBaseURLs:  []string{goodMirrorURL + "/cas"},
-			IssuedAtUnix:     now.Add(-time.Hour).Unix(),
-			ExpiresAtUnix:    now.Add(48 * time.Hour).Unix(),
+			Artifacts: map[string]FallbackArtifact{
+				runtime.GOOS + "/" + runtime.GOARCH: {
+					SHA256:      binHash,
+					Size:        uint64(len(newBinary)),
+					ChunkHashes: chunkHashes,
+					WebSeeds:    []string{goodMirrorURL + "/cas"},
+				},
+			},
+			IssuedAtUnix:  now.Add(-time.Hour).Unix(),
+			ExpiresAtUnix: now.Add(48 * time.Hour).Unix(),
 		}
 		// Sign with 2 of 3 offline roots
 		if err := SignFallbackBundle(legit, roots[0], roots[2]); err != nil {
