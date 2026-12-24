@@ -69,3 +69,10 @@ pwsh -NoProfile -Command {
 - [scripts/deploy-fleet.sh](../scripts/deploy-fleet.sh)：tagged 双平台构建＋三节点确定序部署＋幂等 skip（`--force` 覆盖）＋部署后版本验证＋自动写 `baseline.json`＋推送健康/备份脚本到各节点。
 - [scripts/health/](../scripts/health/)：Windows 参数化健康 ps1、VPS mesh 探针与周备份、hub-gz 探针与日志备份、Windows 配置备份 ps1——全部仓内化，由 deploy-fleet 推送；健康日志带二进制 sha 与 baseline 自校（DRIFT 行）。
 - 面向用户的运维说明见 [README 运维节](../README.md#运维机群操作)。
+
+## 信箱信任语义（SALP-M12 文档化）
+
+- **slot 模型授权＝seed 知识**：知道 slot seed 即拥有该槽位的 put/pull/ack 能力——seed 是唯一授权秘密；弱 seed（低熵）因此是主要风险面（审计 SALP-L15）。
+- **盲信箱无 ack**：blind store 依赖过期回收（`DeleteExpired`＋Put/Pull 惰性驱逐）；填充向量由 per-sender 固定窗预算控制（`defaultBlindSenderLimiter`，60 puts/min/sender，`ErrBlindSenderRateLimited`）。
+- **EnvelopeID 熵指南**：≥128 bit 随机或 `IDForCiphertext` 派生（recipient＋ciphertext 哈希）；同 ID＋密文＋协议＋收件人＝幂等，TTL 只延不缩。
+- **slot RPC 逐 peer 限速**：10 puts/min/peer（`ErrSlotRateLimited`→wire code `rate-limited`）；pull/ack 不限（非填充向量）。

@@ -139,6 +139,11 @@ func (s *Store) PutEnvelope(ctx context.Context, env BlindEnvelope) error {
 	if env.EnvelopeID == "" || env.ProtocolID == "" || len(env.RecipientPubKey) == 0 || len(env.Ciphertext) == 0 {
 		return fmt.Errorf("%w: missing required field", ErrInvalid)
 	}
+	// SALP-M12 item 4: the blind mailbox has no ack, so a per-sender window
+	// is the fill-vector control for PutEnvelope.
+	if !defaultBlindSenderLimiter.allow(string(env.SenderPubKey)) {
+		return ErrBlindSenderRateLimited
+	}
 	// SALP-M11: the IPC path needs a byte bound (the WASM 16MiB limit never
 	// applied here), so oversized ciphertexts are rejected at the door.
 	if s.maxCiphertextBytes > 0 && len(env.Ciphertext) > s.maxCiphertextBytes {
