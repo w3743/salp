@@ -303,6 +303,11 @@ func (d *Node) startUpdateCheck(ctx context.Context) {
 		return
 	}
 	go func() {
+		// Contain internal panics the way every other background goroutine
+		// here does (recoverNodePanic convention): the #186 CI flake was a
+		// rare Go 1.26.0 regexp one-pass index panic inside the startup
+		// update path, and without this defer it killed the whole process.
+		defer recoverNodePanic("startup-update-check")
 		autoApply := d.cfg.AutoApplyUpdate && !d.cfg.DisableAutoApplyUpdate
 		checkCtx, cancel := context.WithTimeout(ctx, 150*time.Second)
 		defer cancel()
