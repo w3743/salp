@@ -34,7 +34,11 @@ type Manager struct {
 	wasm    *wasm.Engine
 	records map[string]*pb.PluginRecord
 	started map[string]bool
-	ipc     *IPCRuntime
+	// pluginHosts holds the LocalCoreHost created for each started WASM
+	// plugin; dropped on stop, disable, removal and purge so the guard
+	// wiring (SALP-M16 item 2) tracks the live host lifecycle.
+	pluginHosts map[string]*LocalCoreHost
+	ipc         *IPCRuntime
 
 	hostIdentity   *identity.NodeIdentity
 	hostMux        transport.StreamMux
@@ -379,6 +383,7 @@ func NewManager(dir string, trust *identity.TrustStore) (*Manager, error) {
 		wasm:           eng,
 		records:        make(map[string]*pb.PluginRecord),
 		started:        make(map[string]bool),
+		pluginHosts:    make(map[string]*LocalCoreHost),
 		ipc:            NewIPCRuntime(),
 		uiRequests:     make(map[uint32]uiRequestRecord),
 		protocolOwners: make(map[string]string),
@@ -526,6 +531,7 @@ func (m *Manager) StartPlugin(ctx context.Context, pluginID string) error {
 	if already {
 		return nil
 	}
+	var wasmHost *LocalCoreHost
 	switch rec.RuntimeType {
 	case pb.RuntimeType_RUNTIME_BUILTIN:
 		if _, ok := m.builtin.Manifest(pluginID); !ok {
@@ -552,6 +558,9 @@ func (m *Manager) StartPlugin(ctx context.Context, pluginID string) error {
 		host.Mux = m.hostMux
 		host.MuxProvider = m.currentMux
 		host.Mailbox = m.hostMailbox
+		// SALP-M16 item 2: guard-layer Enabled fallback — every host entry
+		// dispatch consults the live record state.
+		host.EnabledFunc = m.pluginEnabled(pluginID)
 		if m.hostUI != nil {
 			host.UIRespondFunc = func(ctx context.Context, requestID uint32, pluginID string, status int, body []byte) error {
 				return m.serveUIRequest(ctx, requestID, pluginID, status, body, m.hostUI)
@@ -570,6 +579,7 @@ func (m *Manager) StartPlugin(ctx context.Context, pluginID string) error {
 		if err := m.wasm.Instantiate(ctx, pluginID, raw, host); err != nil {
 			return err
 		}
+		wasmHost = host
 	case pb.RuntimeType_RUNTIME_NATIVE_IPC:
 		if rec.TrustTier != pb.TrustTier_TRUST_TIER_OFFICIAL {
 			return fmt.Errorf("%w: native IPC plugins require official tier", ErrCapabilityDenied)
@@ -579,6 +589,9 @@ func (m *Manager) StartPlugin(ctx context.Context, pluginID string) error {
 	}
 	m.mu.Lock()
 	m.started[pluginID] = true
+	if wasmHost != nil {
+		m.pluginHosts[pluginID] = wasmHost
+	}
 	m.mu.Unlock()
 	return nil
 }
@@ -594,6 +607,7 @@ func (m *Manager) StopPlugin(ctx context.Context, pluginID string) error {
 		return fmt.Errorf("pluginhost: plugin %q not installed", pluginID)
 	}
 	delete(m.started, pluginID)
+	delete(m.pluginHosts, pluginID)
 	m.mu.Unlock()
 	m.unregisterPluginProtocols(pluginID)
 	_ = m.builtin.ClosePlugin(pluginID)
@@ -645,6 +659,7 @@ func (m *Manager) RevokeAndPurge(ctx context.Context, targetHash string) error {
 			victims = append(victims, rec)
 			delete(m.records, id)
 			delete(m.started, id)
+			delete(m.pluginHosts, id)
 		}
 	}
 	perr := m.persistLocked()
@@ -678,6 +693,7 @@ func (m *Manager) PurgeRevoked(ctx context.Context) error {
 			victims = append(victims, rec)
 			delete(m.records, id)
 			delete(m.started, id)
+			delete(m.pluginHosts, id)
 		}
 	}
 	perr := m.persistLocked()
@@ -716,6 +732,19 @@ func (m *Manager) Get(pluginID string) (*pb.PluginRecord, bool) {
 	return rec, ok
 }
 
+// pluginEnabled returns a callback reporting the live enabled state of
+// pluginID. LocalCoreHost consults it at every entry dispatch so a disabled
+// plugin is refused even inside the race window before its runtime teardown
+// completes (SALP-M16 item 2). A missing record reads as disabled.
+func (m *Manager) pluginEnabled(pluginID string) func() bool {
+	return func() bool {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		rec, ok := m.records[pluginID]
+		return ok && rec.Enabled
+	}
+}
+
 // EnablePlugin marks a plugin enabled or disabled. Disabling immediately
 // unregisters the plugin's active protocol handlers from the host mux.
 func (m *Manager) EnablePlugin(pluginID string, enabled bool) error {
@@ -728,6 +757,7 @@ func (m *Manager) EnablePlugin(pluginID string, enabled bool) error {
 	rec.Enabled = enabled
 	if !enabled {
 		delete(m.started, pluginID)
+		delete(m.pluginHosts, pluginID)
 	}
 	err := m.persistLocked()
 	m.mu.Unlock()
@@ -754,6 +784,7 @@ func (m *Manager) RemovePlugin(ctx context.Context, pluginID string) error {
 	}
 	delete(m.records, pluginID)
 	delete(m.started, pluginID)
+	delete(m.pluginHosts, pluginID)
 	perr := m.persistLocked()
 	m.mu.Unlock()
 	if perr != nil {

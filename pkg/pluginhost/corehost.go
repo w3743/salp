@@ -53,6 +53,13 @@ type LocalCoreHost struct {
 	// layer can enforce request ownership (SALP-L35).
 	UIRespondFunc func(ctx context.Context, requestID uint32, pluginID string, status int, body []byte) error
 
+	// EnabledFunc reports whether the owning plugin is currently enabled
+	// (SALP-M16 item 2). Every CoreHost method entry consults it, so calls
+	// that race or follow EnablePlugin(false) are refused at the guard
+	// layer even while the runtime teardown is still in flight. A nil
+	// EnabledFunc means always enabled.
+	EnabledFunc func() bool
+
 	mu         sync.Mutex
 	kv         map[string][]byte
 	kvUsed     int64
@@ -81,7 +88,22 @@ func (h *LocalCoreHost) check(capType, scope string) error {
 	return h.Guard.CheckProtocol(h.PluginID, h.Tier, h.PublisherPub, capType, scope)
 }
 
+// checkEnabled is the SALP-M16 guard-layer fallback: once the owning
+// plugin's record flips to disabled, every entry dispatch is refused here,
+// independently of the runtime ClosePlugin teardown EnablePlugin also
+// drives. This closes the race window where a captured host or a residual
+// stream still outlives the disable decision.
+func (h *LocalCoreHost) checkEnabled() error {
+	if h.EnabledFunc != nil && !h.EnabledFunc() {
+		return fmt.Errorf("pluginhost: plugin %q disabled", h.PluginID)
+	}
+	return nil
+}
+
 func (h *LocalCoreHost) SelfIdentity(ctx context.Context) (string, []byte, error) {
+	if err := h.checkEnabled(); err != nil {
+		return "", nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
@@ -106,6 +128,9 @@ func (h *LocalCoreHost) SelfIdentity(ctx context.Context) (string, []byte, error
 }
 
 func (h *LocalCoreHost) VerifyPeer(ctx context.Context, peerID string, cert []byte) (bool, error) {
+	if err := h.checkEnabled(); err != nil {
+		return false, err
+	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -137,6 +162,9 @@ func (h *LocalCoreHost) VerifyPeer(ctx context.Context, peerID string, cert []by
 }
 
 func (h *LocalCoreHost) DialStream(ctx context.Context, peerID, protocolID, policy string) (uint64, error) {
+	if err := h.checkEnabled(); err != nil {
+		return 0, err
+	}
 	if err := h.check(CapNetDial, protocolID); err != nil {
 		return 0, err
 	}
@@ -170,6 +198,9 @@ func (h *LocalCoreHost) stream(handle uint64) (transport.Stream, error) {
 }
 
 func (h *LocalCoreHost) StreamRead(ctx context.Context, handle uint64, p []byte) (int, error) {
+	if err := h.checkEnabled(); err != nil {
+		return 0, err
+	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -181,6 +212,9 @@ func (h *LocalCoreHost) StreamRead(ctx context.Context, handle uint64, p []byte)
 }
 
 func (h *LocalCoreHost) StreamWrite(ctx context.Context, handle uint64, p []byte) (int, error) {
+	if err := h.checkEnabled(); err != nil {
+		return 0, err
+	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -192,6 +226,9 @@ func (h *LocalCoreHost) StreamWrite(ctx context.Context, handle uint64, p []byte
 }
 
 func (h *LocalCoreHost) StreamClose(ctx context.Context, handle uint64) error {
+	if err := h.checkEnabled(); err != nil {
+		return err
+	}
 	h.mu.Lock()
 	s, ok := h.streams[handle]
 	if ok {
@@ -205,6 +242,9 @@ func (h *LocalCoreHost) StreamClose(ctx context.Context, handle uint64) error {
 }
 
 func (h *LocalCoreHost) MailboxPut(ctx context.Context, envelopeJSON []byte) error {
+	if err := h.checkEnabled(); err != nil {
+		return err
+	}
 	var meta struct {
 		ProtocolID string `json:"protocol_id"`
 	}
@@ -230,6 +270,9 @@ func (h *LocalCoreHost) MailboxPut(ctx context.Context, envelopeJSON []byte) err
 }
 
 func (h *LocalCoreHost) MailboxPull(ctx context.Context, protocolID, cursor string, limit int) ([]byte, error) {
+	if err := h.checkEnabled(); err != nil {
+		return nil, err
+	}
 	if err := h.check(CapMailboxPull, protocolID); err != nil {
 		return nil, err
 	}
@@ -263,6 +306,9 @@ func (h *LocalCoreHost) checkKV(key string) error {
 }
 
 func (h *LocalCoreHost) KVGet(ctx context.Context, key string) ([]byte, bool, error) {
+	if err := h.checkEnabled(); err != nil {
+		return nil, false, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
@@ -276,6 +322,9 @@ func (h *LocalCoreHost) KVGet(ctx context.Context, key string) ([]byte, bool, er
 }
 
 func (h *LocalCoreHost) KVPut(ctx context.Context, key string, value []byte) error {
+	if err := h.checkEnabled(); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -303,6 +352,9 @@ func (h *LocalCoreHost) KVPut(ctx context.Context, key string, value []byte) err
 }
 
 func (h *LocalCoreHost) KVDelete(ctx context.Context, key string) error {
+	if err := h.checkEnabled(); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -320,6 +372,9 @@ func (h *LocalCoreHost) KVDelete(ctx context.Context, key string) error {
 }
 
 func (h *LocalCoreHost) UIRespond(ctx context.Context, requestID uint32, status int, body []byte) error {
+	if err := h.checkEnabled(); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
