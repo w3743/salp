@@ -298,8 +298,13 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 		return nil, err
 	}
 	// Anti-replay: a frame timestamp far outside the window marks a stale
-	// capture (replay of old traffic). Generous window tolerates clock skew;
-	// a nonce-based strict replay defense remains a separate follow-up.
+	// capture (replay of old traffic). Generous window tolerates clock skew.
+	// The nonce-based strict replay defense (SALP_VOICE_STRICT_REPLAY=1,
+	// applied below) covers same-window duplicates the timestamp window
+	// cannot catch. A Timestamp of 0 skips this window by design: it marks
+	// an unset sender timestamp (REPORT-4 F8 — frames arrive over the wire
+	// from arbitrary senders, so zero is tolerated leniently; the strict
+	// nonce/seq gates still apply to such frames).
 	if frame.Timestamp != 0 {
 		skew := time.Now().Unix() - frame.Timestamp
 		if skew < 0 {
@@ -362,6 +367,18 @@ func (s *Service) IngestFrame(frame VoiceFrame) (*VoiceDecodedFrame, error) {
 		st := rm.senderSeq[frame.SenderPub]
 		switch {
 		case st.epoch != frame.KeyEpoch:
+			// REPORT-4 F6: epoch transitions are legitimate only forward.
+			// The group epoch is monotonic on every assignment path (MLS
+			// commit/rotation increments it; group invites reject rollback;
+			// the production resolver serves only the current epoch), so a
+			// frame carrying an older epoch after a newer one is a replay by
+			// a holder of the stale key — refuse it instead of resetting the
+			// per-sender high-water. The zero state (st.epoch == 0) is a
+			// first frame and is always accepted.
+			if st.epoch != 0 && frame.KeyEpoch < st.epoch {
+				s.mu.Unlock()
+				return nil, errors.New("voice: replayed epoch (older key epoch)")
+			}
 			rm.senderSeq[frame.SenderPub] = senderSeqState{epoch: frame.KeyEpoch, seq: frame.Seq}
 		case frame.Seq <= st.seq:
 			s.mu.Unlock()
