@@ -18,6 +18,9 @@ const (
 	// publicGroupChatKind is the legacy unsigned public chat wire kind
 	// (GRPMSG3). It remains accepted only during transition and is recorded
 	// with SenderVerified=false unless valid GRPMSG4 signature fields are set.
+	// (The gossip/LAN v1 kinds carry the REPORT-4 F10 sunset registration —
+	// see the kind block in public_group_sync.go; this chat transition has
+	// its own GRPMSG3→GRPMSG4 semantics.)
 	publicGroupChatKind = "salp-public-chat-v1"
 	// publicGroupChatKindV2 carries GRPMSG4 per-sender Ed25519-signed payloads.
 	// Note on public-group trust model: the built-in "public" group uses a

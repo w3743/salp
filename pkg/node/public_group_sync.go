@@ -38,8 +38,22 @@ const (
 
 	publicGroupGossipKind = "salp-public-group-v1"
 	// publicGroupGossipKindV2 carries the account revocation records (SALP
-	// #115 follow-up); v1 receivers drop v2 frames via their kind check and
-	// new receivers keep parsing v1 for one compatibility version.
+	// #115 follow-up); v1 receivers drop v2 frames via their kind check.
+	//
+	// v1/v2 compatibility window — REPORT-4 F10 sunset registration:
+	// REPORT-2 M8-item3 promised v1 parse compatibility "for one version".
+	// The v2 kinds were introduced by #138/#140 (M8 revocation propagation,
+	// 2026-12-28, v0.0.12-7x era) and the fleet baseline is now well past
+	// that (v0.0.12-84). The v1 acceptance at the receiver sites is a fuse:
+	// pre-v2 binaries send these exact v1 kind strings (verified on
+	// v0.0.11) and old binaries do reappear on this fleet (the C3743
+	// Downloads precedent), while the unknown-kind rejection paths are
+	// silent — dropping v1 acceptance without logging would turn an
+	// old-binary encounter into invisible roster loss. Sunset condition for
+	// the removal PR: (1) add logging to the unknown-kind paths, (2) drop
+	// the v1 kinds in the same PR, (3) at least 7 days since this
+	// registration with no old-binary encounter observed. The same window
+	// covers publicGroupLANKind.
 	publicGroupGossipKindV2      = "salp-public-group-v2"
 	publicGroupLANKind           = "salp-public-lan-v1"
 	publicGroupLANKindV2         = "salp-public-lan-v2"
