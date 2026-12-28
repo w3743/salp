@@ -24,7 +24,6 @@ echo "== deploy-fleet: version $V force=$FORCE"
 ver_local() { powershell -NoProfile -Command "(Invoke-RestMethod -Uri http://127.0.0.1:8848/api/status -TimeoutSec 5).version" 2>/dev/null | tr -d '\r' || true; }
 ver_c3743() {
   local out
-  local out
   out="$(ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "curl.exe -sS -m 5 http://127.0.0.1:8848/api/status" 2>/dev/null | python -c "import json,sys; print(json.load(sys.stdin).get('version',''))" | tr -d '\r' || true)"
   [ -n "$out" ] || out="$(ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "curl.exe -sS -m 5 http://127.0.0.1:8848/api/status" 2>/dev/null | python -c "import json,sys; print(json.load(sys.stdin).get('version',''))" | tr -d '\r' || true)"
   echo "$out"
@@ -92,17 +91,31 @@ ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "cat > C:/Users/wan
 ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /usr/local/bin/salp-mesh-health.sh" < "$HDIR/salp-mesh-health.sh"
 ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /usr/local/bin/salp-backup.sh" < "$HDIR/salp-backup.sh"
 ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "chmod +x /usr/local/bin/salp-mesh-health.sh /usr/local/bin/salp-backup.sh"
-ssh -o BatchMode=yes -o ConnectTimeout=6 hub-gz "sudo tee /usr/local/bin/easytier-health.sh >/dev/null" < "$HDIR/easytier-health.sh"
-ssh -o BatchMode=yes -o ConnectTimeout=6 hub-gz "sudo tee /usr/local/bin/health-log-backup.sh >/dev/null" < "$HDIR/easytier-health-log-backup.sh"
-ssh -o BatchMode=yes -o ConnectTimeout=6 hub-gz "sudo chmod +x /usr/local/bin/easytier-health.sh /usr/local/bin/health-log-backup.sh"
+# hub-gz hosts only the easytier health scripts (not salp baseline consumers)
+# and is the one push target whose reachability is independent of the three
+# deploy steps above — a hub failure must not abort the baseline write (F2).
+ssh -o BatchMode=yes -o ConnectTimeout=6 hub-gz "sudo tee /usr/local/bin/easytier-health.sh >/dev/null" < "$HDIR/easytier-health.sh" || echo "== WARN hub-gz easytier-health push failed (non-fatal)"
+ssh -o BatchMode=yes -o ConnectTimeout=6 hub-gz "sudo tee /usr/local/bin/health-log-backup.sh >/dev/null" < "$HDIR/easytier-health-log-backup.sh" || echo "== WARN hub-gz health-log-backup push failed (non-fatal)"
+ssh -o BatchMode=yes -o ConnectTimeout=6 hub-gz "sudo chmod +x /usr/local/bin/easytier-health.sh /usr/local/bin/health-log-backup.sh" || echo "== WARN hub-gz chmod failed (non-fatal)"
 
 # sha baseline automation (#93): record per-platform sha of the deployed binaries
 # and push baseline.json next to each node's health script so every health run
 # self-checks drift (no manual log-reading chore per deploy).
-win_sha="$(powershell -NoProfile -Command "(Get-FileHash C:\Users\S3743\AppData\Local\Salp\bin\salp.exe -Algorithm SHA256).Hash.Substring(0,12)" 2>/dev/null | tr -d '\r' || true)"
-linux_sha="$(ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us 'sha256sum /root/salp-test | cut -c1-12' 2>/dev/null | tr -d '\r' || true)"
+collect_win_sha() { powershell -NoProfile -Command "(Get-FileHash C:\Users\S3743\AppData\Local\Salp\bin\salp.exe -Algorithm SHA256).Hash.Substring(0,12)" 2>/dev/null | tr -d '\r' || true; }
+collect_linux_sha() { ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us 'sha256sum /root/salp-test | cut -c1-12' 2>/dev/null | tr -d '\r' || true; }
+# F1: an empty sha silently disables drift detection in the health scripts
+# (they guard on non-empty), so retry once and warn loudly when still empty.
+win_sha="$(collect_win_sha)"
+[ -n "$win_sha" ] || win_sha="$(collect_win_sha)"
+linux_sha="$(collect_linux_sha)"
+[ -n "$linux_sha" ] || linux_sha="$(collect_linux_sha)"
+if [ -z "$win_sha" ] || [ -z "$linux_sha" ]; then
+  echo "== WARN baseline sha incomplete (windows='$win_sha' linux='$linux_sha') — drift detection degraded until the next successful deploy"
+fi
 BASELINE="{\"version\":\"$V\",\"windows_sha\":\"$win_sha\",\"linux_sha\":\"$linux_sha\"}"
-printf '%s' "$BASELINE" > "/c/Users/S3743/AppData/Local/Salp/baseline.json"
+# F11: temp+mv keeps concurrent health readers from seeing a truncated file.
+baseline_local="/c/Users/S3743/AppData/Local/Salp/baseline.json"
+printf '%s' "$BASELINE" > "$baseline_local.tmp" && mv -f "$baseline_local.tmp" "$baseline_local"
 ssh -o BatchMode=yes -o ConnectTimeout=6 wangj@10.126.126.50 "cat > C:/Users/wangj/AppData/Local/Salp/baseline.json" <<< "$BASELINE"
 ssh -o BatchMode=yes -o ConnectTimeout=6 relay-us "cat > /root/salp-mesh-baseline.json" <<< "$BASELINE"
 echo "== baseline: windows=$win_sha linux=$linux_sha version=$V"

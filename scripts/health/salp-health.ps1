@@ -69,7 +69,10 @@ Add-Content -Path $log -Value ("=== " + (Get-Date -Format o) + " === version=" +
 $bpath = Join-Path (Split-Path $log -Parent) 'baseline.json'
 if (Test-Path $bpath) {
   $b = Get-Content $bpath -Raw | ConvertFrom-Json
-  if ($b.windows_sha -and $b.windows_sha -ne $sha) {
+  # F1: an empty baseline sha used to skip the drift check silently.
+  if (-not $b.windows_sha) {
+    Add-Content -Path $log -Value "=== WARN baseline windows_sha empty — drift detection disabled ==="
+  } elseif ($b.windows_sha -ne $sha) {
     Add-Content -Path $log -Value ("=== DRIFT sha=" + $sha + " baseline=" + $b.windows_sha + " ===")
   }
 }

@@ -33,5 +33,10 @@ fi
 BASE=/root/salp-mesh-baseline.json
 if [ -f "$BASE" ]; then
   BSHA=$(python3 -c "import json;print(json.load(open('$BASE')).get('linux_sha',''))" 2>/dev/null || true)
-  if [ -n "$BSHA" ] && [ "$BSHA" != "$SHA" ]; then echo "=== DRIFT sha=$SHA baseline=$BSHA ===" >> "$LOG"; fi
+  # F1: an empty baseline sha used to skip the drift check silently.
+  if [ -z "$BSHA" ]; then
+    echo "=== WARN baseline linux_sha empty — drift detection disabled ===" >> "$LOG"
+  elif [ "$BSHA" != "$SHA" ]; then
+    echo "=== DRIFT sha=$SHA baseline=$BSHA ===" >> "$LOG"
+  fi
 fi
