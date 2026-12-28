@@ -409,9 +409,13 @@ func (d *Node) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 	if d.account.ident != nil {
 		if pub, err := d.account.ident.PublicKey(); err == nil {
 			if cert, err := acc.IssueDeviceCert(pub, devName, d.account.nextSeq, defaultDeviceCertValid); err == nil {
+				// F9 (REPORT-4): persist the intent (advanced counter) before
+				// the result (cert file), so a crash in between leaves a seq
+				// gap instead of a seq reuse on the next boot.
+				d.account.nextSeq++
+				_ = d.account.saveStateLocked(r.Context())
 				if err := d.account.saveCertLocked(r.Context(), cert); err == nil {
 					d.account.deviceCert = cert
-					d.account.nextSeq++
 				}
 			}
 		}
@@ -467,9 +471,13 @@ func (d *Node) handleAccountRecover(w http.ResponseWriter, r *http.Request) {
 	if d.account.ident != nil {
 		if pub, err := d.account.ident.PublicKey(); err == nil {
 			if cert, err := acc.IssueDeviceCert(pub, devName, d.account.nextSeq, defaultDeviceCertValid); err == nil {
+				// F9 (REPORT-4): persist the intent (advanced counter) before
+				// the result (cert file), so a crash in between leaves a seq
+				// gap instead of a seq reuse on the next boot.
+				d.account.nextSeq++
+				_ = d.account.saveStateLocked(r.Context())
 				if err := d.account.saveCertLocked(r.Context(), cert); err == nil {
 					d.account.deviceCert = cert
-					d.account.nextSeq++
 				}
 			}
 		}
@@ -517,13 +525,18 @@ func (d *Node) handleAccountDeviceIssue(w http.ResponseWriter, r *http.Request) 
 	if seq == 0 {
 		seq = 1
 	}
+	// F9 (REPORT-4): persist the intent (advanced counter) before the result
+	// leaves via the response, so a crash cannot reuse the seq. An
+	// IssueDeviceCert failure after the flush consumes the seq as a gap
+	// (never a reuse); its failure modes are pre-validated (pubkey size,
+	// seq >= 1, clamped validity).
+	d.account.nextSeq = seq + 1
+	_ = d.account.saveStateLocked(r.Context())
 	cert, err := d.account.account.IssueDeviceCert(ed25519.PublicKey(pubRaw), req.DeviceName, seq, validFor)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	d.account.nextSeq = seq + 1
-	_ = d.account.saveStateLocked(r.Context())
 	writeJSON(w, map[string]any{"ok": true, "cert": cert})
 }
 
@@ -601,8 +614,11 @@ func (d *Node) handleAccountDeviceRevoke(w http.ResponseWriter, r *http.Request)
 	d.account.revocations = append(d.account.revocations, *rev)
 	d.account.nextSeq = seq + 1
 	d.account.dedupRevocationsLocked()
-	_ = d.account.saveRevocationsLocked(r.Context())
+	// F9 (REPORT-4): intent (counter) first, result (revocation file) second
+	// — a crash in between loses the record (visible, retryable with a fresh
+	// seq) instead of reusing its seq for the next revocation.
 	_ = d.account.saveStateLocked(r.Context())
+	_ = d.account.saveRevocationsLocked(r.Context())
 	writeJSON(w, map[string]any{"ok": true, "revocation": rev})
 }
 
