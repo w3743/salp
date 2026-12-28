@@ -29,7 +29,17 @@ const (
 )
 
 type persistedAccountState struct {
+	// NextSeq is the live counter of the currently loaded account root,
+	// kept for backward compatibility and as the legacy fallback for
+	// pre-M8 state files.
 	NextSeq uint64 `json:"next_seq"`
+	// NextSeqByRoot persists the seq counter per account root
+	// (SALP-M8 item 4): the counter is an attribute of the account, not of
+	// the device slot, so switching roots on one device neither leaks nor
+	// loses counters. Seq is an account-root-scoped event counter;
+	// cross-device ordering is resolved by the per-PeerID monotonic merge
+	// in mergeRemoteRevocations, never by seq equality across devices.
+	NextSeqByRoot map[string]uint64 `json:"next_seq_by_root,omitempty"`
 	// RevocationsSynced marks that revocation records arrived over gossip
 	// (SALP #115 follow-up); status reporting must not claim network-wide
 	// revocation while this is false.
@@ -50,6 +60,9 @@ type accountStore struct {
 	// from gossip or saved; status reporting keys off it.
 	revocationsSynced bool
 	nextSeq           uint64
+	// seqByRoot holds the persisted per-account-root seq counters
+	// (SALP-M8 item 4); nextSeq is the live counter of s.account.
+	seqByRoot map[string]uint64
 }
 
 func openAccountStore(ctx context.Context, dataDir string, seal sealer.Sealer, ident *identity.NodeIdentity) *accountStore {
@@ -94,6 +107,19 @@ func openAccountStore(ctx context.Context, dataDir string, seal sealer.Sealer, i
 			if json.Unmarshal(plain, &st) == nil {
 				s.nextSeq = st.NextSeq
 				s.revocationsSynced = st.RevocationsSynced
+				if len(st.NextSeqByRoot) > 0 {
+					s.seqByRoot = make(map[string]uint64, len(st.NextSeqByRoot))
+					for k, v := range st.NextSeqByRoot {
+						s.seqByRoot[k] = v
+					}
+				}
+				// SALP-M8 item 4: the per-root entry of the loaded
+				// account wins over the legacy flat counter.
+				if s.account != nil && s.account.AccountID != "" {
+					if v, ok := s.seqByRoot[s.account.AccountID]; ok && v > 0 {
+						s.nextSeq = v
+					}
+				}
 			}
 			clear(plain)
 		}
@@ -101,14 +127,36 @@ func openAccountStore(ctx context.Context, dataDir string, seal sealer.Sealer, i
 	return s
 }
 
+// setAccountLocked installs a new account root and switches the live seq
+// counter to that root's persisted space (SALP-M8 item 4). A root never
+// seen on this device starts at 1; a root used here before resumes its own
+// counter instead of inheriting the previous root's.
+func (s *accountStore) setAccountLocked(acc *identity.AccountIdentity) {
+	s.account = acc
+	if v, ok := s.seqByRoot[acc.AccountID]; ok && v > 0 {
+		s.nextSeq = v
+		return
+	}
+	s.nextSeq = 1
+}
+
 func (s *accountStore) saveStateLocked(ctx context.Context) error {
+	// SALP-M8 item 4: keep the per-root map in step with the live counter
+	// on every save. The previous root's entry stays untouched, so
+	// switching roots resumes its own seq space.
+	if s.account != nil && s.account.AccountID != "" && s.nextSeq > 0 {
+		if s.seqByRoot == nil {
+			s.seqByRoot = make(map[string]uint64)
+		}
+		s.seqByRoot[s.account.AccountID] = s.nextSeq
+	}
 	if s.seal == nil {
 		return nil
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(persistedAccountState{NextSeq: s.nextSeq, RevocationsSynced: s.revocationsSynced})
+	raw, err := json.Marshal(persistedAccountState{NextSeq: s.nextSeq, RevocationsSynced: s.revocationsSynced, NextSeqByRoot: s.seqByRoot})
 	if err != nil {
 		return err
 	}
@@ -353,8 +401,7 @@ func (d *Node) handleAccountCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	d.account.account = acc
-	d.account.nextSeq = 1
+	d.account.setAccountLocked(acc)
 	devName := strings.TrimSpace(req.DeviceName)
 	if devName == "" {
 		devName, _ = os.Hostname()
@@ -412,10 +459,7 @@ func (d *Node) handleAccountRecover(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	d.account.account = acc
-	if d.account.nextSeq == 0 {
-		d.account.nextSeq = 1
-	}
+	d.account.setAccountLocked(acc)
 	devName := strings.TrimSpace(req.DeviceName)
 	if devName == "" {
 		devName, _ = os.Hostname()
