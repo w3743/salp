@@ -25,11 +25,21 @@ type ConnectivityProfile struct {
 
 // GradeOptions customizes node capability detection (defaults probe real OS interfaces).
 type GradeOptions struct {
-	Seeds            []string
-	ForcedCoreSeed   bool
-	AllowEdgeRelay   bool
-	OnACPower        *bool
-	IsMeteredLink    *bool
+	Seeds          []string
+	ForcedCoreSeed bool
+	AllowEdgeRelay bool
+	OnACPower      *bool
+	// IsMeteredLink overrides the metered-link state. nil means the
+	// documented default: unmetered (SALP-L19's "OS hint or documented
+	// default unmetered" alternative — no platform probe exists, so the
+	// documented default is the contract). Production callers currently
+	// leave it nil.
+	IsMeteredLink *bool
+	// MeasuredUpBps is the measured uplink estimate in bits/sec. 0 means
+	// the documented default baseline: 4 MiB/s when unprobed. No production
+	// measurement source feeds it yet (SALP-L19's "feed the initial value"
+	// sub-item awaits a prober); production callers leave it 0 and the
+	// baseline applies.
 	MeasuredUpBps    uint64
 	ListAddrsFn      func() ([]net.Addr, error)
 	ProbeIPv6Inbound func(ctx context.Context, localIPv6 string, seeds []string) (direct bool, punchable bool)
@@ -125,7 +135,7 @@ func EvaluateNodeGradeWithOptions(ctx context.Context, opts GradeOptions) (Conne
 	if opts.OnACPower != nil {
 		onAC = *opts.OnACPower
 	}
-	metered := false
+	metered := false // SALP-L19 documented default: unmetered without an OS hint or injection.
 	if opts.IsMeteredLink != nil {
 		metered = *opts.IsMeteredLink
 	}
