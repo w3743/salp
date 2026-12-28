@@ -8,9 +8,9 @@ equivalent live-path replacement.
 ## Currently dormant (enforcement armed)
 | Subsystem | Arming | Gate that activates at wiring |
 |---|---|---|
-| NATIVE_IPC plugin runtime | `pluginhost/runtime_ipc*.go` | endpoint Lstat guard (unix), fail-closed user SD (windows), `GenerateIPCToken`/`WriteIPCTokenFile` (0600, never argv/env) |
+| NATIVE_IPC plugin runtime | `pluginhost/runtime_ipc*.go` | endpoint Lstat guard (unix), fail-closed user SD (windows), `GenerateIPCToken`/`WriteIPCTokenFile` (0600, never argv/env), `Manager.GuardIPCHandler` per-connection Enabled gate (SALP-R4-F5) |
 | UI responder channel | `pluginhost/manager.go` | `RecordUIRequest` ownership map, M15-scope authorization, `UIResponseBodyMax` (4 MiB) |
-| Plugin CAS writes | `Manager.CASPut` + `CASStore` seam | `cas:rw` grant over the content hash |
+| Plugin CAS writes | `Manager.CASPut` + `CASStore` seam | `cas:rw` grant over the content hash, `rec.Enabled` check inside `CASPut` (SALP-R4-F4) |
 | Plugin listen surfaces | protocol registration | `net:listen` grant over the protocol id |
 | Recovery neighbor seeding | `CheckAndRecover` | verified manifest cached like `StartupStage` |
 
