@@ -40,11 +40,18 @@ type VoiceFrame struct {
 	// when SenderPub is an opaque identifier (production peerID is a hash of
 	// the key and cannot be inverted). Optional: legacy frames omit it.
 	SenderPubKey string `json:"sender_pub_key,omitempty"`
-	KeyEpoch     uint64 `json:"key_epoch"`
-	CipherB64    string `json:"cipher"`
-	BucketSize   int    `json:"bucket_size"`
-	Timestamp    int64  `json:"ts"`
-	SigB64       string `json:"sig,omitempty"`
+	// KeyEpoch is the group key epoch the frame was sealed under. It is
+	// monotonic per group (MLS rotations increment it; invites reject
+	// rollback), so under SALP_VOICE_STRICT_REPLAY=1 a frame carrying an
+	// older epoch than the sender's latest is refused as a replay.
+	KeyEpoch   uint64 `json:"key_epoch"`
+	CipherB64  string `json:"cipher"`
+	BucketSize int    `json:"bucket_size"`
+	// Timestamp is the sender's unix-seconds clock. Zero skips the
+	// replay-window skew check (unset-timestamp tolerance, REPORT-4 F8);
+	// the strict nonce/seq replay gates still apply.
+	Timestamp int64  `json:"ts"`
+	SigB64    string `json:"sig,omitempty"`
 	// Nonce is an optional per-frame random value. Under
 	// SALP_VOICE_STRICT_REPLAY=1 a repeated nonce within a room is rejected
 	// (defense against same-window duplicates monotonic seq cannot catch).
