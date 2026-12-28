@@ -629,11 +629,17 @@ func (m *Manager) SetCASStore(cs CASStore) {
 }
 
 // CASPut stores data through the installed CAS store after enforcing the
-// plugin's cas:rw grant over the content (SALP-I12).
+// plugin's cas:rw grant over the content (SALP-I12) and the plugin's
+// enabled state (REPORT-4 F4 dormant arming: the M16 equivalent for the
+// CAS path, which never flows through LocalCoreHost).
 func (m *Manager) CASPut(pluginID string, data []byte) (string, error) {
 	m.mu.RLock()
 	cs := m.casStore
+	rec, installed := m.records[pluginID]
 	m.mu.RUnlock()
+	if installed && !rec.Enabled {
+		return "", fmt.Errorf("pluginhost: plugin %q disabled", pluginID)
+	}
 	if cs == nil {
 		return "", errors.New("pluginhost: no CAS store configured")
 	}
@@ -742,6 +748,22 @@ func (m *Manager) pluginEnabled(pluginID string) func() bool {
 		defer m.mu.RUnlock()
 		rec, ok := m.records[pluginID]
 		return ok && rec.Enabled
+	}
+}
+
+// GuardIPCHandler wraps a native IPC handler with the plugin's enabled gate
+// (REPORT-4 F5 dormant arming per DORMANT-POLICY "arm before wire").
+// Native IPC plugins never flow through LocalCoreHost, so the M16
+// guard-layer fallback has no seam there; StartPlugin already refuses
+// disabled records, and wiring this wrapper extends the same semantics to
+// per-connection dispatch: connections are refused while the plugin is
+// disabled.
+func (m *Manager) GuardIPCHandler(pluginID string, handler IPCHandler) IPCHandler {
+	return func(ctx context.Context, conn net.Conn) error {
+		if !m.pluginEnabled(pluginID)() {
+			return fmt.Errorf("pluginhost: plugin %q disabled", pluginID)
+		}
+		return handler(ctx, conn)
 	}
 }
 
