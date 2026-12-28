@@ -69,6 +69,7 @@
 ### F10(P3)gossip v1 解析兼容无 sunset 标记
 - **证据**:`pkg/node/public_group_sync.go:765,835,967`(接收端同时接受 v1/v2 kind);发送端全部 v2(:483,553,600);机群三节点均 ≥v78。REPORT-2 M8-item3 承诺「保留 v1 解析兼容一个版本」——无机制跟踪该窗口。
 - **建议单元**:登记 sunset 条件(如「全机群 ≥ 两个 minor 版本后移除 v1 接收」)或下轮直接移除 v1 接收分支。
+- **处置(12-28 第 6 束,#190)**:选 (a) 登记制——sunset 条件写入树内(public_group_sync.go kind 块注释＋group_chat.go 指针),移除 PR 条件＝拒收路径加日志＋同 PR 移除 v1 kind＋登记后 ≥7 天无旧二进制遭遇。理由:拒收路径静默(移除不加日志＝旧二进制遭遇变不可见 roster 损失);v0.0.11 实发相同 v1 kind 字符串(保险丝非死重,C3743 Downloads 先例);「一个版本」承诺原已载于代码注释但无跟踪机制——本登记即该机制。
 
 ### F11(P3)装饰:ver_c3743 重复行＋baseline 非原子写
 - **证据**:`scripts/deploy-fleet.sh:24-29`(`local out` 声明两次＋同一 ssh 命令重复——补丁残留,功能上是有意重试但首行冗余);`:105`(`printf > baseline.json` 截断写,读者可读到半截 JSON→解析失败→漂移检查静默跳过,与 F1 同族)。
