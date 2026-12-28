@@ -169,6 +169,11 @@ func (g *CapabilityGuard) CheckProtocol(pluginID string, tier pb.TrustTier, publ
 
 // Consume charges bytes against quota capabilities (for example "kv:rw" with
 // scope "1048576") and rejects requests beyond the granted limit.
+//
+// The usage counter is in-memory only: a manager restart replays the
+// persisted grants (limits) but resets usage to zero, so a numeric quota
+// is re-spendable after a restart while its limit persists
+// (SALP-M3 item 3, documented per the #113 deferral).
 func (g *CapabilityGuard) Consume(pluginID, capType string, bytes int64) error {
 	if bytes < 0 {
 		return fmt.Errorf("%w: negative byte charge", ErrQuotaDenied)
@@ -205,7 +210,9 @@ func (g *CapabilityGuard) Consume(pluginID, capType string, bytes int64) error {
 	return nil
 }
 
-// Usage returns the recorded byte usage for a plugin/capability pair.
+// Usage returns the recorded byte usage for a plugin/capability pair. It is
+// volatile across manager restarts: only grants persist, the in-memory
+// counter is not replayed.
 func (g *CapabilityGuard) Usage(pluginID, capType string) int64 {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
