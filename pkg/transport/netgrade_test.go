@@ -18,6 +18,26 @@ func mustCIDRAddr(t *testing.T, cidr string) net.Addr {
 	return ipNet
 }
 
+// TestGradeOptionsDocumentedDefaults pins the SALP-L19 documented defaults:
+// nil IsMeteredLink -> unmetered, 0 MeasuredUpBps -> the 4 MiB/s unprobed
+// baseline, nil OnACPower -> true. All three are option-derived, so the
+// assertions are deterministic regardless of host connectivity.
+func TestGradeOptionsDocumentedDefaults(t *testing.T) {
+	prof, _, err := EvaluateNodeGradeWithOptions(context.Background(), GradeOptions{})
+	if err != nil {
+		t.Fatalf("evaluate with empty options: %v", err)
+	}
+	if prof.IsMeteredLink {
+		t.Fatal("nil IsMeteredLink must default to unmetered")
+	}
+	if prof.MeasuredUpBps != 4*1024*1024 {
+		t.Fatalf("zero MeasuredUpBps must default to the 4 MiB/s baseline, got %d", prof.MeasuredUpBps)
+	}
+	if !prof.OnACPower {
+		t.Fatal("nil OnACPower must default to true")
+	}
+}
+
 func TestEvaluateNodeGradeDynamicPromotionAndSafetyDemotion(t *testing.T) {
 	ctx := context.Background()
 	boolPtr := func(v bool) *bool { return &v }
