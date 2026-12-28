@@ -38,6 +38,14 @@ var _ wasm.Host = (*LocalCoreHost)(nil)
 // LocalCoreHost is an in-process CoreHost implementation owned by one plugin.
 // Every call is gated by the plugin's TrustTier, publisher namespace and
 // user-granted capabilities. KV keys are always prefixed with the plugin ID.
+//
+// KV volatility (SALP-M3 item 3, documented per the #113 deferral): the KV
+// store is in-memory per host instance and a new host is created on every
+// StartPlugin, so KV values are cleared by a process restart and by every
+// stop/start cycle. The spec does not promise KV persistence. The
+// host-level kvUsed quota accounting follows the values and is equally
+// volatile; the guard's numeric-quota usage counter is likewise in-memory
+// (see CapabilityGuard.Consume).
 type LocalCoreHost struct {
 	Identity     *identity.NodeIdentity
 	Trust        *identity.TrustStore
@@ -321,6 +329,11 @@ func (h *LocalCoreHost) KVGet(ctx context.Context, key string) ([]byte, bool, er
 	return append([]byte(nil), val...), ok, nil
 }
 
+// KVPut stores value under the plugin-prefixed key. Charge accounting:
+// the guard's numeric-quota usage grows by positive deltas and is never
+// refunded by KVDelete, while the host-level kvUsed tracks the current
+// stored size. Both reset when the host is replaced (restart or
+// stop/start); see LocalCoreHost.
 func (h *LocalCoreHost) KVPut(ctx context.Context, key string, value []byte) error {
 	if err := h.checkEnabled(); err != nil {
 		return err
