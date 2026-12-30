@@ -43,9 +43,11 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout
+        # Use the workflow ref (main) so ./salp-host always has the current
+        # pack-mirror / verify-release CLI; release binaries come from GitHub Release.
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.ref }}
 
       - name: Set up Go
         uses: actions/setup-go@v7
