@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -179,32 +178,79 @@ func verifyStagedFile(p string, b *FallbackBundle) bool {
 	return err == nil && n == fi.Size() && hex.EncodeToString(hash.Sum(nil)) == b.ArtifactSHA256
 }
 
-var releaseVersionPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
-
 type updateVersion struct {
 	core []string
 	pre  []string
 }
 
+// parseUpdateVersion parses a semantic version string without using regexp
+// (avoids a Go 1.26.0 regexp.(*Regexp).doOnePass panic seen on Windows CI).
 func parseUpdateVersion(s string) *updateVersion {
-	m := releaseVersionPattern.FindStringSubmatch(s)
-	if m == nil {
+	s = strings.TrimPrefix(s, "v")
+	if s == "" {
 		return nil
 	}
-	v := &updateVersion{core: m[1:4]}
-	if m[4] != "" {
-		v.pre = strings.Split(m[4], ".")
-		for _, id := range v.pre {
-			if len(id) > 1 && id[0] == '0' && numericID(id) {
-				return nil
-			}
+	// Optional +build metadata.
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		build := s[idx+1:]
+		s = s[:idx]
+		if !validDotIdentifiers(build, false) {
+			return nil
 		}
 	}
-	return v
+	// Optional -prerelease identifiers.
+	var pre []string
+	if idx := strings.IndexByte(s, '-'); idx >= 0 {
+		preRaw := s[idx+1:]
+		s = s[:idx]
+		if !validDotIdentifiers(preRaw, true) {
+			return nil
+		}
+		pre = strings.Split(preRaw, ".")
+	}
+	core := strings.Split(s, ".")
+	if len(core) != 3 {
+		return nil
+	}
+	for _, part := range core {
+		if part == "" || !numericID(part) || (len(part) > 1 && part[0] == '0') {
+			return nil
+		}
+	}
+	return &updateVersion{core: core, pre: pre}
+}
+
+func validDotIdentifiers(s string, rejectLeadingZeroNumeric bool) bool {
+	if s == "" {
+		return false
+	}
+	for _, id := range strings.Split(s, ".") {
+		if id == "" {
+			return false
+		}
+		for i := 0; i < len(id); i++ {
+			c := id[i]
+			if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-') {
+				return false
+			}
+		}
+		if rejectLeadingZeroNumeric && len(id) > 1 && id[0] == '0' && numericID(id) {
+			return false
+		}
+	}
+	return true
 }
 
 func numericID(s string) bool {
-	return strings.IndexFunc(s, func(c rune) bool { return c < '0' || c > '9' }) == -1
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func compareVersionID(a, b string) int {
