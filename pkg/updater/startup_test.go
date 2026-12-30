@@ -129,3 +129,70 @@ func TestUpdateVersionOrdering(t *testing.T) {
 		t.Fatal("invalid version accepted")
 	}
 }
+
+// Pins issue #205 F5: "no usable source" (nothing configured, or no probe
+// returned a manifest) is distinguishable from "presented but untrusted
+// signatures".
+func TestStartupStageDistinguishesNoSourcesFromUntrusted(t *testing.T) {
+	target := runtime.GOOS + "/" + runtime.GOARCH
+	if !FallbackTargetSupported(target) {
+		t.Skip("outside release matrix")
+	}
+	trust := identity.NewTrustStore()
+	var keys []ed25519.PrivateKey
+	for range 3 {
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := trust.AddRoot(pub); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, key)
+	}
+	ctx := context.Background()
+
+	// No mirrors and no peer sources: nothing was configured to probe.
+	empty := &FallbackClient{Trust: trust, StageDir: t.TempDir()}
+	res, err := empty.StartupStage(ctx, "v2.2.1", 0)
+	if res != nil || !errors.Is(err, ErrFallbackNoSources) || errors.Is(err, ErrFallbackUntrusted) {
+		t.Fatalf("no configured sources: res=%v err=%v", res, err)
+	}
+
+	// A configured source that returns no manifest is also "no usable
+	// source", not an untrusted-signature verdict.
+	dead := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer dead.Close()
+	deadClient := &FallbackClient{Trust: trust, HTTPClient: dead.Client(), StageDir: t.TempDir(),
+		Mirrors: []string{dead.URL + "/index"}}
+	res, err = deadClient.StartupStage(ctx, "v2.2.1", 0)
+	if res != nil || !errors.Is(err, ErrFallbackNoSources) || errors.Is(err, ErrFallbackUntrusted) {
+		t.Fatalf("source without manifest: res=%v err=%v", res, err)
+	}
+
+	// A presented bundle whose signatures fail the threshold stays
+	// ErrFallbackUntrusted and must not read as "no sources".
+	data := []byte("release binary")
+	sum := sha256.Sum256(data)
+	now := time.Now()
+	b := &FallbackBundle{Schema: FallbackSchemaV2, CoreVersion: "2.2.2", Sequence: 7,
+		IssuedAtUnix: now.Unix(), ExpiresAtUnix: now.Add(time.Hour).Unix(),
+		Artifacts: map[string]FallbackArtifact{target: {
+			SHA256: hex.EncodeToString(sum[:]), Size: uint64(len(data)), ArtifactURLs: []string{dead.URL + "/bin"},
+		}}}
+	if err := SignFallbackBundle(b, keys[0]); err != nil {
+		t.Fatal(err)
+	}
+	untrusted := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(b)
+	}))
+	defer untrusted.Close()
+	untrustedClient := &FallbackClient{Trust: trust, HTTPClient: untrusted.Client(), StageDir: t.TempDir(),
+		Mirrors: []string{untrusted.URL + "/index"}}
+	res, err = untrustedClient.StartupStage(ctx, "v2.2.1", 0)
+	if res != nil || !errors.Is(err, ErrFallbackUntrusted) || errors.Is(err, ErrFallbackNoSources) {
+		t.Fatalf("untrusted signatures: res=%v err=%v", res, err)
+	}
+}

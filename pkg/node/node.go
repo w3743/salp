@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -105,6 +106,9 @@ type Node struct {
 	updateStatus   UpdateStatus
 	executablePath func() (string, error)
 	stopFn         func()
+	// apiPort is the HTTP listen port actually resolved by RunListener; it
+	// stays zero until a listener binds, so status falls back to cfg.APIPort.
+	apiPort int
 
 	fabric              transport.OverlayBackend
 	stopFabric          func()
@@ -546,6 +550,16 @@ func (d *Node) RunListener(ctx context.Context, ln net.Listener, wrap func(http.
 		d.stopFn = nil
 		d.updateMu.Unlock()
 	}()
+	// Record the resolved listen port so /api/status reports the port this
+	// process actually serves (cfg.APIPort is only the configured default).
+	d.mu.Lock()
+	d.apiPort = 0
+	if _, portStr, aerr := net.SplitHostPort(ln.Addr().String()); aerr == nil {
+		if p, cerr := strconv.Atoi(portStr); cerr == nil {
+			d.apiPort = p
+		}
+	}
+	d.mu.Unlock()
 	handler := d.Handler()
 	if wrap != nil {
 		handler = wrap(handler)
@@ -794,6 +808,10 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if d.mux != nil {
 		listenAddr = d.mux.ListenAddr()
 	}
+	apiPort := d.apiPort
+	if apiPort == 0 {
+		apiPort = d.cfg.APIPort
+	}
 	writeJSON(w, map[string]any{
 		"role":                  d.cfg.Role,
 		"version":               d.cfg.RunningVersion,
@@ -818,7 +836,7 @@ func (d *Node) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"fabric_ipv4":           fabricIPv4,
 		"fabric_listen_port":    fabricListenPort,
 		"listen_addr":           listenAddr,
-		"api_port":              d.cfg.APIPort,
+		"api_port":              apiPort,
 		"has_global_ipv6":       d.netProf.HasGlobalIPv6,
 		"is_dual_stack":         d.netProf.IsDualStack,
 		"plugins":               len(d.manager.List()),

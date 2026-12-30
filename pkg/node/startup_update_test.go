@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -8,12 +9,14 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -236,6 +239,9 @@ func TestUpdateCheckApplyAndRollbackAPI(t *testing.T) {
 	if chkSt.StagedVersion != "v0.0.3" || chkSt.StagedSequence != 10 {
 		t.Fatalf("unexpected staged status: %+v", chkSt)
 	}
+	if chkSt.MirrorUsed == "" {
+		t.Fatalf("staged status lost mirror_used: %+v", chkSt)
+	}
 
 	// POST /api/update/apply swaps binary & marks NeedsRestart.
 	appW := doReq(http.MethodPost, "/api/update/apply", d.csrf)
@@ -248,6 +254,9 @@ func TestUpdateCheckApplyAndRollbackAPI(t *testing.T) {
 	}
 	if !appSt.NeedsRestart || appSt.AppliedVersion != "v0.0.3" || appSt.BackupPath == "" || appSt.StagedVersion != "" {
 		t.Fatalf("unexpected applied status: %+v", appSt)
+	}
+	if appSt.MirrorUsed != "" {
+		t.Fatalf("mirror_used survived apply: %+v", appSt)
 	}
 	if got, _ := os.ReadFile(exePath); string(got) != string(newExeData) {
 		t.Fatalf("expected updated exe bytes, got %q", got)
@@ -270,6 +279,9 @@ func TestUpdateCheckApplyAndRollbackAPI(t *testing.T) {
 	}
 	if !rbSt.NeedsRestart || rbSt.AppliedVersion != "" || rbSt.BackupPath != "" {
 		t.Fatalf("unexpected rollback status: %+v", rbSt)
+	}
+	if rbSt.MirrorUsed != "" {
+		t.Fatalf("mirror_used survived rollback: %+v", rbSt)
 	}
 	if got, _ := os.ReadFile(exePath); string(got) != string(oldExeData) {
 		t.Fatalf("expected rolled-back exe bytes, got %q", got)
@@ -548,4 +560,110 @@ func TestRunListenerCleansUpOldBackupOnNewLaunch(t *testing.T) {
 	if got, err := os.ReadFile(exePath); err != nil || string(got) != "new-version" {
 		t.Fatalf("expected current exe untouched, err=%v got=%q", err, got)
 	}
+}
+
+// syncLogBuffer captures log output that background goroutines write through
+// the standard logger while the test goroutine reads it.
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Pins issue #205 F2: a check that burns its budget leaves a trace —
+// last_error records the timeout with ChunkStore resume progress and the
+// startup path logs one line — while plain cancellation stays quiet.
+func TestUpdateCheckTimeoutRecordsLastErrorAndLogs(t *testing.T) {
+	target := runtime.GOOS + "/" + runtime.GOARCH
+	if !updater.FallbackTargetSupported(target) {
+		t.Skip("outside release matrix")
+	}
+	var roots []string
+	for range 3 {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, base64.RawURLEncoding.EncodeToString(pub))
+	}
+	mux := http.NewServeMux()
+	mirror := httptest.NewTLSServer(mux)
+	defer mirror.Close()
+	// The manifest handler blocks until the request context is done, so the
+	// check can only end through its deadline.
+	mux.HandleFunc("/index", func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	})
+	d, err := New(Config{Mode: "desktop", Role: "leaf", DataDir: tempDirNoFlake(t),
+		RunningVersion: "v0.0.2", UpdateRootPublicKeys: roots,
+		FallbackMirrors: []string{mirror.URL + "/index"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close(context.Background())
+	d.startupUpdater.HTTPClient = mirror.Client()
+	// Pre-populate resume progress so the timeout message must include it.
+	if _, err := d.startupUpdater.ChunkStore.Put([]byte("cached-chunk-1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.startupUpdater.ChunkStore.Put([]byte("cached-chunk-2")); err != nil {
+		t.Fatal(err)
+	}
+
+	captured := &syncLogBuffer{}
+	origOut := log.Writer()
+	log.SetOutput(captured)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	// Timeout: last_error records the trace with cached-chunk progress.
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	st, err := d.checkAndStageUpdate(ctx)
+	if err == nil {
+		t.Fatal("expected the blocked check to end in error")
+	}
+	if !strings.Contains(st.LastError, "timed out") || !strings.Contains(st.LastError, "2 chunks cached") {
+		t.Fatalf("timeout left no usable trace: err=%v last_error=%q", err, st.LastError)
+	}
+
+	// Cancellation (shutdown) stays quiet: no last_error for a plain cancel.
+	d.updateMu.Lock()
+	d.updateStatus.LastError = ""
+	d.updateMu.Unlock()
+	cancCtx, cancCancel := context.WithCancel(context.Background())
+	cancCancel()
+	st, err = d.checkAndStageUpdate(cancCtx)
+	if err == nil {
+		t.Fatal("expected the cancelled check to end in error")
+	}
+	if st.LastError != "" {
+		t.Fatalf("cancellation should stay quiet, last_error=%q", st.LastError)
+	}
+
+	// The startup path logs the timeout trace like the status face records it.
+	d.updateMu.Lock()
+	d.updateStatus.LastError = ""
+	d.updateMu.Unlock()
+	startCtx, startCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer startCancel()
+	d.startUpdateCheck(startCtx)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if logged := captured.String(); strings.Contains(logged, "startup update check timed out") && strings.Contains(logged, "2 chunks cached") {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("startup check never logged the timeout trace: %q", captured.String())
 }

@@ -2,6 +2,7 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,8 +10,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -280,5 +283,59 @@ func TestDaemonNetGradeTrafficShaperAndFallbackRecoveryAPIs(t *testing.T) {
 	_ = resp.Body.Close()
 	if res.Action != updater.FallbackActionBootstrapRecovered || len(res.BootstrapPeers) != 1 {
 		t.Fatalf("unexpected fallback recovery result: %+v", res)
+	}
+}
+
+// Pins issue #205 F1: /api/status reports the port the process actually
+// listens on, not the configured default (cfg.APIPort).
+func TestStatusReportsResolvedAPIPort(t *testing.T) {
+	d, err := New(Config{Mode: "desktop", Role: "leaf", DataDir: t.TempDir(), RunningVersion: "v0.0.7", APIPort: 8848})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = d.Close(context.Background())
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- d.RunListener(ctx, ln, nil) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("listener: %v", err)
+		}
+	}()
+	_, portStr, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPort, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "http://" + ln.Addr().String() + "/api/status"
+	client := http.Client{Timeout: 2 * time.Second}
+	var body []byte
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		res, err := client.Get(url)
+		if err != nil {
+			continue
+		}
+		body, _ = io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode == http.StatusOK {
+			break
+		}
+	}
+	var st struct {
+		APIPort int `json:"api_port"`
+	}
+	if err := json.Unmarshal(body, &st); err != nil {
+		t.Fatalf("decode /api/status: %v (body=%q)", err, body)
+	}
+	if st.APIPort != wantPort {
+		t.Fatalf("api_port = %d, want resolved listener port %d (cfg.APIPort = 8848)", st.APIPort, wantPort)
 	}
 }

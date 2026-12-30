@@ -42,6 +42,12 @@ var ErrFallbackDowngrade = errors.New("updater: fallback bundle sequence is not 
 // ErrFallbackUntrusted indicates threshold root signature verification failed.
 var ErrFallbackUntrusted = errors.New("updater: fallback bundle failed root threshold verification")
 
+// ErrFallbackNoSources indicates no source was usable for probing: no mirror
+// or peer source was configured, or no probe returned a manifest at all.
+// Unlike ErrFallbackUntrusted, no bundle was presented whose signatures could
+// be judged.
+var ErrFallbackNoSources = errors.New("updater: no fallback source usable")
+
 // FallbackAction describes what out-of-band recovery step was taken.
 type FallbackAction string
 
