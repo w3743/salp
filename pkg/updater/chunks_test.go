@@ -98,3 +98,26 @@ func TestAssembleTotalCap(t *testing.T) {
 		t.Fatalf("exact-cap assembly: %v", err)
 	}
 }
+
+func TestChunkStoreCount(t *testing.T) {
+	store, err := OpenChunkStore(t.TempDir(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.Count() != 0 {
+		t.Fatalf("empty store counted %d chunks", store.Count())
+	}
+	if _, err := store.Put([]byte("first-chunk")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Put([]byte("second-chunk")); err != nil {
+		t.Fatal(err)
+	}
+	// Re-putting an identical chunk is idempotent and must not double-count.
+	if _, err := store.Put([]byte("first-chunk")); err != nil {
+		t.Fatal(err)
+	}
+	if store.Count() != 2 {
+		t.Fatalf("Count() = %d, want 2", store.Count())
+	}
+}

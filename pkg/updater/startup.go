@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"runtime"
@@ -48,7 +49,7 @@ func (c *FallbackClient) StartupStage(ctx context.Context, currentVersion string
 	peers := c.activePeerSources()
 	totalProbes := len(mirrorURLs) + len(peers)
 	if totalProbes == 0 {
-		return nil, ErrFallbackUntrusted
+		return nil, fmt.Errorf("%w: no mirrors or peer sources configured", ErrFallbackNoSources)
 	}
 	found := make(chan candidate, totalProbes)
 	for _, source := range mirrorURLs {
@@ -74,6 +75,7 @@ func (c *FallbackClient) StartupStage(ctx context.Context, currentVersion string
 	var best candidate
 	var conflict bool
 	var trusted bool
+	var sawManifest bool
 	now := time.Now()
 	if c.NowFn != nil {
 		now = c.NowFn()
@@ -81,7 +83,11 @@ func (c *FallbackClient) StartupStage(ctx context.Context, currentVersion string
 	for i := 0; i < totalProbes; i++ {
 		item := <-found
 		b := item.bundle
-		if b == nil || b.Schema != FallbackSchemaV2 || VerifyFallbackBundle(b, c.Trust, 0, now) != nil {
+		if b == nil {
+			continue
+		}
+		sawManifest = true
+		if b.Schema != FallbackSchemaV2 || VerifyFallbackBundle(b, c.Trust, 0, now) != nil {
 			continue
 		}
 		trusted = true
@@ -103,6 +109,9 @@ func (c *FallbackClient) StartupStage(ctx context.Context, currentVersion string
 		return nil, err
 	}
 	if !trusted {
+		if !sawManifest {
+			return nil, fmt.Errorf("%w: no probe returned a manifest", ErrFallbackNoSources)
+		}
 		return nil, ErrFallbackUntrusted
 	}
 	if conflict {

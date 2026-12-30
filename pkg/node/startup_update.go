@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -72,6 +73,15 @@ func (d *Node) updateStatusSnapshot() UpdateStatus {
 	return d.updateStatus
 }
 
+// cachedChunkCount reports ChunkStore resume progress: chunks already stored
+// for the pending artifact. Zero when no store is configured.
+func (d *Node) cachedChunkCount() int {
+	if d.startupUpdater == nil || d.startupUpdater.ChunkStore == nil {
+		return 0
+	}
+	return d.startupUpdater.ChunkStore.Count()
+}
+
 func (d *Node) checkAndStageUpdate(ctx context.Context) (UpdateStatus, error) {
 	if d.startupUpdater == nil {
 		return d.updateStatusSnapshot(), errors.New("startup updater not enabled")
@@ -92,8 +102,18 @@ func (d *Node) checkAndStageUpdate(ctx context.Context) (UpdateStatus, error) {
 	d.updateStatus.Checking = false
 	d.updateStatus.LastCheckedAt = time.Now().Unix()
 	if err != nil {
-		if ctx.Err() == nil {
+		switch {
+		case ctx.Err() == nil:
 			d.updateStatus.LastError = err.Error()
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			// A budget timeout is operator-visible state: record it (with
+			// resume progress) so "check timed out" is distinguishable from
+			// "no update"; plain shutdown cancellation stays quiet.
+			msg := fmt.Sprintf("startup update check timed out: %v", err)
+			if n := d.cachedChunkCount(); n > 0 {
+				msg += fmt.Sprintf(" (%d chunks cached for resume)", n)
+			}
+			d.updateStatus.LastError = msg
 		}
 	} else {
 		d.updateStatus.LastError = ""
@@ -133,6 +153,7 @@ func (d *Node) applyStagedUpdate() (UpdateStatus, error) {
 	d.updateStatus.StagedVersion = ""
 	d.updateStatus.StagedSequence = 0
 	d.updateStatus.StagedPath = ""
+	d.updateStatus.MirrorUsed = ""
 	d.updateStatus.AppliedVersion = res.CoreVersion
 	d.updateStatus.BackupPath = res.BackupPath
 	d.updateStatus.NeedsRestart = true
@@ -157,6 +178,7 @@ func (d *Node) rollbackAppliedUpdate() (UpdateStatus, error) {
 	d.updateMu.Lock()
 	d.updateStatus.AppliedVersion = ""
 	d.updateStatus.BackupPath = ""
+	d.updateStatus.MirrorUsed = ""
 	d.updateStatus.NeedsRestart = true
 	d.updateStatus.LastError = ""
 	snap := d.updateStatus
@@ -312,8 +334,12 @@ func (d *Node) startUpdateCheck(ctx context.Context) {
 		checkCtx, cancel := context.WithTimeout(ctx, 150*time.Second)
 		defer cancel()
 		st, err := d.checkAndStageUpdate(checkCtx)
-		if err != nil && checkCtx.Err() == nil {
-			log.Printf("salp startup update: %v", err)
+		if err != nil {
+			if checkCtx.Err() == nil {
+				log.Printf("salp startup update: %v", err)
+			} else if errors.Is(checkCtx.Err(), context.DeadlineExceeded) {
+				log.Printf("salp startup update: %s", st.LastError)
+			}
 		}
 		if st.StagedVersion != "" && st.StagedPath != "" {
 			if autoApply {

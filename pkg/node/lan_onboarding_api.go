@@ -95,22 +95,31 @@ func (d *Node) persistAutoListen(port uint16) {
 // endpoint: desktop mode, no manual shared fabric, no overlay mux up.
 func (d *Node) restoreAutoListenIfPersisted(ctx context.Context) {
 	if d.cfg.Mode != "desktop" || d.cfg.DataDir == "" {
+		log.Printf("autolisten restore skipped: not a desktop node with a data dir")
 		return
 	}
 	if os.Getenv("SALP_DISABLE_LAN_DISCOVERY") == "1" {
+		log.Printf("autolisten restore skipped: SALP_DISABLE_LAN_DISCOVERY=1")
 		return
 	}
 	raw, err := os.ReadFile(autolistenStatePath(d.cfg.DataDir))
 	if err != nil {
+		if os.IsNotExist(err) {
+			log.Printf("autolisten restore skipped: no persisted autolisten state")
+		} else {
+			log.Printf("autolisten restore skipped: reading autolisten state: %v", err)
+		}
 		return
 	}
 	var st autolistenState
 	if json.Unmarshal(raw, &st) != nil || !st.Autolisten {
+		log.Printf("autolisten restore skipped: persisted state inactive or corrupt")
 		return
 	}
 	d.privateMu.Lock()
 	defer d.privateMu.Unlock()
 	if (d.fabric != nil && !d.fabricAuto) || d.mux != nil {
+		log.Printf("autolisten restore skipped: manual fabric or overlay mux already up")
 		return
 	}
 	port, err := d.bootSharedFabricAutoListen(ctx, d.cfg)

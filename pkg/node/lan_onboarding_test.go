@@ -1,10 +1,12 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -379,5 +381,72 @@ func TestBootSharedFabricAutoListenReplacesAutoInstance(t *testing.T) {
 	}
 	if port == 0 {
 		t.Fatal("no port bound")
+	}
+}
+
+// Pins issue #205 F4: every early return of restoreAutoListenIfPersisted
+// logs why restoration was skipped instead of returning silently.
+func TestRestoreAutoListenLogsEarlyReturns(t *testing.T) {
+	dir := t.TempDir()
+	state, err := json.Marshal(autolistenState{Autolisten: true, Port: DefaultAutoListenPorts[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(autolistenStatePath(dir), state, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	// Active persisted state, but a manual (non-auto) fabric blocks restore.
+	blocked := &Node{cfg: Config{Mode: "desktop", DataDir: dir}, ident: testDevice(t)}
+	blocked.fabric = mockAutoListenBackend{}
+	blocked.restoreAutoListenIfPersisted(context.Background())
+	if !strings.Contains(buf.String(), "autolisten restore skipped: manual fabric or overlay mux already up") {
+		t.Fatalf("manual-fabric early return was silent: %q", buf.String())
+	}
+
+	// Env disable is logged too.
+	buf.Reset()
+	t.Setenv("SALP_DISABLE_LAN_DISCOVERY", "1")
+	envNode := &Node{cfg: Config{Mode: "desktop", DataDir: dir}, ident: testDevice(t)}
+	envNode.restoreAutoListenIfPersisted(context.Background())
+	if !strings.Contains(buf.String(), "SALP_DISABLE_LAN_DISCOVERY=1") {
+		t.Fatalf("env-disable early return was silent: %q", buf.String())
+	}
+	t.Setenv("SALP_DISABLE_LAN_DISCOVERY", "")
+
+	// Missing state file is logged.
+	buf.Reset()
+	missing := &Node{cfg: Config{Mode: "desktop", DataDir: t.TempDir()}, ident: testDevice(t)}
+	missing.restoreAutoListenIfPersisted(context.Background())
+	if !strings.Contains(buf.String(), "no persisted autolisten state") {
+		t.Fatalf("missing-state early return was silent: %q", buf.String())
+	}
+
+	// Inactive persisted state is logged.
+	buf.Reset()
+	inactiveDir := t.TempDir()
+	inactive, err := json.Marshal(autolistenState{Autolisten: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(autolistenStatePath(inactiveDir), inactive, 0600); err != nil {
+		t.Fatal(err)
+	}
+	inactiveNode := &Node{cfg: Config{Mode: "desktop", DataDir: inactiveDir}, ident: testDevice(t)}
+	inactiveNode.restoreAutoListenIfPersisted(context.Background())
+	if !strings.Contains(buf.String(), "persisted state inactive or corrupt") {
+		t.Fatalf("inactive-state early return was silent: %q", buf.String())
+	}
+
+	// Non-desktop nodes skip with a log line as well.
+	buf.Reset()
+	serveNode := &Node{cfg: Config{Role: "leaf"}, ident: testDevice(t)}
+	serveNode.restoreAutoListenIfPersisted(context.Background())
+	if !strings.Contains(buf.String(), "not a desktop node") {
+		t.Fatalf("non-desktop early return was silent: %q", buf.String())
 	}
 }

@@ -39,6 +39,25 @@ func OpenChunkStore(dir string, maxSize int64) (*ChunkStore, error) {
 // MaxChunkSize returns the configured maximum chunk size in bytes.
 func (s *ChunkStore) MaxChunkSize() int64 { return s.maxSize }
 
+// Count returns the number of chunks currently stored. It reports resume
+// progress after a timed-out check; a listing failure counts as zero.
+func (s *ChunkStore) Count() int {
+	if s == nil || s.dir == "" {
+		return 0
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".chunk") {
+			n++
+		}
+	}
+	return n
+}
+
 // ValidChunkHash reports whether h is a lowercase/uppercase 64-char hex SHA-256.
 func ValidChunkHash(h string) bool {
 	if len(h) != 64 {
