@@ -21,8 +21,10 @@
 **下一单元（按 §1/§2.3 顺序）：**
 
 1. [已完成 12-30] 补验 0.0.12——结果 PASS，证据与镜像可达性注记见上条 bullet；pages.dev/gitlab.io 可达性另立 issue。
-2. §2.3 双机实机验收六场景（正常更新/邻居分发/拒绝错误输入/下载中断/备份仍在/备份已清理），产出双机升级及回退记录。准备注意：deploy-fleet 构建的二进制无内嵌 ReleaseUpdateRoots（ldflags 仅 Version），验收节点须经配置注入根密钥或使用 release 构建二进制，否则签名验证路径休眠。
-3. 切 v0.0.13 候选版并复用 sign-release.ps1 链完成签名与镜像同步。
+2. [已完成 12-30] §2.3 双机实机验收六场景（正常更新/邻居分发/拒绝错误输入/下载中断/备份仍在/备份已清理），产出双机升级及回退记录。准备注意：deploy-fleet 构建的二进制无内嵌 ReleaseUpdateRoots（ldflags 仅 Version），验收节点须经配置注入根密钥或使用 release 构建二进制，否则签名验证路径休眠。证据：`C:\pinoeer\节点\验证-release\acceptance-2.3\2026-12-30-AB-r1\`（4 全通过＋2 部分通过；受阻子项裁决＝#195 单元覆盖，见 #199 评论 8223568014）＋`pre-v0013-2026-12-30\`（真机预演 9/9，#200）。
+3. [已完成 12-30] 切 v0.0.13 候选版并复用 sign-release.ps1 链完成签名与镜像同步。证据：v0.0.13 Release 已发布（windows/arm64 artifact sha d2e84180…，87 分片）＋ v0.0.13-seq13-1230 清单级外部核验通过（github.io 443/443，seq=13）。
+
+> v0.0.13 阶段闭合（12-30）：release 发布＋清单级外部核验通过（v0.0.13-seq13-1230）＋真机预演 9/9——§2.3 证据线齐备（#199/#200 闭合）。下一阶段＝§3（P0 v0.0.14 双机离线组网与故障恢复）。
 
 ## 1. 下一轮先交付什么
 
@@ -210,7 +212,7 @@
 ### 8.2 提交、合并与发布
 
 - **开发**沿用[项目管理约定](PROJECT_MANAGEMENT.md)。一项变更一个独立 worktree 和特性分支，一条 PR 解决一个问题。Issue 记录用户目的、范围、阻塞和实测证据。不得把密钥、本地配置、原始日志和构建制品提交到仓库。
-- **回归**在 Windows 运行 `pwsh ./scripts/regression.ps1`，在 Linux/macOS 运行 `./scripts/regression.sh`。检查 `gofmt -l .`、`go vet ./...`、`go test -count=1 ./...`，自审差异后独立重跑。合并前确认 Windows 和 Linux CI 通过。
+- **回归**在 Windows 运行 `pwsh ./scripts/regression.ps1`，在 Linux/macOS 运行 `./scripts/regression.sh`。检查 `gofmt -l .`、`go vet ./...`、`go test -count=1 ./...`，自审差异后独立重跑。合并前确认 Windows 和 Linux CI 通过。（本机 PS7 缺时可用 powershell.exe 5.1 运行；12-30 实证发布回归以 release CI＋post-merge CI 满足）
 - **验证**分开记录单元测试、回环集成、跨物理机真实传输和持续运行。涉及多设备的功能未经真实传输验证，不标为可用，不据此打标签。
 - **发布前**由维护者确认目标提交、版本和序号、旧客户端兼容性、签名渠道、回退包、数据兼容性、已知限制及本次用户场景的验证证据。使用候选制品完成预演。
 - **发布后**再对实际 Release、签名清单与镜像分片执行第 2 节的核验。若正式签名或同步未完成，在发布说明中明确标记，继续跟踪原 Issue。
