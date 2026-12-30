@@ -57,6 +57,8 @@ pwsh -NoProfile -Command {
 }
 ```
 
+在 Windows 上更换测试实例的 `salp.exe` 时，`Copy-Item` 直接覆写运行中或已被映像映射的旧件存在竞态（「正在使用」类失败）：先用 `Rename-Item` 把旧件移开，再复制新件进入（rename-aside＋copy）。验收轮 harness 教训（issue #205 F8）。
+
 ## 部署边界
 
 - `salp desktop --autostart` 仅启动桌面节点。`salp tui --no-autostart` 连接已有节点。`salp serve --config /etc/salp/salpd.json` 运行无界面服务。

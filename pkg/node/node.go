@@ -73,12 +73,16 @@ type Config struct {
 	NetworkName           string   `json:"network_name"`
 	NetworkSecret         string   `json:"network_secret"`
 	Peers                 []string `json:"peers"`
-	OverlayPort           uint16   `json:"overlay_port"`
-	APIPort               int      `json:"api_port"`
-	DataDir               string   `json:"data_dir"`
-	RootPublicKeys        []string `json:"root_public_keys"`
-	AdmissionCertFile     string   `json:"admission_cert_file,omitempty"`
-	AllowEdgeRelay        bool     `json:"allow_edge_relay,omitempty"`
+	// OverlayPort is the overlay stream mux listen port on the shared fabric.
+	// Note that 8810 is also PublicGroupGossipPort (public-group gossip
+	// listens on the same port): an overlay_port of 8810 collides with it —
+	// acceptance-round test instances moved to 8812/8813 to avoid the clash.
+	OverlayPort       uint16   `json:"overlay_port"`
+	APIPort           int      `json:"api_port"`
+	DataDir           string   `json:"data_dir"`
+	RootPublicKeys    []string `json:"root_public_keys"`
+	AdmissionCertFile string   `json:"admission_cert_file,omitempty"`
+	AllowEdgeRelay    bool     `json:"allow_edge_relay,omitempty"`
 	// AllowCRLReset confirms a private CRL reset when the sealed sequence
 	// (SALP-L6) no longer matches the durable file.
 	AllowCRLReset          bool     `json:"allow_crl_reset,omitempty"`
@@ -91,8 +95,13 @@ type Config struct {
 	RunningVersion         string   `json:"-"`
 	CoreSequence           uint64   `json:"core_sequence"`
 	FallbackMirrors        []string `json:"fallback_mirrors"`
-	SyncPeers              []string `json:"sync_peers,omitempty"`
-	SyncIntervalSec        int      `json:"sync_interval_sec,omitempty"`
+	// SyncPeers lists overlay peers for periodic community index and
+	// revocation sync. Targets are dial addresses for Mux.OpenStream: a
+	// bare 32-hex peer-id is not dialable, so use the peer-id@overlay-addr:port
+	// form (e.g. 99ae9d50…@100.64.71.3:8812), which also pins the expected
+	// remote identity.
+	SyncPeers       []string `json:"sync_peers,omitempty"`
+	SyncIntervalSec int      `json:"sync_interval_sec,omitempty"`
 	// BridgeDestinations opts an edge relay in to exact public IPv6 host:port targets.
 	BridgeDestinations []string `json:"bridge_destinations,omitempty"`
 	// Tunnel configures Phase 1 userspace TCP/UDP port forwarding and directed
