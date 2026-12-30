@@ -32,7 +32,7 @@ func (m *multiFlag) Set(v string) error {
 
 func fallbackDevCommand(args []string) error {
 	if len(args) == 0 {
-		return errors.New("missing fallback subcommand (pack-mirror | sign-mirror | verify-mirror)")
+		return errors.New("missing fallback subcommand (pack-mirror | sign-mirror | verify-mirror | verify-release)")
 	}
 	switch args[0] {
 	case "pack-mirror":
@@ -41,6 +41,8 @@ func fallbackDevCommand(args []string) error {
 		return fallbackSignMirror(args[1:])
 	case "verify-mirror":
 		return fallbackVerifyMirror(args[1:])
+	case "verify-release":
+		return fallbackVerifyRelease(args[1:])
 	default:
 		return fmt.Errorf("unknown fallback subcommand %q", args[0])
 	}
