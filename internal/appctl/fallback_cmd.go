@@ -204,17 +204,18 @@ func packFallbackArtifact(path, outDir string) (updater.FallbackArtifact, error)
 
 func fallbackSignMirror(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: salp fallback sign-mirror <official-fallback.json> --key=<seed>...")
+		return errors.New("usage: salp fallback sign-mirror <official-fallback.json> (--key-file=<path>... | --key=<seed>...)")
 	}
 	manifestPath := args[0]
 	fs := flag.NewFlagSet("fallback sign-mirror", flag.ContinueOnError)
-	var keys multiFlag
-	fs.Var(&keys, "key", "offline root Ed25519 32-byte seed in hex or base64url (repeatable)")
+	var keys, keyFiles multiFlag
+	fs.Var(&keys, "key", "offline root Ed25519 32-byte seed in hex or base64url (repeatable; prefer --key-file to avoid shell history exposure)")
+	fs.Var(&keyFiles, "key-file", "path to file containing offline root Ed25519 32-byte seed in hex or base64url (repeatable)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	if len(keys) == 0 {
-		return errors.New("at least one --key is required")
+	if len(keys) == 0 && len(keyFiles) == 0 {
+		return errors.New("at least one --key-file or --key is required")
 	}
 	raw, err := os.ReadFile(manifestPath)
 	if err != nil {
@@ -230,6 +231,18 @@ func fallbackSignMirror(args []string) error {
 			clear(p)
 		}
 	}()
+	for _, kf := range keyFiles {
+		seedBytes, err := os.ReadFile(kf)
+		if err != nil {
+			return fmt.Errorf("read key file %q: %w", kf, err)
+		}
+		priv, pErr := parseEd25519Seed(string(seedBytes))
+		clear(seedBytes)
+		if pErr != nil {
+			return fmt.Errorf("key file %q: %w", kf, pErr)
+		}
+		privs = append(privs, priv)
+	}
 	for _, k := range keys {
 		priv, err := parseEd25519Seed(k)
 		if err != nil {
