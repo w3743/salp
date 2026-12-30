@@ -39,14 +39,37 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+function Assert-SafeKeyPath {
+    param(
+        [string]$KeyPath,
+        [string]$RepoRoot
+    )
+    $fullKey = [System.IO.Path]::GetFullPath($KeyPath)
+    $fullRepo = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    if ($fullKey.StartsWith($fullRepo, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing key file inside the git repository: $fullKey. Move offline root keys outside the repo."
+    }
+    $item = Get-Item -LiteralPath $fullKey -Force
+    if ($item.Length -le 0 -or $item.Length -gt 4096) {
+        throw "Unexpected key file size ($($item.Length) bytes) for $fullKey; expected a seed file <= 4096 bytes."
+    }
+    if ($fullKey -match '(?i)\\(OneDrive|Dropbox|iCloudDrive|Nutstore|BaiduNetdisk)(\\|$)') {
+        Write-Warning "Key file appears to be inside a cloud-sync folder: $fullKey. Consider moving it to an unsynced local directory."
+    }
+}
+
 function Resolve-KeyFiles {
+    param([string]$RepoRoot)
     if ($KeyFiles.Count -gt 0) {
+        $resolved = @()
         foreach ($f in $KeyFiles) {
             if (-not (Test-Path -LiteralPath $f -PathType Leaf)) {
                 throw "Key file not found: $f"
             }
+            Assert-SafeKeyPath -KeyPath $f -RepoRoot $RepoRoot
+            $resolved += (Resolve-Path -LiteralPath $f).Path
         }
-        return $KeyFiles
+        return $resolved
     }
     if (-not $KeysDir) {
         throw "Provide -KeyFiles <file1,file2> or -KeysDir <dir> (or set `$env:SALP_ROOT_KEYS_DIR)."
@@ -62,6 +85,9 @@ function Resolve-KeyFiles {
     )
     if ($candidates.Count -lt 2) {
         throw "Expected at least 2 key files in $KeysDir (found $($candidates.Count)). Pass -KeyFiles explicitly if needed."
+    }
+    foreach ($c in $candidates) {
+        Assert-SafeKeyPath -KeyPath $c -RepoRoot $RepoRoot
     }
     return $candidates
 }
@@ -107,7 +133,7 @@ try {
         throw "Tag must start with 'v' followed by version number (got: $Tag)."
     }
 
-    $resolvedKeys = @(Resolve-KeyFiles)
+    $resolvedKeys = @(Resolve-KeyFiles -RepoRoot $repoRoot)
     Write-Host "Using $($resolvedKeys.Count) local key file(s) (contents are never printed)."
 
     # Resolve pinned public root keys (from parameter or GitHub repo variable).

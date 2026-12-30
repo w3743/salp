@@ -117,6 +117,15 @@ func TestFallbackSignMirrorKeyFile(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("verify-mirror failed: %v", err)
 	}
+
+	// Oversized key file must be rejected safely.
+	bigKey := filepath.Join(dir, "too-big.key")
+	if err := os.WriteFile(bigKey, make([]byte, 5000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := fallbackDevCommand([]string{"sign-mirror", manifestPath, "--key-file=" + bigKey}); err == nil {
+		t.Fatalf("expected oversized key file to be rejected")
+	}
 }
 
 func TestFallbackPackV2(t *testing.T) {

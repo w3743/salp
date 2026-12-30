@@ -232,11 +232,18 @@ func fallbackSignMirror(args []string) error {
 		}
 	}()
 	for _, kf := range keyFiles {
+		info, err := os.Stat(kf)
+		if err != nil {
+			return fmt.Errorf("stat key file %q: %w", kf, err)
+		}
+		if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 4096 {
+			return fmt.Errorf("key file %q must be a non-empty regular file <= 4096 bytes", kf)
+		}
 		seedBytes, err := os.ReadFile(kf)
 		if err != nil {
 			return fmt.Errorf("read key file %q: %w", kf, err)
 		}
-		priv, pErr := parseEd25519Seed(string(seedBytes))
+		priv, pErr := parseEd25519SeedBytes(seedBytes)
 		clear(seedBytes)
 		if pErr != nil {
 			return fmt.Errorf("key file %q: %w", kf, pErr)
@@ -313,24 +320,50 @@ func fallbackVerifyMirror(args []string) error {
 }
 
 func parseEd25519Seed(raw string) (ed25519.PrivateKey, error) {
-	raw = strings.TrimSpace(raw)
-	if b, err := hex.DecodeString(raw); err == nil {
-		switch len(b) {
-		case ed25519.SeedSize:
-			return ed25519.NewKeyFromSeed(b), nil
-		case ed25519.PrivateKeySize:
-			return ed25519.PrivateKey(b), nil
+	buf := []byte(raw)
+	defer clear(buf)
+	return parseEd25519SeedBytes(buf)
+}
+
+// parseEd25519SeedBytes decodes a hex or base64-encoded Ed25519 seed/private key
+// from a mutable byte slice and clears temporary decode buffers before returning.
+func parseEd25519SeedBytes(raw []byte) (ed25519.PrivateKey, error) {
+	trimmed := bytes.TrimSpace(raw)
+	hexBuf := make([]byte, hex.DecodedLen(len(trimmed)))
+	if n, err := hex.Decode(hexBuf, trimmed); err == nil {
+		priv, ok := ed25519KeyFromDecoded(hexBuf[:n])
+		clear(hexBuf)
+		if ok {
+			return priv, nil
 		}
+	} else {
+		clear(hexBuf)
 	}
 	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.StdEncoding} {
-		if b, err := enc.DecodeString(raw); err == nil {
-			switch len(b) {
-			case ed25519.SeedSize:
-				return ed25519.NewKeyFromSeed(b), nil
-			case ed25519.PrivateKeySize:
-				return ed25519.PrivateKey(b), nil
+		decBuf := make([]byte, enc.DecodedLen(len(trimmed)))
+		n, err := enc.Decode(decBuf, trimmed)
+		if err == nil {
+			priv, ok := ed25519KeyFromDecoded(decBuf[:n])
+			clear(decBuf)
+			if ok {
+				return priv, nil
 			}
+		} else {
+			clear(decBuf)
 		}
 	}
 	return nil, errors.New("invalid ed25519 seed/key (expected 32-byte seed in hex or base64)")
+}
+
+func ed25519KeyFromDecoded(b []byte) (ed25519.PrivateKey, bool) {
+	switch len(b) {
+	case ed25519.SeedSize:
+		return ed25519.NewKeyFromSeed(b), true
+	case ed25519.PrivateKeySize:
+		out := make(ed25519.PrivateKey, len(b))
+		copy(out, b)
+		return out, true
+	default:
+		return nil, false
+	}
 }
