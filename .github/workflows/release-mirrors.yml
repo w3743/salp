@@ -87,16 +87,54 @@ jobs:
             echo "A version tag and numeric sequence are required" >&2
             exit 1
           fi
-          mkdir -p dist mirror-site
+          mkdir -p dist/release dist/cross mirror-site
           REPO_NAME="${REPO#*/}"
           GH_PAGES_BASE="https://${OWNER}.github.io/${REPO_NAME}"
-          SALP_VERSION="$REL_TAG" ./scripts/build-cross.sh dist/cross
+
+          # Build only the host CLI tool; reuse the published Release binaries instead of rebuilding all 5 targets.
           go build -o ./salp-host ./cmd/salp
+
+          if ! gh release view "$REL_TAG" >/dev/null 2>&1; then
+            echo "GitHub Release ${REL_TAG} does not exist; aborting mirror packaging." >&2
+            exit 1
+          fi
+          gh release download "$REL_TAG" --dir dist/release --clobber \
+            --pattern "salp-*.tar.gz" \
+            --pattern "salp-*.zip" \
+            --pattern "SHA256SUMS"
+
+          for required in \
+            salp-linux-amd64.tar.gz \
+            salp-linux-arm64.tar.gz \
+            salp-windows-amd64.zip \
+            salp-windows-arm64.zip \
+            salp-darwin-arm64.tar.gz \
+            SHA256SUMS; do
+            if [ ! -f "dist/release/${required}" ]; then
+              echo "Missing required release asset: ${required}" >&2
+              exit 1
+            fi
+          done
+          (cd dist/release && sha256sum -c SHA256SUMS)
+
+          for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            plat="${os}-${arch}"
+            mkdir -p "dist/cross/${plat}"
+            if [ "$os" = "windows" ]; then
+              unzip -j "dist/release/salp-${plat}.zip" "salp.exe" -d "dist/cross/${plat}"
+            else
+              tar -xzf "dist/release/salp-${plat}.tar.gz" -C "dist/cross/${plat}" salp
+            fi
+          done
+
           ./salp-host fallback pack-mirror --build-dir=dist/cross \
             --version="$REL_VER" --seq="$REL_SEQ" --out-dir=mirror-site \
             --webseed="${GH_PAGES_BASE}/cas" \
             --webseed="https://salp-fallback.pages.dev/cas" \
             --webseed="https://${OWNER}.gitlab.io/${REPO_NAME}/cas"
+
           if [ -n "$SIGNED_V2_B64" ] || [ "$USE_RELEASE_MANIFEST" = "true" ]; then
             mv mirror-site/official-fallback-v2.json dist/unsigned.json
             if [ -n "$SIGNED_V2_B64" ]; then
@@ -108,8 +146,29 @@ jobs:
             test "${#roots[@]}" -ge 3
             flags=()
             for root in "${roots[@]}"; do flags+=("--root=$root"); done
-            ./salp-host fallback verify-mirror mirror-site/official-fallback-v2.json "${flags[@]}" --min-seq="$REL_SEQ"
-            python3 -c 'import json,sys; a,b=(json.load(open(x)) for x in sys.argv[1:]); assert a["sequence"] == b["sequence"] and a["core_version"] == b["core_version"] and a["artifacts"] == b["artifacts"], "signed manifest does not match built artifacts"' dist/unsigned.json mirror-site/official-fallback-v2.json
+            ./salp-host fallback verify-release \
+              --mode=verify \
+              --tag="$REL_TAG" \
+              --version="$REL_VER" \
+              --seq="$REL_SEQ" \
+              --release-dir=dist/release \
+              --manifest=mirror-site/official-fallback-v2.json \
+              "${flags[@]}"
+            python3 -c 'import json,sys; a,b=(json.load(open(x)) for x in sys.argv[1:]); assert a["sequence"] == b["sequence"] and a["core_version"] == b["core_version"] and a["artifacts"] == b["artifacts"], "signed manifest does not match release artifacts"' dist/unsigned.json mirror-site/official-fallback-v2.json
+          else
+            ./salp-host fallback verify-release \
+              --mode=pending \
+              --tag="$REL_TAG" \
+              --version="$REL_VER" \
+              --seq="$REL_SEQ" \
+              --release-dir=dist/release \
+              --manifest=mirror-site/official-fallback-v2.json \
+              --json > dist/pending-verification.json
+            {
+              echo "### Offline Signing Input (\`${REL_TAG}\`, seq=\`${REL_SEQ}\`)"
+              echo "- Commit: \`$(git rev-parse HEAD)\`"
+              python3 -c 'import json; m=json.load(open("mirror-site/official-fallback-v2.json")); print("- Window: `issued_at_unix=" + str(m["issued_at_unix"]) + "`, `expires_at_unix=" + str(m["expires_at_unix"]) + "`\n\n| Platform | Binary Size | Binary SHA-256 |\n| --- | ---: | --- |"); [print("| `" + k + "` | " + str(a["artifact_size"]) + " | `" + a["artifact_sha256"] + "` |") for k, a in sorted(m["artifacts"].items())]'
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
           cp scripts/install.ps1 mirror-site/install.ps1
@@ -148,7 +207,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: fallback-signing-input
-          path: mirror-site/official-fallback-v2.json
+          path: |
+            mirror-site/official-fallback-v2.json
+            dist/pending-verification.json
 
       - name: Attach official-fallback-v2.json to existing GitHub Release (if present)
         if: ${{ inputs.signed_fallback_v2_json_b64 != '' }}
@@ -172,6 +233,43 @@ jobs:
         if: ${{ inputs.signed_fallback_v2_json_b64 != '' || inputs.use_release_manifest }}
         id: deployment
         uses: actions/deploy-pages@v5
+
+      - name: Verify deployed GitHub Pages mirror externally
+        if: ${{ inputs.signed_fallback_v2_json_b64 != '' || inputs.use_release_manifest }}
+        env:
+          REL_TAG: ${{ steps.meta.outputs.tag }}
+          REL_VER: ${{ steps.meta.outputs.version }}
+          REL_SEQ: ${{ steps.meta.outputs.sequence }}
+          FALLBACK_ROOTS: ${{ vars.SALP_FALLBACK_ROOT_PUBLIC_KEYS }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          REPO_NAME="${REPO#*/}"
+          GH_PAGES_BASE="https://${OWNER}.github.io/${REPO_NAME}"
+          IFS=',' read -ra roots <<< "$FALLBACK_ROOTS"
+          flags=()
+          for root in "${roots[@]}"; do flags+=("--root=$root"); done
+          ok=0
+          for attempt in 1 2 3; do
+            if ./salp-host fallback verify-release \
+              --mode=verify \
+              --tag="$REL_TAG" \
+              --version="$REL_VER" \
+              --seq="$REL_SEQ" \
+              --release-dir=dist/release \
+              --manifest=mirror-site/official-fallback-v2.json \
+              --mirror="${GH_PAGES_BASE}/official-fallback-v2.json" \
+              "${flags[@]}"; then
+              ok=1
+              break
+            fi
+            echo "External mirror verify attempt ${attempt}/3 failed; waiting 15s for CDN propagation..." >&2
+            sleep 15
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "External GitHub Pages mirror verification failed after 3 attempts; mark release notes as '镜像/自动更新待同步'." >&2
+            exit 1
+          fi
 
       - name: Mirror 2 - Sync to Cloudflare Pages (optional when secrets configured)
         if: ${{ inputs.signed_fallback_v2_json_b64 != '' || inputs.use_release_manifest }}
