@@ -56,13 +56,13 @@ func (*accountModule) Actions(app *App) []Action {
 	actCreate := Action{
 		ID:    "account.create",
 		Key:   'c',
-		Label: func(m Messages) string { return pickStr(m, "创建主账户", "Create Account") },
+		Label: func(m Messages) string { return pickStr(m, "创建我的空间", "Create Space") },
 		Desc: func(m Messages) string {
-			return pickStr(m, "创建统一主账户并自动绑定本机", "Create a root account and bind this device")
+			return pickStr(m, "创建一个属于你的空间并自动接入本机", "Create your space and connect this device")
 		},
 		Slash: "/acc-create", Usage: "/acc-create <name> [device_name]",
 		Fields: []FormField{
-			{Key: "display_name", Label: func(m Messages) string { return pickStr(m, "昵称 / 姓名", "Display Name") }, Placeholder: func(Messages) string { return "Alice" }, Required: true},
+			{Key: "display_name", Label: func(m Messages) string { return pickStr(m, "空间昵称", "Display Name") }, Placeholder: func(Messages) string { return "Alice" }, Required: true},
 			{Key: "device_name", Label: func(m Messages) string { return pickStr(m, "本机设备名", "Device Name") }, Placeholder: func(m Messages) string { return pickStr(m, "家里电脑", "My Laptop") }},
 		},
 		Run: func(ctx context.Context, app *App, v map[string]string) error {
@@ -75,23 +75,23 @@ func (*accountModule) Actions(app *App) []Action {
 			}
 
 			app.Refresh(ctx)
-			app.setToast(pickStr(app.lang.Catalog(), "主账户已创建，请用「复制恢复码」备份", "Account created. Use Copy Recovery Code to back it up."), false)
+			app.setToast(pickStr(app.lang.Catalog(), "空间已创建，请用「复制恢复码」备份", "Space created. Use Copy Recovery Code to back it up."), false)
 			return nil
 		},
 	}
 	actRecover := Action{
 		ID:    "account.recover",
 		Key:   'r',
-		Label: func(m Messages) string { return pickStr(m, "恢复码恢复", "Recover Account") },
+		Label: func(m Messages) string { return pickStr(m, "恢复码找回", "Recover Space") },
 		Desc: func(m Messages) string {
-			return pickStr(m, "用恢复码找回主账户并重新绑定本机", "Recover your root account from a recovery code")
+			return pickStr(m, "用恢复码找回空间并重新接入本机", "Recover your space from a recovery code")
 		},
 		Slash: "/acc-recover", Usage: "/acc-recover <recovery_code> [name]",
 		Fields: []FormField{
 			{Key: "recovery_code", Label: func(m Messages) string {
-				return pickStr(m, "恢复码 (SALP-ACC1-...)", "Recovery Code (SALP-ACC1-...)")
+				return pickStr(m, "空间恢复码", "Recovery Code")
 			}, Placeholder: func(Messages) string { return "SALP-ACC1-..." }, Required: true},
-			{Key: "display_name", Label: func(m Messages) string { return pickStr(m, "昵称", "Display Name") }, Placeholder: func(Messages) string { return "Alice" }},
+			{Key: "display_name", Label: func(m Messages) string { return pickStr(m, "空间昵称", "Display Name") }, Placeholder: func(Messages) string { return "Alice" }},
 			{Key: "device_name", Label: func(m Messages) string { return pickStr(m, "新设备名", "Device Name") }, Placeholder: func(m Messages) string { return pickStr(m, "重装后的电脑", "Reinstalled PC") }},
 		},
 		Run: func(ctx context.Context, app *App, v map[string]string) error {
@@ -105,20 +105,22 @@ func (*accountModule) Actions(app *App) []Action {
 				app.lastOutput = app.lastAccountOut
 			}
 			app.Refresh(ctx)
-			app.setToast(pickStr(app.lang.Catalog(), "主账户已恢复并重新绑定本机", "Account recovered and device bound"), false)
+			app.setToast(pickStr(app.lang.Catalog(), "空间已恢复并重新接入本机", "Space recovered and device connected"), false)
 			return nil
 		},
 	}
 	actIssue := Action{
 		ID:    "account.issue",
 		Key:   'i',
-		Label: func(m Messages) string { return pickStr(m, "签发新设备", "Issue Device Cert") },
+		Label: func(m Messages) string { return pickStr(m, "添加新设备", "Add Device") },
 		Desc: func(m Messages) string {
-			return pickStr(m, "为另一台设备签发账户授权证书", "Sign a DeviceCert for another device")
+			return pickStr(m, "为另一台设备生成加入通行码", "Create a join pass for another device")
 		},
-		Slash: "/acc-issue", Usage: "/acc-issue <device_pubkey> <device_name> [days]",
+		Slash: "/acc-issue", Usage: "/acc-issue <device_code> <device_name> [days]",
 		Fields: []FormField{
-			{Key: "device_pubkey", Label: func(m Messages) string { return pickStr(m, "新设备公钥", "Device Public Key") }, Placeholder: func(Messages) string { return "base64url ed25519 pubkey" }, Required: true},
+			{Key: "device_pubkey", Label: func(m Messages) string { return pickStr(m, "新设备识别码", "Device Code") }, Placeholder: func(m Messages) string {
+				return pickStr(m, "在新设备上复制本机识别码", "Copy Device Code from the new device")
+			}, Required: true},
 			{Key: "device_name", Label: func(m Messages) string { return pickStr(m, "设备名称", "Device Name") }, Placeholder: func(m Messages) string { return pickStr(m, "随身笔记本", "Phone / Laptop") }, Required: true},
 			{Key: "valid_days", Label: func(m Messages) string { return pickStr(m, "有效天数", "Valid Days") }, Default: "365"},
 		},
@@ -146,41 +148,41 @@ func (*accountModule) Actions(app *App) []Action {
 			app.lastAccountOut = certJSON
 			app.lastOutput = certJSON
 			app.Refresh(ctx)
-			app.setToast(pickStr(app.lang.Catalog(), "设备证书已签发，请用「复制最近凭证」复制", "Device cert issued. Use Copy Last Output."), false)
+			app.setToast(pickStr(app.lang.Catalog(), "加入通行码已生成，请用「复制最近通行码」复制", "Join pass created. Use Copy Last Pass."), false)
 			return nil
 		},
 	}
 	actBind := Action{
 		ID:    "account.bind",
 		Key:   'b',
-		Label: func(m Messages) string { return pickStr(m, "绑定设备证书", "Bind Device Cert") },
+		Label: func(m Messages) string { return pickStr(m, "输入加入通行码", "Enter Join Pass") },
 		Desc: func(m Messages) string {
-			return pickStr(m, "导入主账户签发的 DeviceCert JSON", "Import a signed DeviceCert JSON for this device")
+			return pickStr(m, "粘贴另一台设备生成的加入通行码", "Paste the join pass issued by your space")
 		},
-		Slash: "/acc-bind", Usage: "/acc-bind <cert_json>",
+		Slash: "/acc-bind", Usage: "/acc-bind <join_pass>",
 		Fields: []FormField{
-			{Key: "cert_json", Label: func(m Messages) string { return pickStr(m, "设备证书 JSON", "DeviceCert JSON") }, Placeholder: func(Messages) string { return `{"v":1,...}` }, Required: true},
+			{Key: "cert_json", Label: func(m Messages) string { return pickStr(m, "加入通行码", "Join Pass") }, Placeholder: func(m Messages) string { return pickStr(m, "粘贴通行码内容", "Paste join pass here") }, Required: true},
 		},
 		Run: func(ctx context.Context, app *App, v map[string]string) error {
 			if _, err := app.client.AccountBindDevice(ctx, v["cert_json"]); err != nil {
 				return err
 			}
 			app.Refresh(ctx)
-			app.setToast(pickStr(app.lang.Catalog(), "本机已成功绑定到主账户", "This device is now bound to the account"), false)
+			app.setToast(pickStr(app.lang.Catalog(), "本机已成功加入空间", "This device has joined the space"), false)
 			return nil
 		},
 	}
 	actRevoke := Action{
 		ID:    "account.revoke",
 		Key:   'x',
-		Label: func(m Messages) string { return pickStr(m, "吊销旧设备", "Revoke Device") },
+		Label: func(m Messages) string { return pickStr(m, "移除旧设备", "Remove Device") },
 		Desc: func(m Messages) string {
-			return pickStr(m, "吊销丢失或废弃的子设备 PeerID", "Revoke a lost or retired sub-device PeerID")
+			return pickStr(m, "移除丢失或不再使用的设备", "Remove a lost or retired device")
 		},
-		Slash: "/acc-revoke", Usage: "/acc-revoke <peer_id> [reason]",
+		Slash: "/acc-revoke", Usage: "/acc-revoke <device_id> [reason]",
 		Fields: []FormField{
-			{Key: "peer_id", Label: func(m Messages) string { return pickStr(m, "旧设备 PeerID", "Device PeerID") }, Placeholder: func(Messages) string { return "32-char hex peer id" }, Required: true},
-			{Key: "reason", Label: func(m Messages) string { return pickStr(m, "吊销原因", "Reason") }, Placeholder: func(m Messages) string { return pickStr(m, "设备丢失 / 重装", "Lost / reinstalled") }},
+			{Key: "peer_id", Label: func(m Messages) string { return pickStr(m, "设备编号", "Device ID") }, Placeholder: func(m Messages) string { return pickStr(m, "从设备列表中复制", "Copy from Devices list") }, Required: true},
+			{Key: "reason", Label: func(m Messages) string { return pickStr(m, "移除原因", "Reason") }, Placeholder: func(m Messages) string { return pickStr(m, "设备丢失 / 重装", "Lost / reinstalled") }},
 		},
 		Run: func(ctx context.Context, app *App, v map[string]string) error {
 			out, err := app.client.AccountRevokeDevice(ctx, v["peer_id"], v["reason"])
@@ -192,7 +194,7 @@ func (*accountModule) Actions(app *App) []Action {
 				app.lastOutput = app.lastAccountOut
 			}
 			app.Refresh(ctx)
-			app.setToast(pickStr(app.lang.Catalog(), "已签发设备吊销记录", "Device revocation signed and saved"), false)
+			app.setToast(pickStr(app.lang.Catalog(), "已移除该设备", "Device removed"), false)
 			return nil
 		},
 	}
@@ -203,10 +205,10 @@ func (*accountModule) Actions(app *App) []Action {
 			if app.lastRecoveryCode != "" {
 				return pickStr(m, "复制恢复码", "Copy Recovery Code")
 			}
-			return pickStr(m, "复制本机公钥", "Copy Device Public Key")
+			return pickStr(m, "复制本机识别码", "Copy Device Code")
 		},
 		Desc: func(m Messages) string {
-			return pickStr(m, "有新恢复码时复制恢复码，否则复制本机公钥", "Copy recovery code if shown, else copy device public key")
+			return pickStr(m, "有新恢复码时复制恢复码，否则复制本机识别码", "Copy recovery code if shown, else copy device code")
 		},
 		Slash: "/acc-copy", Usage: "/acc-copy",
 		Run: func(_ context.Context, app *App, _ map[string]string) error {
@@ -221,9 +223,9 @@ func (*accountModule) Actions(app *App) []Action {
 	actCopyOut := Action{
 		ID:    "account.copyout",
 		Key:   'p',
-		Label: func(m Messages) string { return pickStr(m, "复制最近凭证", "Copy Last Output") },
+		Label: func(m Messages) string { return pickStr(m, "复制最近通行码", "Copy Last Pass") },
 		Desc: func(m Messages) string {
-			return pickStr(m, "复制上次签发的设备证书或吊销记录", "Copy the last issued cert or revocation JSON")
+			return pickStr(m, "复制最近生成的加入通行码或移除记录", "Copy the last generated join pass or removal record")
 		},
 		Slash: "/acc-copyout", Usage: "/acc-copyout",
 		Run: func(_ context.Context, app *App, _ map[string]string) error {
@@ -303,19 +305,19 @@ func (mod *accountModule) Render(app *App, w, h int) []string {
 		w = 20
 	}
 	header := make([]string, 0, 2)
-	title := pickStr(m, "账户与多设备设置", "Account & Multi-Device Settings")
+	title := pickStr(m, "我的空间与设备", "My Space & Devices")
 	header = append(header, truncate(ansiBold+ansiAccent+" "+title+ansiReset, w))
 
-	accStatus := ansiYellow + pickStr(m, "未创建 / 未恢复主账户", "No root account on this device") + ansiReset
+	accStatus := ansiYellow + pickStr(m, "尚未创建或加入空间", "No space on this device yet") + ansiReset
 	if st.HasAccount {
 		name := st.DisplayName
 		if name == "" {
 			name = "-"
 		}
-		accStatus = ansiGreen + pickStr(m, "已持有主账户", "Root account loaded") + ansiReset +
+		accStatus = ansiGreen + pickStr(m, "已登录我的空间", "Space unlocked") + ansiReset +
 			"  " + ansiBold + name + ansiReset + "  " + ansiMuted + "(" + shortID(st.AccountID) + ")" + ansiReset
 	} else if st.Bound && st.AccountID != "" {
-		accStatus = ansiGreen + pickStr(m, "已通过证书绑定主账户", "Bound via DeviceCert") + ansiReset +
+		accStatus = ansiGreen + pickStr(m, "已加入空间", "Joined space") + ansiReset +
 			"  " + ansiMuted + "(" + shortID(st.AccountID) + ")" + ansiReset
 	}
 	if st.Bound && st.DeviceName != "" {
@@ -366,7 +368,7 @@ func (mod *accountModule) Render(app *App, w, h int) []string {
 	}
 	addRow("", nil)
 
-	devStatus := ansiYellow + pickStr(m, "未绑定设备证书", "No DeviceCert bound") + ansiReset
+	devStatus := ansiYellow + pickStr(m, "尚未加入空间", "Not joined to a space") + ansiReset
 	if st.Bound {
 		exp := ""
 		if st.CertExpiresAt > 0 {
@@ -376,7 +378,7 @@ func (mod *accountModule) Render(app *App, w, h int) []string {
 		if devName == "" {
 			devName = pickStr(m, "未命名设备", "Unnamed")
 		}
-		devStatus = ansiGreen + pickStr(m, "已绑定", "Bound") + ansiReset +
+		devStatus = ansiGreen + pickStr(m, "已加入", "Joined") + ansiReset +
 			" · " + ansiBold + devName + ansiReset + ansiMuted + exp + ansiReset
 	}
 	addRow(" "+pickStr(m, "本机状态: ", "Device:   ")+devStatus, nil)
@@ -387,15 +389,15 @@ func (mod *accountModule) Render(app *App, w, h int) []string {
 	}
 	if peerID != "" {
 		pid := peerID
-		addRow(" "+pickStr(m, "PeerID:   ", "PeerID:   ")+ansiMuted+pid+ansiReset, func(_ context.Context) {
+		addRow(" "+pickStr(m, "设备编号: ", "Device ID:   ")+ansiMuted+pid+ansiReset, func(_ context.Context) {
 			app.copyText(pid)
 		})
 	} else {
-		addRow(" "+pickStr(m, "PeerID:   ", "PeerID:   ")+ansiMuted+"-"+ansiReset, nil)
+		addRow(" "+pickStr(m, "设备编号: ", "Device ID:   ")+ansiMuted+"-"+ansiReset, nil)
 	}
 	if st.DevicePubKey != "" {
 		pub := st.DevicePubKey
-		addRow(" "+pickStr(m, "配对公钥: ", "PubKey:   ")+ansiMuted+pub+ansiReset, func(_ context.Context) {
+		addRow(" "+pickStr(m, "本机识别码: ", "Device Code: ")+ansiMuted+pub+ansiReset, func(_ context.Context) {
 			app.copyText(pub)
 		})
 	}
@@ -412,7 +414,7 @@ func (mod *accountModule) Render(app *App, w, h int) []string {
 	// Revoked devices
 	if len(st.Revocations) > 0 {
 		addRow("", nil)
-		addRow(ansiBold+fmt.Sprintf(" "+pickStr(m, "已吊销设备 (%d)", "Revoked Devices (%d)"), len(st.Revocations))+ansiReset, nil)
+		addRow(ansiBold+fmt.Sprintf(" "+pickStr(m, "已移除设备 (%d)", "Removed Devices (%d)"), len(st.Revocations))+ansiReset, nil)
 		for _, rev := range st.Revocations {
 			reason := rev.Reason
 			if reason == "" {
@@ -430,7 +432,7 @@ func (mod *accountModule) Render(app *App, w, h int) []string {
 		lastOut := app.lastAccountOut
 		copyOut := func(_ context.Context) { app.copyText(lastOut) }
 		addRow("", nil)
-		addRow(ansiBold+" "+pickStr(m, "最近生成的凭证 / 输出:", "Last Issued Output:")+ansiReset, copyOut)
+		addRow(ansiBold+" "+pickStr(m, "最近生成的通行码:", "Last Issued Pass:")+ansiReset, copyOut)
 		addRow("  "+ansiMuted+truncate(lastOut, max(10, w-4))+ansiReset, copyOut)
 	}
 
