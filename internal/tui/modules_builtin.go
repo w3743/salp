@@ -17,9 +17,7 @@ func RegisterBuiltinModules(reg *Registry) {
 	reg.Register(&networkModule{})
 	reg.Register(&chatModule{})
 	reg.Register(&ledgerModule{})
-	reg.Register(&opsModule{})
-	reg.Register(&devicesModule{})
-	reg.Register(&accountModule{})
+	reg.Register(newSettingsModule())
 }
 
 // 2. Unified Group Module (Messages + Group Drive + Group Voice)

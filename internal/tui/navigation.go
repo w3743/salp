@@ -388,7 +388,11 @@ func (a *App) handleAccountNavigation(ctx context.Context, ev KeyEvent) bool {
 		return false
 	}
 	acts := a.activeModule().Actions(a)
-	rows := max(1, max(12, a.height)-8)
+	extra := 0
+	if a.onModule("settings") {
+		extra = 2
+	}
+	rows := max(1, max(12, a.height)-8-extra)
 	if len(acts) > 0 && a.selectedIndex("account") >= len(acts) {
 		a.selIdx["account"] = len(acts) - 1
 	}

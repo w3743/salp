@@ -19,13 +19,14 @@ func TestAccountButtonsAtNarrowTerminal(t *testing.T) {
 	ctx := context.Background()
 	app := NewApp(nil, &out, LangZH)
 	app.width, app.height = 40, 12
-	app.active = app.Registry().IndexByID("account")
+	app.active = app.Registry().IndexByID("settings")
+	app.settingsSub = settingsSubAccount
 	app.Render()
 	if !strings.Contains(out.String(), "[ 创建我的空间 ]") {
 		t.Fatal("missing visible create button")
 	}
-	// Click the second account button, then a pinned Cancel button.
-	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseLeft, X: 5, Y: 6})
+	// Click the second account button (shifted down by 2 rows for settings sub-tab bar), then a pinned Cancel button.
+	app.HandleKey(ctx, KeyEvent{Kind: KeyMouseLeft, X: 5, Y: 8})
 	if app.form == nil || app.form.action.ID != "account.recover" {
 		t.Fatal("expected click on the recovery button to open its form")
 	}

@@ -59,7 +59,8 @@ func TestNoDuplicateKeyHintsAndCompactActionBars(t *testing.T) {
 	}
 
 	// Account action bar must not duplicate in-body buttons.
-	accMod := app.Registry().At(app.Registry().IndexByID("account"))
+	sm := app.Registry().At(app.Registry().IndexByID("settings")).(*settingsModule)
+	accMod := sm.pages[settingsSubAccount].mod
 	if bar := app.visibleBarActions(accMod); len(bar) != 0 {
 		t.Fatalf("expected empty account bar without recovery code or pubkey, got %v", actionIDs(bar))
 	}
@@ -147,7 +148,8 @@ func TestLedgerAutoRefreshPinAndSmartFormFocus(t *testing.T) {
 
 func TestAccountStateAdaptiveActions(t *testing.T) {
 	app := NewApp(nil, &bytes.Buffer{}, LangZH)
-	mod := app.Registry().At(app.Registry().IndexByID("account"))
+	sm := app.Registry().At(app.Registry().IndexByID("settings")).(*settingsModule)
+	mod := sm.pages[settingsSubAccount].mod
 
 	// Uninitialized state
 	acts := mod.Actions(app)
@@ -206,7 +208,8 @@ func TestPluginsSmartTogglesAndOpsBarFiltering(t *testing.T) {
 	}
 
 	// Ops: only updates & tokens (no network overlap); hide revoke and copy when empty.
-	opsMod := app.Registry().At(app.Registry().IndexByID("ops"))
+	sm := app.Registry().At(app.Registry().IndexByID("settings")).(*settingsModule)
+	opsMod := sm.pages[settingsSubOps].mod
 	app.traffic = map[string]any{"shaper": map[string]any{"max_relay_ratio": 0.35}}
 	bar := app.visibleBarActions(opsMod)
 	if containsID(bar, "ops.token.revoke") || containsID(bar, "ops.copy") || containsID(bar, "ops.public_net") || containsID(bar, "ops.ratio") {
@@ -252,7 +255,8 @@ func TestNetworkJoinedDevicesAndMergedGroupStats(t *testing.T) {
 	app.tokens = []TokenInfo{{ID: "t1"}}
 
 	netMod := app.Registry().At(app.Registry().IndexByID("network"))
-	devMod := app.Registry().At(app.Registry().IndexByID("devices"))
+	sm := app.Registry().At(app.Registry().IndexByID("settings")).(*settingsModule)
+	devMod := sm.pages[settingsSubDevices].mod
 
 	zh := strings.Join(netMod.Render(app, 100, 30), "\n")
 	if !strings.Contains(zh, "入网设备 (2)") {
@@ -306,7 +310,8 @@ func TestTUIUpdateBannerAndOpsActions(t *testing.T) {
 	}
 
 	netMod := app.Registry().At(app.Registry().IndexByID("network"))
-	opsMod := app.Registry().At(app.Registry().IndexByID("ops"))
+	sm := app.Registry().At(app.Registry().IndexByID("settings")).(*settingsModule)
+	opsMod := sm.pages[settingsSubOps].mod
 
 	// 3. Verify ops.update.check shows "checking" instead of "up to date" when Checking=true.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -814,7 +819,8 @@ func TestWholeInterfacePolish(t *testing.T) {
 	if !strings.Contains(app.lastOutput, "192.168.1.42:11011") || !strings.HasPrefix(app.lastOutput, "附近设备：1 台") {
 		t.Fatalf("unexpected nearby output: %q", app.lastOutput)
 	}
-	opsMod := app.Registry().At(app.Registry().IndexByID("ops"))
+	sm := app.Registry().At(app.Registry().IndexByID("settings")).(*settingsModule)
+	opsMod := sm.pages[settingsSubOps].mod
 	for _, act := range opsMod.Actions(app) {
 		if act.ID == "ops.token.create" {
 			if err := act.Run(ctx, app, map[string]string{"name": "cli", "scopes": "readonly", "ttl": "24h"}); err != nil {
