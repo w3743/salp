@@ -10,11 +10,19 @@ import (
 func TestAccountModuleRegisteredAndRenders(t *testing.T) {
 	reg := NewRegistry()
 	RegisterBuiltinModules(reg)
-	idx := reg.IndexByID("account")
+	idx := reg.IndexByID("settings")
 	if idx < 0 {
-		t.Fatal("expected account module to be registered")
+		t.Fatal("expected settings module to be registered")
 	}
-	mod := reg.At(idx)
+	sm, ok := reg.At(idx).(*settingsModule)
+	if !ok {
+		t.Fatal("expected settingsModule")
+	}
+	subIdx := sm.subIndexByID("account")
+	if subIdx < 0 {
+		t.Fatal("expected account sub-page inside settings")
+	}
+	mod := sm.pages[subIdx].mod
 	client, err := NewClient("http://127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)

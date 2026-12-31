@@ -95,6 +95,7 @@ type App struct {
 	deleteConfirmID  string
 	deleteConfirmAt  time.Time
 	voiceSel         int
+	settingsSub      int // 0=account, 1=devices, 2=ops
 	accountScroll    int
 	driveFiles       []DriveFile
 	voiceRooms       []VoiceRoom
@@ -776,7 +777,7 @@ func (a *App) handleMouse(ctx context.Context, ev KeyEvent) {
 			a.palette.sel = moveIndex(a.palette.sel, delta, len(a.palette.actions))
 			return
 		}
-		if a.onModule("account") {
+		if a.onSettingsSub("account") {
 			a.accountScroll = max(0, a.accountScroll+3*delta)
 			return
 		}
@@ -873,7 +874,10 @@ func (a *App) HandleKey(ctx context.Context, ev KeyEvent) {
 			}
 		}
 	}
-	if mod != nil && mod.ID() == "account" && len(a.input) == 0 && a.handleAccountNavigation(ctx, ev) {
+	if mod != nil && mod.ID() == "settings" && len(a.input) == 0 && a.handleSettingsNavigation(ctx, ev) {
+		return
+	}
+	if a.onSettingsSub("account") && len(a.input) == 0 && a.handleAccountNavigation(ctx, ev) {
 		return
 	}
 	if isChat && len(matches) == 0 && a.handleChatNavigation(ctx, ev) {
@@ -1431,7 +1435,7 @@ func (a *App) Render() {
 		} else {
 			footerStyle = ansiGreen
 		}
-	} else if !a.connected && !isChat && !a.onModule("account") {
+	} else if !a.connected && !isChat && !a.onSettingsSub("account") {
 		footer = m.DisconnectedHint
 		footerStyle = ansiYellow
 	}
@@ -1749,7 +1753,7 @@ func (a *App) buildHelpLines(w, _ int, m Messages) []string {
 		"    鼠标点击         点击顶部页签、会话、列表行、操作栏或弹窗按钮",
 		"    Mouse Click      Click tabs, chats, rows, action bar, or modal buttons",
 	)
-	tabNames := m.TabNetwork + " / " + m.TabChat + " / " + m.TabLedger + " / " + m.TabPlugins + " / " + m.TabOps + " / " + pickStr(m, "账户", "Account")
+	tabNames := m.TabNetwork + " / " + m.TabChat + " / " + m.TabLedger + " / " + pickStr(m, "设置（账户·设备·运维）", "Settings (Account · Devices · Ops)")
 	lines := []string{
 		"",
 		ansiBold + ansiAccent + "  " + m.HelpTitle + ansiReset + ansiMuted + "  (" + m.HelpClose + ")" + ansiReset,

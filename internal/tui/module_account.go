@@ -411,10 +411,12 @@ func (mod *accountModule) Render(app *App, w, h int) []string {
 		addRow("   "+ansiMuted+pickStr(m, "点击恢复码即可复制 · 备份好后选择「隐藏恢复码」", "Click code to copy · Clear once saved")+ansiReset, copyRC)
 	}
 
-	// Revoked devices
-	if len(st.Revocations) > 0 {
-		addRow("", nil)
-		addRow(ansiBold+fmt.Sprintf(" "+pickStr(m, "已移除设备 (%d)", "Removed Devices (%d)"), len(st.Revocations))+ansiReset, nil)
+	// Revoked devices (always shown so users know the list exists even when empty)
+	addRow("", nil)
+	addRow(ansiBold+fmt.Sprintf(" "+pickStr(m, "已移除设备 (%d)", "Removed Devices (%d)"), len(st.Revocations))+ansiReset, nil)
+	if len(st.Revocations) == 0 {
+		addRow("  "+ansiMuted+pickStr(m, "暂无已移除设备（可使用上方「移除旧设备」加入此列表）", "No removed devices yet (use Remove Device above to add one)")+ansiReset, nil)
+	} else {
 		for _, rev := range st.Revocations {
 			reason := rev.Reason
 			if reason == "" {
