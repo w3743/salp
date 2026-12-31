@@ -85,16 +85,20 @@ type Config struct {
 	AllowEdgeRelay    bool     `json:"allow_edge_relay,omitempty"`
 	// AllowCRLReset confirms a private CRL reset when the sealed sequence
 	// (SALP-L6) no longer matches the durable file.
-	AllowCRLReset          bool     `json:"allow_crl_reset,omitempty"`
-	AllowLAN               bool     `json:"allow_lan"`
-	MaxRelayRatio          float64  `json:"max_relay_ratio"`
-	UpdateRootPublicKeys   []string `json:"update_root_public_keys,omitempty"`
-	DisableStartupUpdate   bool     `json:"disable_startup_update,omitempty"`
-	AutoApplyUpdate        bool     `json:"auto_apply_update,omitempty"`
-	DisableAutoApplyUpdate bool     `json:"disable_auto_apply_update,omitempty"`
-	RunningVersion         string   `json:"-"`
-	CoreSequence           uint64   `json:"core_sequence"`
-	FallbackMirrors        []string `json:"fallback_mirrors"`
+	AllowCRLReset bool `json:"allow_crl_reset,omitempty"`
+	// AllowAccountRevocationReset confirms an account revocation baseline
+	// reset when the sealed per-PeerID sequences (SALP §4 W3) no longer
+	// match the durable revocation file. Mirrors AllowCRLReset semantics.
+	AllowAccountRevocationReset bool     `json:"allow_account_revocation_reset,omitempty"`
+	AllowLAN                    bool     `json:"allow_lan"`
+	MaxRelayRatio               float64  `json:"max_relay_ratio"`
+	UpdateRootPublicKeys        []string `json:"update_root_public_keys,omitempty"`
+	DisableStartupUpdate        bool     `json:"disable_startup_update,omitempty"`
+	AutoApplyUpdate             bool     `json:"auto_apply_update,omitempty"`
+	DisableAutoApplyUpdate      bool     `json:"disable_auto_apply_update,omitempty"`
+	RunningVersion              string   `json:"-"`
+	CoreSequence                uint64   `json:"core_sequence"`
+	FallbackMirrors             []string `json:"fallback_mirrors"`
 	// SyncPeers lists overlay peers for periodic community index and
 	// revocation sync. Targets are dial addresses for Mux.OpenStream: a
 	// bare 32-hex peer-id is not dialable, so use the peer-id@overlay-addr:port
@@ -360,7 +364,7 @@ func New(cfg Config) (*Node, error) {
 		desktopPlugins: bundle.API,
 		startupUpdater: configureStartupUpdater(cfg, mirrors, chunkStore),
 		executablePath: os.Executable,
-		account:        openAccountStore(context.Background(), cfg.DataDir, seal, ident),
+		account:        openAccountStore(context.Background(), cfg.DataDir, seal, ident, cfg.AllowAccountRevocationReset),
 		agentCAS:       agentCAS,
 		auth:           auth, csrf: csrf,
 		cfg:         cfg,
@@ -743,6 +747,7 @@ func (d *Node) consoleMux() http.Handler {
 	mux.HandleFunc("/api/network/nearby", d.handleNearbyCandidates)
 	mux.HandleFunc("/api/network/path", d.handleNetworkPath)
 	mux.HandleFunc("/api/network/cert", d.handleNetworkCertStatus)
+	mux.HandleFunc("/api/network/renew", d.handleNetworkRenew)
 	mux.HandleFunc("/api/pairing/sessions", d.handlePairingSessions)
 	mux.HandleFunc("/api/pairing/approve", d.handlePairingDecision)
 	mux.HandleFunc("/api/pairing/reject", d.handlePairingDecision)
