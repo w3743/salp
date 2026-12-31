@@ -1612,7 +1612,7 @@ func formatUpdateSummary(version string, u *UpdateStatus, m Messages, maxW int) 
 	case u.Checking:
 		return ansiAccent + truncate(fmt.Sprintf("%s · %s", cur, pickStr(m, "检查中…", "checking…")), maxW) + ansiReset
 	case !u.Enabled:
-		return ansiMuted + truncate(fmt.Sprintf("%s · %s", cur, pickStr(m, "未启用（缺少发行根公钥）", "disabled (no release roots)")), maxW) + ansiReset
+		return ansiMuted + truncate(fmt.Sprintf("%s · %s", cur, pickStr(m, "未启用（当前为非正式签名版）", "disabled (unsigned dev build)")), maxW) + ansiReset
 	case u.LastError != "":
 		return ansiYellow + truncate(fmt.Sprintf("%s · %s", cur, u.LastError), maxW) + ansiReset
 	default:

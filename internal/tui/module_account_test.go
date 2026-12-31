@@ -49,7 +49,12 @@ func TestAccountModuleRegisteredAndRenders(t *testing.T) {
 	if strings.Contains(enOut, "SALP-ACC1-ABCDEF-123456") {
 		t.Fatalf("expected recovery code to be cleared:\n%s", enOut)
 	}
-	if !strings.Contains(enOut, "Account & Multi-Device Settings") {
+	if !strings.Contains(enOut, "My Space & Devices") {
 		t.Fatalf("unexpected en render:\n%s", enOut)
+	}
+	for _, jargon := range []string{"DeviceCert", "PubKey", "Ed25519", "base64url"} {
+		if strings.Contains(zhOut, jargon) || strings.Contains(enOut, jargon) {
+			t.Fatalf("unexpected crypto jargon %q in account UI", jargon)
+		}
 	}
 }
