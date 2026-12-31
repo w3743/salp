@@ -44,6 +44,13 @@ type persistedAccountState struct {
 	// (SALP #115 follow-up); status reporting must not claim network-wide
 	// revocation while this is false.
 	RevocationsSynced bool `json:"revocations_synced,omitempty"`
+	// RevokedSeqByPeer persists the per-PeerID maximum revocation sequence
+	// ever committed on this device (SALP §4 W3): the sealed baseline that
+	// keeps a restored-older revocation file from silently un-revoking a
+	// peer. It mirrors the private CRL sealed-sequence pattern (SALP-L6,
+	// private_crl.go): the sealed anchor wins over the durable file, and
+	// allow_account_revocation_reset confirms an intentional reset.
+	RevokedSeqByPeer map[string]uint64 `json:"revoked_seq_by_peer,omitempty"`
 }
 
 // accountStore manages the optional root human AccountIdentity, this device's
@@ -59,13 +66,17 @@ type accountStore struct {
 	// revocationsSynced is true once any revocation record has been merged
 	// from gossip or saved; status reporting keys off it.
 	revocationsSynced bool
-	nextSeq           uint64
+	// revokedSeqByPeer holds the sealed per-PeerID revocation baseline
+	// (SALP §4 W3); a peer present here stays revoked even if its signed
+	// record was lost by a partial restore.
+	revokedSeqByPeer map[string]uint64
+	nextSeq          uint64
 	// seqByRoot holds the persisted per-account-root seq counters
 	// (SALP-M8 item 4); nextSeq is the live counter of s.account.
 	seqByRoot map[string]uint64
 }
 
-func openAccountStore(ctx context.Context, dataDir string, seal sealer.Sealer, ident *identity.NodeIdentity) *accountStore {
+func openAccountStore(ctx context.Context, dataDir string, seal sealer.Sealer, ident *identity.NodeIdentity, allowRevocationReset bool) *accountStore {
 	s := &accountStore{
 		dir:     filepath.Join(dataDir, "account"),
 		seal:    seal,
@@ -113,6 +124,12 @@ func openAccountStore(ctx context.Context, dataDir string, seal sealer.Sealer, i
 						s.seqByRoot[k] = v
 					}
 				}
+				if len(st.RevokedSeqByPeer) > 0 {
+					s.revokedSeqByPeer = make(map[string]uint64, len(st.RevokedSeqByPeer))
+					for k, v := range st.RevokedSeqByPeer {
+						s.revokedSeqByPeer[k] = v
+					}
+				}
 				// SALP-M8 item 4: the per-root entry of the loaded
 				// account wins over the legacy flat counter.
 				if s.account != nil && s.account.AccountID != "" {
@@ -124,7 +141,51 @@ func openAccountStore(ctx context.Context, dataDir string, seal sealer.Sealer, i
 			clear(plain)
 		}
 	}
+	// SALP §4 W3: reconcile the sealed revocation baseline against the
+	// record file loaded above (construction-time, no lock held — the same
+	// convention as dedupRevocationsLocked on load).
+	s.reconcileRevocationBaselineLocked(allowRevocationReset)
 	return s
+}
+
+// reconcileRevocationBaselineLocked applies the sealed per-PeerID revocation
+// baseline (SALP §4 W3) to the records loaded from disk. A record file that
+// lost a peer or carries a lower sequence than the baseline was restored
+// from an older backup: the baseline wins and the peer stays revoked as a
+// tombstone even though its signed record is gone. An explicit
+// allow-account-revocation-reset makes the file authoritative again and
+// re-baselines to it, mirroring the private CRL reset semantics (SALP-L6:
+// the confirmed sequence becomes durable instead of flip-flopping). A full
+// old-directory restore carries no external anchor in either scope and
+// remains a documented limitation.
+func (s *accountStore) reconcileRevocationBaselineLocked(allowReset bool) {
+	if len(s.revokedSeqByPeer) == 0 {
+		return
+	}
+	fileMax := make(map[string]uint64, len(s.revocations))
+	for _, rec := range s.revocations {
+		if rec.Seq > fileMax[rec.PeerID] {
+			fileMax[rec.PeerID] = rec.Seq
+		}
+	}
+	regressed := 0
+	for peerID, baseSeq := range s.revokedSeqByPeer {
+		if fileMax[peerID] < baseSeq {
+			regressed++
+		}
+	}
+	if regressed == 0 {
+		return
+	}
+	if allowReset {
+		s.revokedSeqByPeer = fileMax
+		log.Printf("SALPDEBUG account rev baseline reset to file (allow_account_revocation_reset); tombstones cleared=%d", regressed)
+		if err := s.saveStateLocked(context.Background()); err != nil {
+			log.Printf("SALPDEBUG account rev baseline reset persist err=%v", err)
+		}
+		return
+	}
+	log.Printf("SALPDEBUG account rev baseline wins over restored file; %d peer(s) remain revoked via tombstone; set allow_account_revocation_reset to confirm a reset", regressed)
 }
 
 // setAccountLocked installs a new account root and switches the live seq
@@ -156,7 +217,7 @@ func (s *accountStore) saveStateLocked(ctx context.Context) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(persistedAccountState{NextSeq: s.nextSeq, RevocationsSynced: s.revocationsSynced, NextSeqByRoot: s.seqByRoot})
+	raw, err := json.Marshal(persistedAccountState{NextSeq: s.nextSeq, RevocationsSynced: s.revocationsSynced, NextSeqByRoot: s.seqByRoot, RevokedSeqByPeer: s.revokedSeqByPeer})
 	if err != nil {
 		return err
 	}
@@ -214,13 +275,30 @@ func (s *accountStore) mergeRemoteRevocations(recs []identity.DeviceRevocation) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.account == nil || s.account.PublicKey == "" {
-		log.Printf("SALPDEBUG merge rev: no account loaded")
-		return 0
-	}
 	// Sanitize before merging so duplicates loaded from disk cannot survive.
 	s.dedupRevocationsLocked()
-	rootRaw, err := base64.RawURLEncoding.DecodeString(s.account.PublicKey)
+	// Verification anchor (SALP §4 W2): the locally loaded account root, or
+	// — for a device bound without the root — the account key embedded in
+	// this device's own signed DeviceCert. VerifyDeviceCert already bound
+	// AccountID to AccountPubKey and checked the cert signature under that
+	// key at load/bind time, so a revocation record signed under it is
+	// exactly as trustworthy as the cert this device already trusts. The
+	// root path is unchanged; the rootless path lets a revoked device learn
+	// its own revocation over gossip instead of re-binding blind.
+	var anchorID string
+	var anchorKey string
+	switch {
+	case s.account != nil && s.account.PublicKey != "":
+		anchorID = s.account.AccountID
+		anchorKey = s.account.PublicKey
+	case s.deviceCert != nil:
+		anchorID = s.deviceCert.AccountID
+		anchorKey = s.deviceCert.AccountPubKey
+	default:
+		log.Printf("SALPDEBUG merge rev: no anchor (no account, no device cert)")
+		return 0
+	}
+	rootRaw, err := base64.RawURLEncoding.DecodeString(anchorKey)
 	if err != nil || len(rootRaw) != ed25519.PublicKeySize {
 		return 0
 	}
@@ -228,7 +306,7 @@ func (s *accountStore) mergeRemoteRevocations(recs []identity.DeviceRevocation) 
 	applied := 0
 	for i := range recs {
 		rec := recs[i]
-		if rec.AccountID != s.account.AccountID {
+		if rec.AccountID != anchorID {
 			log.Printf("SALPDEBUG merge rev skip account peer=%s", rec.PeerID)
 			continue
 		}
@@ -283,12 +361,46 @@ func (s *accountStore) isRevokedDeviceLocked(devicePeerID string) bool {
 			return true
 		}
 	}
-	return false
+	// The sealed baseline keeps a peer revoked after a partial restore lost
+	// its signed record (SALP §4 W3).
+	return s.revokedSeqByPeer[devicePeerID] > 0
+}
+
+// tombstoneCountLocked counts peers held revoked by the sealed baseline but
+// absent from the current record list (SALP §4 W3).
+func (s *accountStore) tombstoneCountLocked() int {
+	if len(s.revokedSeqByPeer) == 0 {
+		return 0
+	}
+	present := make(map[string]bool, len(s.revocations))
+	for i := range s.revocations {
+		present[s.revocations[i].PeerID] = true
+	}
+	n := 0
+	for peerID := range s.revokedSeqByPeer {
+		if !present[peerID] {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *accountStore) saveRevocationsLocked(ctx context.Context) error {
 	if s.seal == nil {
 		return nil
+	}
+	// Keep the sealed per-PeerID baseline in step (SALP §4 W3): the maximum
+	// sequence ever committed per peer never shrinks, so a restored-older
+	// record file cannot silently un-revoke a peer on the next open.
+	if len(s.revocations) > 0 {
+		if s.revokedSeqByPeer == nil {
+			s.revokedSeqByPeer = make(map[string]uint64, len(s.revocations))
+		}
+		for _, rec := range s.revocations {
+			if rec.Seq > s.revokedSeqByPeer[rec.PeerID] {
+				s.revokedSeqByPeer[rec.PeerID] = rec.Seq
+			}
+		}
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
@@ -298,7 +410,10 @@ func (s *accountStore) saveRevocationsLocked(ctx context.Context) error {
 		return err
 	}
 	defer clear(raw)
-	return sealer.AtomicWriteSealedFile(ctx, s.seal, filepath.Join(s.dir, accountRevokeFile), accountRevokeLabel, raw, 0o600)
+	if err := sealer.AtomicWriteSealedFile(ctx, s.seal, filepath.Join(s.dir, accountRevokeFile), accountRevokeLabel, raw, 0o600); err != nil {
+		return err
+	}
+	return s.saveStateLocked(ctx)
 }
 
 // statusSummary returns safe, non-secret account status metadata for APIs.
@@ -335,6 +450,11 @@ func (s *accountStore) statusSummary() map[string]any {
 	if len(s.revocations) > 0 {
 		out["revocations"] = append([]identity.DeviceRevocation(nil), s.revocations...)
 		out["revocations_synced"] = s.revocationsSynced
+	}
+	if n := s.tombstoneCountLocked(); n > 0 {
+		// Peers the sealed baseline keeps revoked after a partial restore
+		// lost their signed records (SALP §4 W3).
+		out["revocation_tombstones"] = n
 	}
 	return out
 }

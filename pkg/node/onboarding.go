@@ -175,7 +175,7 @@ func inviteDevice(n privateNetwork, deviceCode string) (string, error) {
 	root := ed25519.NewKeyFromSeed(n.Issuer)
 	defer clear(root)
 	n.Issuer = nil
-	n.Admission, err = signedAdmission(n.ID, p.Signing, root, 30*24*time.Hour, time.Now())
+	n.Admission, err = signedAdmission(n.ID, p.Signing, root, memberAdmissionTTL, time.Now())
 	if err != nil {
 		return "", err
 	}
@@ -323,6 +323,13 @@ func (d *Node) startPrivateNetworkFull(n privateNetwork) (*transport.Mux, *priva
 	}
 	if err = crl.register(m, len(n.Issuer) != 0); err != nil {
 		return nil, nil, nil, nil, err
+	}
+	// The admission renewal service (SALP §4 W1) lives on the owner's mux;
+	// guests dial it exactly like the CRL sync channel.
+	if len(n.Issuer) != 0 {
+		if err = d.registerAdmissionRenew(m, n); err != nil {
+			return nil, nil, nil, nil, err
+		}
 	}
 	if err = m.RegisterProtocol(updater.PeerUpdateProtocolID, func(_ context.Context, s transport.Stream) error {
 		return d.servePeerUpdateStream(s)

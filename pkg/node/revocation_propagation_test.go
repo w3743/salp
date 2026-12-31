@@ -33,8 +33,8 @@ func TestRevocationPropagationIntegration(t *testing.T) {
 	if err := acc.SaveSealed(ctx, seal, filepath.Join(dirB, "account")); err != nil {
 		t.Fatal(err)
 	}
-	storeA := openAccountStore(ctx, dirA, seal, nil)
-	storeB := openAccountStore(ctx, dirB, seal, nil)
+	storeA := openAccountStore(ctx, dirA, seal, nil, false)
+	storeB := openAccountStore(ctx, dirB, seal, nil, false)
 	rA := newPublicRoster("peer-a", "100.64.1.1", 0, nil)
 	rB := newPublicRoster("peer-b", "100.64.1.2", 0, nil)
 	cloneRevs := func(s *accountStore) func() []identity.DeviceRevocation {
@@ -90,7 +90,7 @@ func TestRevocationPropagationIntegration(t *testing.T) {
 	}
 	// Restart: a fresh store over the same sealed dir keeps revocations, the
 	// synced flag and the gate; the node's store is swapped to it.
-	storeB2 := openAccountStore(ctx, dirB, seal, nil)
+	storeB2 := openAccountStore(ctx, dirB, seal, nil, false)
 	if !storeB2.isRevokedDeviceLocked(devID) {
 		t.Fatal("revoked peer not gated after restart")
 	}
