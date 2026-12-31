@@ -1753,7 +1753,7 @@ func (a *App) buildHelpLines(w, _ int, m Messages) []string {
 		"    鼠标点击         点击顶部页签、会话、列表行、操作栏或弹窗按钮",
 		"    Mouse Click      Click tabs, chats, rows, action bar, or modal buttons",
 	)
-	tabNames := m.TabNetwork + " / " + m.TabChat + " / " + m.TabLedger + " / " + m.TabPlugins + " / " + m.TabOps + " / " + pickStr(m, "账户", "Account")
+	tabNames := m.TabNetwork + " / " + m.TabChat + " / " + m.TabLedger + " / " + pickStr(m, "设置（账户·设备·运维）", "Settings (Account · Devices · Ops)")
 	lines := []string{
 		"",
 		ansiBold + ansiAccent + "  " + m.HelpTitle + ansiReset + ansiMuted + "  (" + m.HelpClose + ")" + ansiReset,

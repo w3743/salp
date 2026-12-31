@@ -146,7 +146,10 @@ func (*chatModule) Actions(app *App) []Action {
 			ID: "group.refresh", Key: 'r',
 			Label: func(m Messages) string { return m.DriveActRefresh },
 			Desc: func(m Messages) string {
-				return "拉取对端群网盘文件列表并单向合并（内容仍按点击拉取）"
+				return pickStr(m,
+					"拉取对端群网盘文件列表并单向合并（内容仍按点击拉取）",
+					"Fetch peer group drive file list and merge (contents download on demand)",
+				)
 			},
 			Slash: "/drive-refresh", Usage: "/drive-refresh",
 			Run: func(ctx context.Context, app *App, v map[string]string) error {
@@ -158,7 +161,11 @@ func (*chatModule) Actions(app *App) []Action {
 				if err != nil {
 					return err
 				}
-				app.setToast(fmt.Sprintf("群网盘刷新：合并 %d 条新条目", added), false)
+				m := app.lang.Catalog()
+				app.setToast(pickStr(m,
+					fmt.Sprintf("群网盘刷新：合并 %d 条新条目", added),
+					fmt.Sprintf("Group drive refreshed: merged %d new item(s)", added),
+				), false)
 				app.selectChatTab(1)
 				app.Refresh(ctx)
 				return nil
@@ -496,9 +503,10 @@ func (nm *networkModule) menuActions(app *App) []Action {
 				summaryZH += "：" + joined
 				summaryEN += ": " + joined
 			}
-			app.lastOutput = summaryZH
+			summary := pickStr(app.lang.Catalog(), summaryZH, summaryEN)
+			app.lastOutput = summary
 			app.Refresh(ctx)
-			app.setToast(pickStr(app.lang.Catalog(), summaryZH, summaryEN), false)
+			app.setToast(summary, false)
 			return nil
 		},
 	}
