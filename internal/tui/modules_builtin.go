@@ -616,7 +616,7 @@ func formatNetworkPathLine(np NetworkPathStatus, m Messages) string {
 			label = pickStr(m, "中继(备)", "relay (backup)")
 		}
 	default:
-		label = pickStr(m, "离线", "offline")
+		label = pickStr(m, "等待选路", "waiting")
 	}
 	out := pickStr(m, "当前路径：", "Path: ") + label
 	if np.ActiveAddr != "" {
@@ -644,28 +644,24 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 	if len(privNames) > 0 {
 		netState = ansiGreen + fmt.Sprintf(m.PrivateGroupsFmt, len(privNames)) + " (" + truncate(strings.Join(privNames, ", "), w-32) + ")" + ansiReset
 	}
-	fab := m.NotReady
-	if app.status.FabricReady {
-		fab = ansiGreen + m.Ready + ansiReset
-	}
 	connBadge := ansiRed + "○ " + m.Offline + ansiReset
-	pubState := ansiRed + "○ " + m.Offline + ansiReset
 	if app.connected {
-		connBadge = ansiGreen + "● " + m.Online + ansiReset
+		parts := []string{ansiGreen + "● " + m.Online + ansiReset}
 		if app.status.FabricReady || app.status.PublicNetwork {
-			pubState = ansiGreen + "● " + m.PublicNetAuto + ansiReset
-		} else {
-			pubState = ansiYellow + "○ " + m.NotReady + ansiReset
+			parts = append(parts, ansiGreen+m.PublicNetAuto+ansiReset)
 		}
+		if app.status.FabricReady {
+			parts = append(parts, ansiGreen+m.Ready+ansiReset)
+		} else {
+			parts = append(parts, ansiYellow+m.NotReady+ansiReset)
+		}
+		connBadge = strings.Join(parts, ansiMuted+" · "+ansiReset)
 	}
 	lines := []string{
 		"",
 		ansiBold + "  " + m.NodeStatus + ansiReset + "  " + connBadge,
 		"  " + padRight(m.PeerIDLabel, 14) + ansiAccent + truncate(peer, w-18) + ansiReset,
-		"  " + padRight(m.PublicNetLabel, 14) + pubState,
 		"  " + padRight(m.NetworkLabel, 14) + netState,
-		"  " + padRight(m.FabricLabel, 14) + fab,
-		"  " + padRight("API", 14) + ansiMuted + app.client.BaseURL() + ansiReset,
 	}
 	if summary := formatNetgradeSummary(app.netgrade, app.lang); summary != "" {
 		lines = append(lines, "  "+padRight(m.NetgradeLabel, 14)+ansiAccent+truncate(summary, w-18)+ansiReset)
@@ -679,14 +675,6 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 		}
 		lines = append(lines, "  "+padRight(m.TrafficLabel, 14)+bar+ansiMuted+truncate(summary, max(10, w-30))+ansiReset)
 	}
-	lines = append(lines,
-		"",
-		ansiMuted+truncate(fmt.Sprintf("  %s %d (%s %d · %s %d)  ·  %s %d",
-			m.TabChat, len(app.convs),
-			m.SubTabDrive, len(app.driveFiles),
-			m.SubTabVoice, len(app.voiceRooms),
-			m.TokensLabel, len(app.tokens)), w)+ansiReset,
-	)
 	if u := app.status.Update; u != nil {
 		if u.NeedsRestart {
 			ver := u.AppliedVersion
@@ -696,7 +684,7 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 			msg := pickStr(m, fmt.Sprintf("已自动更新至 %s，下次打开生效", ver), fmt.Sprintf("Update %s applied — restart Salp to activate", ver))
 			lines = append(lines, ansiGreen+ansiBold+"  "+truncate(msg, max(10, w-4))+ansiReset)
 		} else if u.StagedVersion != "" {
-			msg := pickStr(m, fmt.Sprintf("发现已校验更新 %s，退出时自动更新或可在“运维”页立即应用", u.StagedVersion), fmt.Sprintf("Verified update %s staged — auto-applies on exit or apply in Ops", u.StagedVersion))
+			msg := pickStr(m, fmt.Sprintf("发现已校验更新 %s，退出时自动更新或可在“设置 → 运维”立即应用", u.StagedVersion), fmt.Sprintf("Verified update %s staged — auto-applies on exit or apply in Settings → Ops", u.StagedVersion))
 			lines = append(lines, ansiYellow+ansiBold+"  "+truncate(msg, max(10, w-4))+ansiReset)
 		}
 	}
@@ -727,12 +715,13 @@ func (nm *networkModule) Render(app *App, w, h int) []string {
 		devLine += ansiAccent + pickStr(m, "  [查看全部 →]", "  [View all →]") + ansiReset
 	}
 	lines = append(lines, "")
-	app.addBodyHit(len(lines), 1, w, func(_ context.Context) {
-		if idx := app.registry.IndexByID("devices"); idx >= 0 {
+	app.addBodyHit(len(lines), 1, w, func(ctx context.Context) {
+		if idx := app.registry.IndexByID("settings"); idx >= 0 {
 			app.active = idx
 			app.topSel = idx
 			app.actSel = 0
 			app.layer = layerBody
+			app.selectSettingsSub(ctx, settingsSubDevices)
 		}
 	})
 	lines = append(lines, devLine)

@@ -268,11 +268,8 @@ func TestNetworkJoinedDevicesAndMergedGroupStats(t *testing.T) {
 	if !strings.Contains(zh, "在线 2") {
 		t.Fatalf("expected online count 2 in ZH render, got:\n%s", zh)
 	}
-	if !strings.Contains(zh, "群 1 (网盘 1 · 语音 1)  ·  API 令牌 1") {
-		t.Fatalf("expected merged ZH group stats without Plugins tab, got:\n%s", zh)
-	}
-	if strings.Contains(zh, "·  网盘") || strings.Contains(zh, "·  语音") {
-		t.Fatalf("expected standalone Drive/Voice stats removed in ZH render, got:\n%s", zh)
+	if strings.Contains(zh, "API 令牌") || strings.Contains(zh, "·  网盘") || strings.Contains(zh, "·  语音") {
+		t.Fatalf("expected unrelated Drive/Voice/Token summary removed from Network home in ZH render, got:\n%s", zh)
 	}
 
 	devZH := strings.Join(devMod.Render(app, 100, 30), "\n")
@@ -288,8 +285,8 @@ func TestNetworkJoinedDevicesAndMergedGroupStats(t *testing.T) {
 	if !strings.Contains(en, "Joined Devices (2)") {
 		t.Fatalf("expected online-only Joined Devices (2) in EN render, got:\n%s", en)
 	}
-	if !strings.Contains(en, "Groups 1 (Drive 1 · Voice 1)  ·  API Tokens 1") {
-		t.Fatalf("expected merged EN group stats without Plugins tab, got:\n%s", en)
+	if strings.Contains(en, "API Tokens") {
+		t.Fatalf("expected unrelated API Tokens summary removed from Network home in EN render, got:\n%s", en)
 	}
 }
 
