@@ -1,6 +1,6 @@
 # Salp 安全虚拟局域网（Zero-Trust LAN）架构设计
 
-> 设计稿 · **Phase 0 已完成（2026-12-22，见 §9）**，Phase 1 实施中 · 对照 [v0.0.9](STATUS.md) 现状编写 · 首批验证平台为 Windows（amd64 / arm64）
+> 设计稿 · **Phase 0 已完成（2026-12-22，见 §9）**，Phase 1 已合入（`#51`，`v0.0.10+`） · 首批验证平台为 Windows（amd64 / arm64） · 总进度见 [FOUNDATION_DELIVERY_PLAN.md](FOUNDATION_DELIVERY_PLAN.md)
 
 本文设计一种在 Salp 上提供**接近真实局域网体验**（Steam 本地网络游戏文件传输、任意局域网游戏自动搜房与低延迟联机）、同时**严格守住 Salp 零信任安全边界**的虚拟局域网架构。
 
