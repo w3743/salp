@@ -1,6 +1,6 @@
-# Salp v0.0.9 项目状态
+# Salp v0.0.14 项目状态
 
-基线为 [v0.0.9](https://github.com/w3743/salp/tree/v0.0.9)。本文按真实端到端可用性记录状态，不把单元测试或交叉编译等同于真机验收。
+基线为 [v0.0.14](https://github.com/w3743/salp/releases/tag/v0.0.14)（代码主线 `main@42dc627`）。本文按真实端到端可用性记录状态，不把单元测试或交叉编译等同于真机验收；当前排期与验收主入口见 [FOUNDATION_DELIVERY_PLAN.md](FOUNDATION_DELIVERY_PLAN.md)。
 
 ## 近期版本
 
@@ -15,7 +15,9 @@
 | [v0.0.10](https://github.com/w3743/salp/compare/v0.0.9...v0.0.10) | TUI 紧凑设备计数/设备页/群管理/单合成框/剪贴板粘贴、虚拟 LAN 一期（用户态端口转发＋UDP＋定向广播中继）、IM 重复 DM 帧前置拒绝、Clash Verge 共存方案文档 |
 | [v0.0.11](https://github.com/w3743/salp/compare/v0.0.10...v0.0.11) | 更新检查与请求超时解耦、checking toast 修复 |
 | v0.0.11-N（fleet dev，未 tag） | 机群在跑开发构建（2026-12-24 至 v0.0.11-40）：voice 签名/重放/空房路径/空房广播/默认 self-key/status 旗标暴露（#78~#89）、nonce 重放防御＋序修（#91/#92）、deploy-fleet 幂等部署＋sha 基线自动＋健康脚本入仓（#90/#93/#94）、README 运维节（#95） |
-| [v0.0.12](https://github.com/w3743/salp/compare/v0.0.11...v0.0.12) | 会话工作发布：房持久化（#99）、运维脚本全仓内化＋sudo 推送（#100~#104）、CI race＋shellcheck 门（#97/#98）、文档三件套（#95/#96/#105）；机群在跑 v0.0.12+ |
+| [v0.0.12](https://github.com/w3743/salp/compare/v0.0.11...v0.0.12) | 会话工作发布：房持久化（#99）、运维脚本全仓内化＋sudo 推送（#100~#104）、CI race＋shellcheck 门（#97/#98）、文档三件套（#95/#96/#105）；补验五平台 5/5、`github.io` 435/435（`seq=12`） |
+| [v0.0.13](https://github.com/w3743/salp/releases/tag/v0.0.13) | 只读校验工具 `verify-release`（#193）、镜像流程复用 Release 二进制（#194）、离线签名链 `sign-release.ps1`（#196）、semver 解析器修复（#197）、`github.io` 443/443（`seq=13`）、预演 9/9 |
+| [v0.0.14](https://github.com/w3743/salp/releases/tag/v0.0.14) | 双机离线组网台账闭合（#208）、清单 `seq=14` 2/3 签名、`github.io` 443/443、预演 10/10；后续 `42dc627` 推进身份续期与撤销学习（`v0.0.15` 验收准备中） |
 
 ## 核心底座状态（第一梯队：先行主线）
 

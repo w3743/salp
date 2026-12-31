@@ -1,8 +1,8 @@
 # Salp 局域网零配置组网改造计划
 
-设计草案 · 对照 [v0.0.6](STATUS.md) 更新 · 首批验证平台为 Windows AMD64 和 ARM64
+专题设计与验收表 · 首批验证平台为 Windows AMD64 和 ARM64（总进度见 [FOUNDATION_DELIVERY_PLAN.md](FOUNDATION_DELIVERY_PLAN.md)；`v0.0.14` 双机离线组网主判据已于 `#208` 闭合，其余环境受阻/未测子项见主计划归档）。
 
-先按[执行路线图](ROADMAP.md)完成[手动双机对照](PRIVATE_NETWORK_SETUP.md)。本文描述后续改造和验收场景，任务认领与进度记录在对应 Issue。
+先按[手动双机对照](PRIVATE_NETWORK_SETUP.md)核对基线。本文保留局域网改造设计和验收场景，任务认领与进度记录在对应 Issue。
 
 ## 1. 用户要完成什么
 
