@@ -16,7 +16,7 @@ try {
     }
     go vet -tags builtin_official_plugins ./plugins/drive ./internal/tui
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    go test -count=1 -timeout 300s -tags builtin_official_plugins -run 'TestReplicateFile3MiBAndOfflineIndependentCopy|TestDriveWireDuplicateDeliveryIsIdempotent|TestPushChunkRetriesTransientFailure|TestFetchRejectsCorruptChunkFromWire|TestLiveReplicaHealthAndConfirmHTTP|TestReplicateFailsWhenNoHolderAvailable|TestDriveStatusBarSeparatesLocalAndRemoteReplicas' -v ./plugins/drive ./internal/tui
+    go test -count=1 -timeout 300s -tags builtin_official_plugins -run 'TestReplicateFile3MiBAndOfflineIndependentCopy|TestDriveWireDuplicateDeliveryIsIdempotent|TestPushChunkRetriesTransientFailure|TestFetchRejectsCorruptChunkFromWire|TestLiveReplicaHealthAndConfirmHTTP|TestReplicateFailsWhenNoHolderAvailable|TestDriveStatusBarSeparatesLocalAndRemoteReplicas|TestStreamUploadDownloadResumeAndRestart|TestStreamUploadCancelAndMismatchCleanUp|TestStreamDownloadPullsMissingChunksFromPeerOnDemand|TestDriveStreamUploadRetriesChunkAndDownloadResumesRange' -v ./plugins/drive ./internal/tui
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     go test -count=1 -timeout 300s -tags builtin_official_plugins ./plugins/drive ./internal/tui
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

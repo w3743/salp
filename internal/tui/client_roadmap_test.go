@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -98,13 +97,11 @@ func TestClientRoadmapEndpoints(t *testing.T) {
 			}},
 		})
 	})
-	mux.HandleFunc("/api/desktop/drive/api/download", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/desktop/drive/api/download/stream", func(w http.ResponseWriter, r *http.Request) {
 		lastDownloadGroup = r.URL.Query().Get("group_id")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":          true,
-			"file":        DriveFile{FileID: r.URL.Query().Get("file_id"), GroupID: lastDownloadGroup, LocalSaved: true},
-			"data_base64": base64.StdEncoding.EncodeToString([]byte("group-secret")),
-		})
+		_ = r.URL.Query().Get("file_id")
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write([]byte("group-secret"))
 	})
 	mux.HandleFunc("/api/desktop/drive/api/confirm_replica", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

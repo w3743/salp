@@ -357,3 +357,8 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	}
 	return w.ResponseWriter.Write(b)
 }
+
+// Unwrap lets http.ResponseController reach Flush/Hijack and other optional
+// interfaces of the underlying ResponseWriter (required for streaming
+// download responses to flush chunk by chunk).
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

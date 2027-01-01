@@ -110,6 +110,10 @@ type Service struct {
 	syncCancel context.CancelFunc
 	syncDone   chan struct{}
 	syncGroups func() []string
+	// uploadMu guards uploads, the in-flight streaming upload sessions.
+	// Lock order when both are needed: uploadMu first, then s.mu.
+	uploadMu sync.Mutex
+	uploads  map[string]*uploadSession
 }
 
 // SetPeerStream installs the group-stream dialer used by the refresh entry
@@ -759,6 +763,18 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		path = "/"
 	}
 	switch {
+	case path == "/api/upload/stream/init" && r.Method == http.MethodPost:
+		s.handleStreamInit(w, r)
+	case path == "/api/upload/stream/chunk" && r.Method == http.MethodPut:
+		s.handleStreamChunk(w, r)
+	case path == "/api/upload/stream/status" && r.Method == http.MethodGet:
+		s.handleStreamStatus(w, r)
+	case path == "/api/upload/stream/complete" && r.Method == http.MethodPost:
+		s.handleStreamComplete(w, r)
+	case path == "/api/upload/stream" && r.Method == http.MethodDelete:
+		s.handleStreamAbort(w, r)
+	case path == "/api/download/stream" && r.Method == http.MethodGet:
+		s.handleDownloadStream(w, r)
 	case path == "/api/files" && r.Method == http.MethodGet:
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"files": s.ListGroupFiles(r.URL.Query().Get("group_id"))})

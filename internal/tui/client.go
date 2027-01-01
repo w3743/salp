@@ -475,53 +475,8 @@ func (c *Client) DriveFiles(ctx context.Context) ([]DriveFile, error) {
 	return out.Files, err
 }
 
-func (c *Client) DriveUpload(ctx context.Context, groupID, localPath string) (DriveFile, error) {
-	raw, err := os.ReadFile(localPath)
-	if err != nil {
-		return DriveFile{}, err
-	}
-	var out struct {
-		File DriveFile `json:"file"`
-	}
-	err = c.doJSON(ctx, http.MethodPost, "/api/desktop/drive/api/upload", map[string]any{
-		"group_id":    groupID,
-		"name":        filepath.Base(localPath),
-		"data_base64": base64.StdEncoding.EncodeToString(raw),
-		"replicas":    2,
-	}, &out)
-	return out.File, err
-}
-
 func (c *Client) DriveDownload(ctx context.Context, fileID, destPath string) (DriveFile, error) {
 	return c.DriveDownloadInGroup(ctx, "", fileID, destPath)
-}
-
-func (c *Client) DriveDownloadInGroup(ctx context.Context, groupID, fileID, destPath string) (DriveFile, error) {
-	var out struct {
-		File       DriveFile `json:"file"`
-		DataBase64 string    `json:"data_base64"`
-	}
-	q := "/api/desktop/drive/api/download?file_id=" + url.QueryEscape(fileID)
-	if strings.TrimSpace(groupID) != "" {
-		q += "&group_id=" + url.QueryEscape(strings.TrimSpace(groupID))
-	}
-	err := c.doJSON(ctx, http.MethodGet, q, nil, &out)
-	if err != nil {
-		return DriveFile{}, err
-	}
-	raw, err := base64.StdEncoding.DecodeString(out.DataBase64)
-	if err != nil {
-		return DriveFile{}, fmt.Errorf("invalid base64 payload: %w", err)
-	}
-	if dir := filepath.Dir(destPath); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return DriveFile{}, err
-		}
-	}
-	if err := os.WriteFile(destPath, raw, 0o600); err != nil {
-		return DriveFile{}, err
-	}
-	return out.File, nil
 }
 
 // DriveRefresh pulls the peer's group file table through the group-drive
