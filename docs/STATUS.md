@@ -36,13 +36,13 @@
 | 插件 | 状态 | 真实情况（不夸大） | 阻塞/缺口 |
 | --- | --- | --- | --- |
 | **IM 群聊 / 私信**（[plugins/im](../plugins/im/)） | 🟡 回环闭环（待真机验收） | 已接入跨设备 `public` 群广播（复用公共/局域网 TCP 监听器）与私群流广播（`/salp/official/group/1.0`）、群聊图片发送/持久化与终端彩色半块渲染、密文去重、DM 去重持久化与重启历史回填，并经双节点回环与重启测试验证 | 真实跨物理机群聊与图片收发、成员同步、双端同时重启对账与离线私信实机验收尚未完成 |
-| **Drive 网盘**（[plugins/drive](../plugins/drive/)） | 🟡 仅本机/原语 | 本地磁盘分片、清单持久化、按需取块、哈希校验、副本不足提示与撤回共享接口 | 跨设备目录同步、远端真实副本确认、双端重启后下载与未授权拒绝未完成真机验收 |
+| **Drive 网盘**（[plugins/drive](../plugins/drive/)） | 🟡 双节点回环闭环（待真机验收） | 文件表与分片经 `ConfigureStore` 落盘到节点数据目录，重启保留真实 `LocalSaved`；节点装配接入 `SetWireAuthorizer(imSvc.IsGroupMember)`，list/get_chunk/put_chunk/has_chunks 强制非空 `group_id`、群成员与分片归属校验，空 group/跨组/撤销成员/未授权 C 被拒；取块只选同群在线成员的 mux 流；上传后可向同群在线成员逐块 `put_chunk` 推送副本，接收方验 SHA-256 落盘后确认，发送方收到确认才写 `ConfirmedPeers`；`/api/confirm_replica` 与 live 健康检查实测持有者可达且分片可取；文件表带毫秒版本与删除墓碑并按 LWW 合并；下载支持多 peer 顺序回退、单块重试与损坏分片拒收；节点装配接入存储/分片配额与 relay 列表；TUI 分开显示仅目录可见、本机已保存、远端已确认副本。上述链路经回环测试验证（`./scripts/drive-acceptance.ps1`） | 未做后台周期目录同步（仍由 `/api/refresh` 触发）；真实双物理机桌面入口完整验收未完成；HTTP 上传/下载仍整文件 Base64 且请求体上限 8 MiB，缺流式分块与进度/取消/断点续传 |
 | **Voice 语音**（[plugins/voice](../plugins/voice/)） | ⚪ 界面壳子 | 房间状态与禁言控制逻辑、UI 视图 | 无真实音频采集、编解码、播放与弱网双向通话 |
 | **SOCKS5 / Tunnel**（[plugins/socks5](../plugins/socks5/) / [plugins/tunnel](../plugins/tunnel/)） | 🟡 基础实现 | 本地代理与 TCP 隧道协议实现及单测 | 未纳入双机端到端场景验收 |
 
 ## 验证范围与已知阻塞
 
-- **已验证**：Linux 与 Windows CI 回归（`gofmt`、`go vet`、`go test -count=1 ./...`）、`builtin_official_plugins` 节点与 TUI 测试、5 平台交叉编译、`v0.0.8` GitHub Release 制品与 `official-fallback-v2.json`（2/3 门限签名，`sequence=8`）部署验证。
+- **已验证**：Linux 与 Windows CI 回归（`gofmt`、`go vet`、`go test -count=1 ./...`）、`builtin_official_plugins` 节点与 TUI 测试、网盘双节点回环验收（`scripts/drive-acceptance.ps1`：3 MiB 随机文件副本推送、离线独立副本取回、双端重启、重复投递、损坏分片拒收、live 健康检查）、5 平台交叉编译、`v0.0.8` GitHub Release 制品与 `official-fallback-v2.json`（2/3 门限签名，`sequence=8`）部署验证。
 - **未测 / 受阻**：
   - Windows AMD64 与 ARM64 真实双机断公网首次组网及重启恢复（详见[执行路线图](ROADMAP.md)与[局域网验收计划](LAN_ONBOARDING_PLAN.md)）。
   - 本机 EasyTier GUI 占用 TCP `11010` 时，`TestSharedFabricPrivateMembership` 默认端口场景曾出现超时；双机测试前需先核对 `11010`、`11011`、`11012` 监听归属。

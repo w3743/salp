@@ -6,13 +6,43 @@
 | --- | --- | --- |
 | 消息 | A、B 互发带编号的不同消息，重启并检查历史 | 以接收方实际可见为准。创建本地群组不会自动同步所有成员 |
 | 离线私信 | 配置可达信箱与联系人，B 离线，A 投递后退出，B 上线拉取 | 分开记录中继受理、收件端可见和去重结果。配置要求见[安全策略](../SECURITY.md) |
-| 网盘 | 上传测试文件，观察另一端目录，下载后比对 SHA-256，再重启文件持有端 | 本版文件表和分片位于服务进程内存。副本计划不能证明远端保存成功，勿删除原件 |
+| 网盘 | A、B 在同一私网且同为某群成员；A 上传 3 MiB 随机文件，B 刷新目录后下载；双端重启后再下载；再让 A 离线，由持有副本的节点取回；另用群外身份 C 尝试列目录、取块与 put_chunk | 文件表和分片已落盘在节点数据目录（非进程内存）；B 应只看到目录记录，取回后 SHA-256 与原件一致且重启后两次下载一致；A 离线后能从同群的真实副本持有者取回；C 与跨组请求全部被拒 |
 | 语音 | 检查两端房间、成员和实际收发音频 | 单独记录加入房间与双向可听结果。当前内置服务的群密钥回调仍待接入 |
+
+## 网盘当前已落地（本分支）
+
+- **持久化**　节点装配的 `configureStores` 为 Drive 调用 `ConfigureStore`，manifest 与分片写入数据目录的 `plugins/drive`。重启加载 manifest 时保留每条记录真实的 `LocalSaved`，从对端同步来的“仅目录可见”记录不会在重启后谎称本机已保存；`FetchFile` 在本机真正取回完整文件后才置位。
+- **文件表版本与删除**　记录带毫秒级 `UpdatedAt`，合并按最后写入优先（同时间戳时删除墓碑胜出）。删除保留墓碑，并通过文件表同步传播，避免重启或刷新后旧副本“复活”。`FetchFile` 拉取时会再次比对墓碑，过期对端数据不会覆盖本地删除。
+- **权限与组隔离**　节点装配调用 `driveSvc.SetWireAuthorizer(imSvc.IsGroupMember)`。`list` / `get_chunk` / `put_chunk` / `has_chunks` 线协议都必须携带非空 `group_id`，请求方身份取自负网络连接本身（不信任报文里的 peer_id）；`get_chunk` 额外校验该分片属于该群的文件；空 group、跨组、非成员与已撤销成员一律拒绝。节点侧的 `wireDrivePeerStream` 只把同一群、当前在线的 mux 成员作为候选，不再把全部 mux peers 或公共 roster 当作可取块对象。
+- **真实副本**　上传后若配置了副本数且有在线同群成员，`ReplicateFile` 逐个目标、逐块经 `put_chunk` 推送；接收方校验分片 SHA-256、受配额约束地落盘后才应答，并记录该分片属于该群。发送方只有收到确认才写入该目标的 `ConfirmedPeers`。`/api/confirm_replica` 会向声称的持有者实时探测而非直接采信调用方传入的 peer_id；`/api/health?target=N` 的 `live_checked` 健康检查验证持有者可达且分片真实可取，取不到则列为 `stale_peers`。
+- **下载与恢复**　`FetchFile` 在本地缺块时按序尝试多个同群在线 peer：某个 peer 超时、断线、返回损坏或 hash 不符的分片就放弃并换下一个；单块取回带短暂重试；整文件重装后校验总 SHA-256，不符不落盘。
+- **配额与中继**　节点配置新增 `drive_storage_max_bytes`（默认 4 GiB）与 `drive_chunk_max_bytes`（默认 256 MiB），装配时调用 `SetStorageQuota` / `SetChunkQuota`；并用节点自己的 `Peers` 列表调用 `SetRelays`。
+- **终端显示**　网盘选中项分开显示三种状态：`仅目录可见`（catalog only，本机无分片）、`本机已保存`（saved locally）与 `远端已确认 N`（remote xN，已确认持有副本的对端数），不再把目录记录标成内存或本地已存。
+
+## 仍缺的能力
+
+- **后台周期目录同步**　目录仍由客户端调用 `/api/refresh` 时合并；节点尚未在后台定时向同群成员拉取文件表。
+- **真实双物理机验收**　自动化回环覆盖见下节；用两台真实设备、各自系统密封与桌面入口走完整“公网/局域网配对 → 建群 → 网盘”的实机记录仍待补。
+- **大文件流式接口**　HTTP 上传/下载仍是整文件 JSON + Base64，[网盘 HTTP 接口](../plugins/drive/service.go)限制读取 8 MiB 请求体，原始文件上限低于 6 MiB，也还没有进度、取消与断点续传。大文件需另做流式分块接口。
 
 ## 给开发者的复测样本
 
-建议先使用 3 MiB 随机文件。它覆盖多个默认 1 MiB 分片，也能留在现有上传请求大小限制内。当前[终端客户端](../internal/tui/client.go)整文件读取并进行 Base64 编码，[网盘 HTTP 接口](../plugins/drive/service.go)限制读取 8 MiB 的 JSON 请求体，因此原始文件上限低于 6 MiB。大文件需另做流式接口。
+建议使用 3 MiB 随机文件，覆盖默认 1 MiB 分片的 3 个块，同时仍在现有上传请求大小限制内。Windows 可用 `fsutil file createnew sample.bin 3145728` 后再写入随机数据，或直接：
 
-用 `Get-FileHash -Algorithm SHA256 -LiteralPath ./sample.bin`（Windows）、`sha256sum ./sample.bin`（Linux）或 `shasum -a 256 ./sample.bin`（macOS）分别核对两端内容。下载请指定全新文件名，避免覆盖已有文件。记录首次下载、重启后再次下载和未授权访问三项结果。
+```powershell
+$buf = New-Object byte[] 3145728
+[System.Security.Cryptography.RandomNumberGenerator]::Fill($buf)
+[System.IO.File]::WriteAllBytes("$PWD\sample.bin", $buf)
+```
+
+用 `Get-FileHash -Algorithm SHA256 -LiteralPath ./sample.bin`（Windows）、`sha256sum ./sample.bin`（Linux）或 `shasum -a 256 ./sample.bin`（macOS）分别核对两端内容。下载请指定全新文件名，避免覆盖已有文件。记录首次下载、重启后再次下载、原件持有者离线后取回，以及未授权/跨组访问四项结果。
+
+自动化回归入口（在仓库根目录、Go 已在 PATH 时运行）：
+
+```powershell
+pwsh ./scripts/drive-acceptance.ps1
+```
+
+它用 `builtin_official_plugins` 标签跑网盘验收套件：3 MiB 随机文件跨两个独立数据目录的“上传 → 副本推送 → 目录同步 → 不持有原件的节点取回 → 原件节点离线后从副本取回 → 重启后取回复核”，以及重复投递幂等、瞬时写失败重试、损坏分片拒收、live 健康检查与确认接口、无可用持有者时报错等用例。脚本使用真实磁盘上的 manifest/分片与真实线协议编解码；节点之间的传输在测试内用内存管道代替，物理双机的实机验收仍需按[私网指南](PRIVATE_NETWORK_SETUP.md)单独记录。
 
 分片能通过网络取回，只证明该分片可读。完整验收还要求另一端能找到正确的文件名、群组、顺序与大小，并且能从终端重新下载。
