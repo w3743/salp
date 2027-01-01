@@ -22,7 +22,7 @@ func TestDriveStatusBarSeparatesLocalAndRemoteReplicas(t *testing.T) {
 	}
 	zhLines := renderExplorerDrive(app, &app.convs[0], 100, 12, 20, app.lang.Catalog())
 	zhOut := strings.Join(zhLines, "\n")
-	if !strings.Contains(zhOut, "本地已存") || !strings.Contains(zhOut, "对端确认 2") {
+	if !strings.Contains(zhOut, "本机已保存") || !strings.Contains(zhOut, "远端已确认 2") {
 		t.Fatalf("expected separated ZH replica status, got:\n%s", zhOut)
 	}
 
@@ -31,7 +31,17 @@ func TestDriveStatusBarSeparatesLocalAndRemoteReplicas(t *testing.T) {
 	app.driveFiles[0].ConfirmedPeers = nil
 	enLines := renderExplorerDrive(app, &app.convs[0], 100, 12, 20, app.lang.Catalog())
 	enOut := strings.Join(enLines, "\n")
-	if !strings.Contains(enOut, "memory") || !strings.Contains(enOut, "0 remote") {
+	if !strings.Contains(enOut, "catalog only") || !strings.Contains(enOut, "unconfirmed") {
 		t.Fatalf("expected separated EN replica status, got:\n%s", enOut)
+	}
+	if strings.Contains(enOut, "saved locally") {
+		t.Fatalf("catalog-only file must not claim a local copy, got:\n%s", enOut)
+	}
+	// Catalog-only plus a confirmed remote replica is a third, distinct state.
+	app.driveFiles[0].ConfirmedPeers = []string{"peer-b"}
+	app.lang = LangZH
+	zhOut = strings.Join(renderExplorerDrive(app, &app.convs[0], 100, 12, 20, app.lang.Catalog()), "\n")
+	if !strings.Contains(zhOut, "仅目录可见") || !strings.Contains(zhOut, "远端已确认 1") {
+		t.Fatalf("expected catalog-only with remote replica, got:\n%s", zhOut)
 	}
 }
