@@ -12,6 +12,7 @@
 ## 网盘当前已落地（本分支）
 
 - **持久化**　节点装配的 `configureStores` 为 Drive 调用 `ConfigureStore`，manifest 与分片写入数据目录的 `plugins/drive`。重启加载 manifest 时保留每条记录真实的 `LocalSaved`，从对端同步来的“仅目录可见”记录不会在重启后谎称本机已保存；`FetchFile` 在本机真正取回完整文件后才置位。
+- **跨群目录记录与去重**　目录记录和删除墓碑以 `(group_id, file_id)` 为键，`file_id` 仍是文件内容的 SHA-256，底层分片按哈希去重只存一份。同一内容分别上传到不同群时，各自保留名称、归属、副本确认与删除状态；删除或同步其中一个群的记录不会影响另一个群。旧的无群调用碰到同内容属于多个群时返回歧义错误并提示指定 `group_id`，不会随意猜一条；TUI 删除也会携带当前群的 `group_id`。manifest 保存为 v3（逐条记录带 `GroupID`/`FileID`），仍可读取 v1/v2 旧文件并在下次保存时升级。
 - **文件表版本与删除**　记录带毫秒级 `UpdatedAt`，合并按最后写入优先（同时间戳时删除墓碑胜出）。删除保留墓碑，并通过文件表同步传播，避免重启或刷新后旧副本“复活”。`FetchFile` 拉取时会再次比对墓碑，过期对端数据不会覆盖本地删除。
 - **权限与组隔离**　节点装配调用 `driveSvc.SetWireAuthorizer(imSvc.IsGroupMember)`。`list` / `get_chunk` / `put_chunk` / `has_chunks` 线协议都必须携带非空 `group_id`，请求方身份取自负网络连接本身（不信任报文里的 peer_id）；`get_chunk` 额外校验该分片属于该群的文件；空 group、跨组、非成员与已撤销成员一律拒绝。节点侧的 `wireDrivePeerStream` 只把同一群、当前在线的 mux 成员作为候选，不再把全部 mux peers 或公共 roster 当作可取块对象。
 - **真实副本**　上传后若配置了副本数且有在线同群成员，`ReplicateFile` 逐个目标、逐块经 `put_chunk` 推送；接收方校验分片 SHA-256、受配额约束地落盘后才应答，并记录该分片属于该群。发送方只有收到确认才写入该目标的 `ConfirmedPeers`。`/api/confirm_replica` 会向声称的持有者实时探测而非直接采信调用方传入的 peer_id；`/api/health?target=N` 的 `live_checked` 健康检查验证持有者可达且分片真实可取，取不到则列为 `stale_peers`。

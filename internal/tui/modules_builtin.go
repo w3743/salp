@@ -133,7 +133,13 @@ func (*chatModule) Actions(app *App) []Action {
 					return nil
 				}
 				app.deleteConfirmID = ""
-				if err := app.client.DriveDelete(ctx, sel.FileID); err != nil {
+				groupID := strings.TrimSpace(sel.GroupID)
+				if groupID == "" {
+					if c := app.activeConv(); c != nil {
+						groupID = c.ID
+					}
+				}
+				if err := app.client.DriveDeleteInGroup(ctx, groupID, sel.FileID); err != nil {
 					return err
 				}
 				app.Refresh(ctx)

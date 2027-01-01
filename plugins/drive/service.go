@@ -62,6 +62,21 @@ func normalizeGroupID(g string) string {
 	return g
 }
 
+// fileKey is the identity of a group-directory entry. The content-addressed
+// FileID (the whole-file SHA-256) is shared across groups, but each group owns
+// an independent record (name, deletion tombstone, replica confirmations).
+type fileKey struct {
+	groupID string
+	fileID  string
+}
+
+func recordKey(groupID, fileID string) fileKey {
+	return fileKey{
+		groupID: normalizeGroupID(groupID),
+		fileID:  strings.ToLower(strings.TrimSpace(fileID)),
+	}
+}
+
 func cloneRecord(r FileRecord) FileRecord {
 	out := r
 	out.ChunkHashes = append([]string(nil), r.ChunkHashes...)
@@ -88,6 +103,10 @@ type driveWireRequest struct {
 // local storage limit.
 var ErrQuotaExceeded = errors.New("drive: storage quota exceeded")
 
+// errAmbiguousFile is returned by legacy group-less lookups when the same
+// file_id exists as directory entries in more than one group.
+var errAmbiguousFile = errors.New("drive: file exists in multiple groups; specify group_id")
+
 // Service implements the official Salp encrypted drive and multi-relay chunk
 // distribution plugin (BuiltinPlugin + HTTP UI/API).
 type Service struct {
@@ -98,7 +117,7 @@ type Service struct {
 	wireAuth      func(groupID, peerID string) bool
 	chunks        map[string][]byte
 	chunkOrder    []string
-	files         map[string]FileRecord
+	files         map[fileKey]FileRecord
 	// chunkGroups maps a chunk hash to the set of groups that may read it.
 	// A chunk is readable over the wire only for groups listed here.
 	chunkGroups map[string]map[string]bool
@@ -128,7 +147,7 @@ func (s *Service) SetPeerStream(fn func(ctx context.Context, groupID string) ([]
 func NewService(relays []string) *Service {
 	return &Service{
 		chunks:        make(map[string][]byte),
-		files:         make(map[string]FileRecord),
+		files:         make(map[fileKey]FileRecord),
 		chunkGroups:   make(map[string]map[string]bool),
 		relays:        append([]string(nil), relays...),
 		maxChunkBytes: 64 << 20,
@@ -230,11 +249,11 @@ func (s *Service) usedBytesLocked() int64 {
 	return total
 }
 
-func (s *Service) checkQuotaLocked(fileID string, incoming int64) error {
+func (s *Service) checkQuotaLocked(groupID, fileID string, incoming int64) error {
 	if s.maxBytes <= 0 {
 		return nil
 	}
-	if prev, exists := s.files[fileID]; exists && !prev.Deleted {
+	if prev, exists := s.files[recordKey(groupID, fileID)]; exists && !prev.Deleted {
 		return nil // idempotent overwrite of same content-addressed file
 	}
 	if s.usedBytesLocked()+incoming > s.maxBytes {
@@ -306,7 +325,7 @@ func (s *Service) StoreGroupFile(groupID, rawName string, data []byte, replicasP
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.checkQuotaLocked(fileID, int64(len(data))); err != nil {
+	if err := s.checkQuotaLocked(groupID, fileID, int64(len(data))); err != nil {
 		return FileRecord{}, err
 	}
 	for _, c := range chunks {
@@ -340,50 +359,81 @@ func (s *Service) StoreGroupFile(groupID, rawName string, data []byte, replicasP
 		CreatedAt:   now.Unix(),
 		UpdatedAt:   now.UnixMilli(),
 	}
-	prev, hadPrev := s.files[fileID]
+	key := recordKey(groupID, fileID)
+	prev, hadPrev := s.files[key]
 	if hadPrev && !prev.Deleted {
 		rec.CreatedAt = prev.CreatedAt
 		rec.ConfirmedPeers = append([]string(nil), prev.ConfirmedPeers...)
 	}
-	s.files[fileID] = rec
+	s.files[key] = rec
 	if err := s.persistManifestLocked(); err != nil {
 		if hadPrev {
-			s.files[fileID] = prev
+			s.files[key] = prev
 		} else {
-			delete(s.files, fileID)
+			delete(s.files, key)
 		}
 		return FileRecord{}, err
 	}
 	return cloneRecord(rec), nil
 }
 
-// ReadFile reassembles and hash-verifies a stored file.
-func (s *Service) ReadFile(fileID string) (FileRecord, []byte, error) {
+// ReadFileInGroup reassembles and hash-verifies the group's copy of a stored
+// file. The lookup is keyed by (group_id, file_id), so the same content stored
+// in another group is a different directory entry with its own name/lifecycle.
+func (s *Service) ReadFileInGroup(groupID, fileID string) (FileRecord, []byte, error) {
 	s.mu.RLock()
-	rec, ok := s.files[fileID]
+	defer s.mu.RUnlock()
+	rec, ok := s.files[recordKey(groupID, fileID)]
 	if !ok || rec.Deleted {
-		s.mu.RUnlock()
-		return FileRecord{}, nil, fmt.Errorf("drive: unknown file %q", fileID)
+		return FileRecord{}, nil, fmt.Errorf("drive: unknown file %q in group %q", fileID, normalizeGroupID(groupID))
 	}
+	out, err := s.reassembleRecordLocked(rec)
+	if err != nil {
+		return FileRecord{}, nil, err
+	}
+	return cloneRecord(rec), out, nil
+}
+
+// reassembleRecordLocked reads every chunk of rec from local storage and
+// verifies the reassembled whole-file SHA-256. Callers must hold s.mu.
+func (s *Service) reassembleRecordLocked(rec FileRecord) ([]byte, error) {
 	chunks := make([]Chunk, 0, len(rec.ChunkHashes))
 	var off int64
 	for i, h := range rec.ChunkHashes {
 		data, exists, err := s.loadChunkLocked(h)
 		if err != nil {
-			s.mu.RUnlock()
-			return FileRecord{}, nil, err
+			return nil, err
 		}
 		if !exists {
-			s.mu.RUnlock()
-			return FileRecord{}, nil, fmt.Errorf("drive: missing chunk %s", h)
+			return nil, fmt.Errorf("drive: missing chunk %s", h)
 		}
 		chunks = append(chunks, Chunk{
 			Index: i, Offset: off, Size: len(data), SHA256: h, Data: data,
 		})
 		off += int64(len(data))
 	}
-	s.mu.RUnlock()
 	out, err := Reassemble(chunks)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ReadFile is the legacy single-record lookup. It only succeeds when fileID
+// identifies exactly one directory entry across all groups; callers that know
+// the group must use ReadFileInGroup instead of guessing.
+func (s *Service) ReadFile(fileID string) (FileRecord, []byte, error) {
+	fileID = strings.ToLower(strings.TrimSpace(fileID))
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, err := s.soleRecordLocked(fileID)
+	if err != nil {
+		return FileRecord{}, nil, err
+	}
+	if rec.Deleted {
+		return FileRecord{}, nil, fmt.Errorf("drive: unknown file %q", fileID)
+	}
+	out, err := s.reassembleRecordLocked(rec)
 	if err != nil {
 		return FileRecord{}, nil, err
 	}
@@ -413,7 +463,12 @@ func (s *Service) ListGroupFiles(groupID string) []FileRecord {
 			out = append(out, cloneRecord(f))
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].FileID < out[j].FileID })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].FileID != out[j].FileID {
+			return out[i].FileID < out[j].FileID
+		}
+		return out[i].EffectiveGroup() < out[j].EffectiveGroup()
+	})
 	return out
 }
 
@@ -507,20 +562,28 @@ func (s *Service) releaseChunksOnDeleteLocked(rec FileRecord) {
 	}
 }
 
-// DeleteFile tombstones a file record so the deletion propagates to peers via
-// the file table and survives restarts. It returns false when the file is
-// unknown or already deleted.
-func (s *Service) DeleteFile(fileID string) bool {
+// DeleteFileInGroup tombstones groupID's record for fileID so the deletion
+// propagates to same-group peers and survives restarts. Other groups that hold
+// identical content keep their own records and readable chunks. It returns
+// false when the group record is unknown or already deleted.
+func (s *Service) DeleteFileInGroup(groupID, fileID string) bool {
 	fileID = strings.ToLower(strings.TrimSpace(fileID))
 	if fileID == "" {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec, ok := s.files[fileID]
+	key := recordKey(groupID, fileID)
+	rec, ok := s.files[key]
 	if !ok || rec.Deleted {
 		return false
 	}
+	return s.deleteRecordLocked(key, rec)
+}
+
+// deleteRecordLocked writes the tombstone for key and releases only this
+// group's claims. Callers must hold s.mu for writing.
+func (s *Service) deleteRecordLocked(key fileKey, rec FileRecord) bool {
 	prev := rec
 	now := time.Now().UnixMilli()
 	rec.Deleted = true
@@ -529,13 +592,29 @@ func (s *Service) DeleteFile(fileID string) bool {
 	rec.LocalSaved = false
 	rec.ConfirmedPeers = nil
 	rec.Replicas = nil
-	s.files[fileID] = rec
+	s.files[key] = rec
 	s.releaseChunksOnDeleteLocked(prev)
 	if err := s.persistManifestLocked(); err != nil {
-		s.files[fileID] = prev
+		s.files[key] = prev
 		return false
 	}
 	return true
+}
+
+// DeleteFile is the legacy group-less delete. It refuses to guess when the
+// same content exists as directory entries in more than one group.
+func (s *Service) DeleteFile(fileID string) bool {
+	fileID = strings.ToLower(strings.TrimSpace(fileID))
+	if fileID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, err := s.soleRecordLocked(fileID)
+	if err != nil || rec.Deleted {
+		return false
+	}
+	return s.deleteRecordLocked(recordKey(rec.GroupID, fileID), rec)
 }
 
 // Serve handles /salp/official/drive/1.0 chunk/list requests over net.Conn.
@@ -766,13 +845,94 @@ func callWire(conn net.Conn, req driveWireRequest) (map[string]any, error) {
 	return out, json.Unmarshal(respRaw, &out)
 }
 
-// getRecord returns the manifest record for fileID without loading chunks;
-// peer records (LocalSaved=false) are included.
+// soleRecordLocked returns the only record carrying fileID across all groups,
+// including tombstones. Zero or multiple matches are errors so legacy
+// group-less callers can never touch the wrong group's directory entry.
+// Callers must hold s.mu (read or write).
+func (s *Service) soleRecordLocked(fileID string) (FileRecord, error) {
+	fileID = strings.ToLower(strings.TrimSpace(fileID))
+	found := 0
+	var rec FileRecord
+	for _, candidate := range s.files {
+		if candidate.FileID != fileID {
+			continue
+		}
+		found++
+		rec = candidate
+	}
+	switch found {
+	case 0:
+		return FileRecord{}, fmt.Errorf("drive: unknown file %q", fileID)
+	case 1:
+		return rec, nil
+	default:
+		return FileRecord{}, fmt.Errorf("%w: %q", errAmbiguousFile, fileID)
+	}
+}
+
+// getRecordInGroup returns the directory record keyed by (groupID, fileID)
+// without loading chunks; peer-only records (LocalSaved=false) and tombstones
+// are included so callers can inspect their state.
+func (s *Service) getRecordInGroup(groupID, fileID string) (FileRecord, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.files[recordKey(groupID, fileID)]
+	if !ok {
+		return FileRecord{}, false
+	}
+	return cloneRecord(rec), true
+}
+
+// getRecord is the legacy group-less lookup: it returns the record only when
+// fileID exists in exactly one group (live or tombstone).
 func (s *Service) getRecord(fileID string) (FileRecord, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rec, ok := s.files[fileID]
-	return rec, ok
+	rec, err := s.soleRecordLocked(fileID)
+	if err != nil {
+		return FileRecord{}, false
+	}
+	return cloneRecord(rec), true
+}
+
+// soleLiveRecord returns fileID's record for legacy group-less callers. It
+// returns errAmbiguousFile (wrapped) when the same content is a directory
+// entry in several groups, and the usual unknown-file error for a tombstone.
+func (s *Service) soleLiveRecord(fileID string) (FileRecord, error) {
+	fileID = strings.ToLower(strings.TrimSpace(fileID))
+	s.mu.RLock()
+	rec, err := s.soleRecordLocked(fileID)
+	s.mu.RUnlock()
+	if err != nil {
+		return FileRecord{}, err
+	}
+	if rec.Deleted {
+		return FileRecord{}, fmt.Errorf("drive: unknown file %q", fileID)
+	}
+	return cloneRecord(rec), nil
+}
+
+// resolveDownloadRecordLocked resolves the record a download request refers
+// to. A non-empty group_id selects exactly that group's entry. With an empty
+// group_id, the public entry is tried first (legacy clients), then the
+// fileID is accepted only when it names a single record across all groups.
+// ambiguous reports that several groups carry fileID but none was selected.
+func (s *Service) resolveDownloadRecordLocked(fileID, reqGroup string) (rec FileRecord, ok, ambiguous bool) {
+	fileID = strings.ToLower(strings.TrimSpace(fileID))
+	if g := strings.TrimSpace(reqGroup); g != "" {
+		if rec, ok = s.files[recordKey(g, fileID)]; ok {
+			return rec, true, false
+		}
+	}
+	if rec, ok = s.files[recordKey(PublicGroupID, fileID)]; ok {
+		return rec, true, false
+	}
+	if r, err := s.soleRecordLocked(fileID); err == nil {
+		return r, true, false
+	} else if errors.Is(err, errAmbiguousFile) {
+		return FileRecord{}, false, true
+	}
+	return FileRecord{}, false, false
 }
 
 // ServeHTTP serves the official Drive plugin workspace mounted at /p/drive/.
@@ -829,22 +989,33 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "missing file_id", http.StatusBadRequest)
 			return
 		}
-		rec0, ok0 := s.getRecord(fileID)
-		if !ok0 || rec0.Deleted {
+		reqGroup := strings.TrimSpace(r.URL.Query().Get("group_id"))
+		s.mu.RLock()
+		rec0, ok0, ambiguous := s.resolveDownloadRecordLocked(fileID, reqGroup)
+		s.mu.RUnlock()
+		if !ok0 {
+			if ambiguous {
+				http.Error(w, "forbidden: group_id required", http.StatusForbidden)
+				return
+			}
 			http.Error(w, "drive: unknown file "+fileID, http.StatusNotFound)
 			return
 		}
-		reqGroup := strings.TrimSpace(r.URL.Query().Get("group_id"))
+		if rec0.Deleted {
+			http.Error(w, "drive: unknown file "+fileID, http.StatusNotFound)
+			return
+		}
 		if !downloadGroupAllowed(rec0, reqGroup) {
 			http.Error(w, "forbidden: group mismatch", http.StatusForbidden)
 			return
 		}
-		rec, data, err := s.ReadFile(fileID)
+		groupID := rec0.EffectiveGroup()
+		rec, data, err := s.ReadFileInGroup(groupID, fileID)
 		if err != nil {
 			// List-first design (SALP #107 follow-up): content is pulled from
 			// group peers only when clicked and the local store lacks it.
 			ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-			rec, data, err = s.FetchFile(ctx, fileID)
+			rec, data, err = s.FetchFileInGroup(ctx, groupID, fileID)
 			cancel()
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadGateway)
@@ -894,15 +1065,21 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case path == "/api/confirm_replica" && r.Method == http.MethodPost:
 		var req struct {
-			FileID string `json:"file_id"`
-			PeerID string `json:"peer_id"`
+			FileID  string `json:"file_id"`
+			GroupID string `json:"group_id"`
+			PeerID  string `json:"peer_id"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
 			http.Error(w, "invalid confirm json", http.StatusBadRequest)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		err := s.VerifyReplicaPeer(ctx, req.FileID, req.PeerID)
+		var err error
+		if strings.TrimSpace(req.GroupID) != "" {
+			err = s.VerifyReplicaPeerInGroup(ctx, req.GroupID, req.FileID, req.PeerID)
+		} else {
+			err = s.VerifyReplicaPeer(ctx, req.FileID, req.PeerID)
+		}
 		cancel()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
@@ -912,14 +1089,21 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "verified_peer": strings.TrimSpace(req.PeerID)})
 	case path == "/api/revoke_replica" && r.Method == http.MethodPost:
 		var req struct {
-			FileID string `json:"file_id"`
-			PeerID string `json:"peer_id"`
+			FileID  string `json:"file_id"`
+			GroupID string `json:"group_id"`
+			PeerID  string `json:"peer_id"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
 			http.Error(w, "invalid revoke json", http.StatusBadRequest)
 			return
 		}
-		if err := s.RevokeReplicaPeer(req.FileID, req.PeerID); err != nil {
+		var err error
+		if strings.TrimSpace(req.GroupID) != "" {
+			err = s.RevokeReplicaPeerInGroup(req.GroupID, req.FileID, req.PeerID)
+		} else {
+			err = s.RevokeReplicaPeer(req.FileID, req.PeerID)
+		}
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -951,13 +1135,20 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case path == "/api/delete" && r.Method == http.MethodPost:
 		var req struct {
-			FileID string `json:"file_id"`
+			FileID  string `json:"file_id"`
+			GroupID string `json:"group_id"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil || strings.TrimSpace(req.FileID) == "" {
 			http.Error(w, "invalid delete json", http.StatusBadRequest)
 			return
 		}
-		if !s.DeleteFile(req.FileID) {
+		deleted := false
+		if strings.TrimSpace(req.GroupID) != "" {
+			deleted = s.DeleteFileInGroup(req.GroupID, req.FileID)
+		} else {
+			deleted = s.DeleteFile(req.FileID)
+		}
+		if !deleted {
 			http.Error(w, "file not found", http.StatusNotFound)
 			return
 		}
@@ -994,8 +1185,8 @@ func (s *Service) uploadResponse(ctx context.Context, rec FileRecord, replicas i
 	}
 	rctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	confirmed, err := s.ReplicateFile(rctx, rec.FileID, replicas)
-	if fresh, ok := s.getRecord(rec.FileID); ok {
+	confirmed, err := s.ReplicateFileInGroup(rctx, rec.GroupID, rec.FileID, replicas)
+	if fresh, ok := s.getRecordInGroup(rec.GroupID, rec.FileID); ok {
 		resp["file"] = cloneRecord(fresh)
 	}
 	if len(confirmed) > 0 {

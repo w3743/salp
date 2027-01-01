@@ -517,6 +517,15 @@ func (c *Client) DriveDelete(ctx context.Context, fileID string) error {
 	}, nil)
 }
 
+// DriveDeleteInGroup removes only groupID's directory entry for fileID, so
+// the same content listed in other groups keeps its own entry and bytes.
+func (c *Client) DriveDeleteInGroup(ctx context.Context, groupID, fileID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/desktop/drive/api/delete", map[string]string{
+		"file_id":  fileID,
+		"group_id": groupID,
+	}, nil)
+}
+
 type VoiceParticipant struct {
 	SignPub     string `json:"sign_pub"`
 	Alias       string `json:"alias"`

@@ -18,8 +18,15 @@ const (
 )
 
 type driveManifestDisk struct {
-	Version int                   `json:"version"`
-	Files   map[string]FileRecord `json:"files"`
+	Version int `json:"version"`
+	// Files is the legacy v1/v2 layout keyed by bare file_id. It is still read
+	// for backward compatibility but never written again: it cannot represent
+	// the same content belonging to directory entries in several groups.
+	Files map[string]FileRecord `json:"files,omitempty"`
+	// Records is the v3 layout: one entry per (group_id, file_id). The same
+	// content FileID may appear once per group with independent name, replica
+	// confirmations and deletion tombstone.
+	Records []FileRecord `json:"records,omitempty"`
 	// ChunkGroups persists which groups may read each chunk (grants created
 	// by put_chunk before the corresponding file record arrives).
 	ChunkGroups map[string][]string `json:"chunk_groups,omitempty"`
@@ -83,13 +90,15 @@ func (s *Service) ConfigureStore(dir string) error {
 		return err
 	}
 	manifestPath := filepath.Join(dir, driveManifestFile)
-	files := make(map[string]FileRecord)
+	files := make(map[fileKey]FileRecord)
 	groups := make(map[string]map[string]bool)
+	s.mu.RLock()
 	for id, rec := range s.files {
 		if !rec.Deleted {
 			files[id] = rec
 		}
 	}
+	s.mu.RUnlock()
 	raw, err := os.ReadFile(manifestPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -100,17 +109,18 @@ func (s *Service) ConfigureStore(dir string) error {
 		if err := json.Unmarshal(raw, &loaded); err != nil {
 			return fmt.Errorf("drive: corrupt manifest: %w", err)
 		}
-		for id, rec := range loaded.Files {
-			id = strings.ToLower(strings.TrimSpace(id))
+		addRecord := func(rec FileRecord) {
+			id := strings.ToLower(strings.TrimSpace(rec.FileID))
 			if !isHexSHA256(id) {
-				continue
+				return
 			}
 			rec.FileID = id
 			rec.GroupID = normalizeGroupID(rec.GroupID)
+			key := recordKey(rec.GroupID, id)
 			if rec.Deleted {
 				rec.LocalSaved = false
-				files[id] = rec
-				continue
+				files[key] = rec
+				return
 			}
 			saved := len(rec.ChunkHashes) > 0
 			for _, h := range rec.ChunkHashes {
@@ -131,7 +141,20 @@ func (s *Service) ConfigureStore(dir string) error {
 				}
 			}
 			rec.LocalSaved = saved
-			files[id] = rec
+			files[key] = rec
+		}
+		// Version 1/2 manifests stored a map keyed by file_id. Import them
+		// under their own normalized group.
+		for id, rec := range loaded.Files {
+			id = strings.ToLower(strings.TrimSpace(id))
+			if !isHexSHA256(id) {
+				continue
+			}
+			rec.FileID = id
+			addRecord(rec)
+		}
+		for _, rec := range loaded.Records {
+			addRecord(rec)
 		}
 		for h, gs := range loaded.ChunkGroups {
 			for _, g := range gs {
@@ -163,8 +186,8 @@ func (s *Service) ConfigureStore(dir string) error {
 	}
 	s.mu.Lock()
 	s.storeDir = dir
-	for id, rec := range files {
-		s.files[id] = rec
+	for key, rec := range files {
+		s.files[key] = rec
 	}
 	for h, gs := range groups {
 		if s.chunkGroups[h] == nil {
@@ -222,9 +245,20 @@ func (s *Service) persistManifestLocked() error {
 	if s.storeDir == "" {
 		return nil
 	}
+	records := make([]FileRecord, 0, len(s.files))
+	for _, rec := range s.files {
+		records = append(records, cloneRecord(rec))
+	}
+	sort.Slice(records, func(i, j int) bool {
+		gi, gj := records[i].EffectiveGroup(), records[j].EffectiveGroup()
+		if gi != gj {
+			return gi < gj
+		}
+		return records[i].FileID < records[j].FileID
+	})
 	disk := driveManifestDisk{
-		Version: 2,
-		Files:   s.files,
+		Version: 3,
+		Records: records,
 	}
 	if len(s.chunkGroups) > 0 {
 		disk.ChunkGroups = make(map[string][]string, len(s.chunkGroups))
@@ -258,9 +292,26 @@ func (s *Service) MarkReplicaConfirmed(fileID, remotePeer string) error {
 	if !isHexSHA256(fileID) || remotePeer == "" {
 		return errors.New("drive: invalid file_id or remote peer")
 	}
+	rec, err := s.soleLiveRecord(fileID)
+	if err != nil {
+		return err
+	}
+	return s.MarkReplicaConfirmedInGroup(rec.GroupID, fileID, remotePeer)
+}
+
+// MarkReplicaConfirmedInGroup records that remotePeer holds every chunk of
+// groupID's directory entry fileID. Other groups with identical content are
+// not modified.
+func (s *Service) MarkReplicaConfirmedInGroup(groupID, fileID, remotePeer string) error {
+	fileID = strings.ToLower(strings.TrimSpace(fileID))
+	remotePeer = strings.TrimSpace(remotePeer)
+	if !isHexSHA256(fileID) || remotePeer == "" {
+		return errors.New("drive: invalid file_id or remote peer")
+	}
+	key := recordKey(groupID, fileID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec, ok := s.files[fileID]
+	rec, ok := s.files[key]
 	if !ok || rec.Deleted {
 		return fmt.Errorf("drive: unknown file %q", fileID)
 	}
@@ -269,7 +320,12 @@ func (s *Service) MarkReplicaConfirmed(fileID, remotePeer string) error {
 			return nil
 		}
 	}
+	prev := rec
 	rec.ConfirmedPeers = append(rec.ConfirmedPeers, remotePeer)
-	s.files[fileID] = rec
-	return s.persistManifestLocked()
+	s.files[key] = rec
+	if err := s.persistManifestLocked(); err != nil {
+		s.files[key] = prev
+		return err
+	}
+	return nil
 }

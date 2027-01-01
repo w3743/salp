@@ -35,13 +35,31 @@ func (s *Service) FetchFileFromPeer(conn net.Conn, rec FileRecord) (FileRecord, 
 // matches its whole-file SHA-256.
 func (s *Service) FetchFile(ctx context.Context, fileID string) (FileRecord, []byte, error) {
 	fileID = strings.ToLower(strings.TrimSpace(fileID))
-	rec0, ok := s.getRecord(fileID)
+	rec0, err := s.soleLiveRecord(fileID)
+	if err != nil {
+		return FileRecord{}, nil, err
+	}
+	return s.fetchFileRecord(ctx, rec0)
+}
+
+// FetchFileInGroup pulls missing chunks of groupID's record for fileID from
+// online members of that same group. Another group's directory entry with the
+// same content hash is never consulted or modified.
+func (s *Service) FetchFileInGroup(ctx context.Context, groupID, fileID string) (FileRecord, []byte, error) {
+	fileID = strings.ToLower(strings.TrimSpace(fileID))
+	rec0, ok := s.getRecordInGroup(groupID, fileID)
 	if !ok || rec0.Deleted {
 		return FileRecord{}, nil, fmt.Errorf("drive: unknown file %q", fileID)
 	}
-	if rec, data, err := s.ReadFile(fileID); err == nil {
+	return s.fetchFileRecord(ctx, rec0)
+}
+
+func (s *Service) fetchFileRecord(ctx context.Context, rec0 FileRecord) (FileRecord, []byte, error) {
+	groupID := rec0.EffectiveGroup()
+	fileID := rec0.FileID
+	if rec, data, err := s.ReadFileInGroup(groupID, fileID); err == nil {
 		if !rec.LocalSaved {
-			rec = s.markLocalSaved(fileID)
+			rec = s.markLocalSavedInGroup(groupID, fileID)
 		}
 		return rec, data, nil
 	}
@@ -51,7 +69,7 @@ func (s *Service) FetchFile(ctx context.Context, fileID string) (FileRecord, []b
 	if peerStream == nil {
 		return FileRecord{}, nil, errors.New("drive: no peer connection configured")
 	}
-	conns, done, err := peerStream(ctx, rec0.EffectiveGroup())
+	conns, done, err := peerStream(ctx, groupID)
 	if err != nil {
 		return FileRecord{}, nil, err
 	}
@@ -78,16 +96,17 @@ func (s *Service) FetchFile(ctx context.Context, fileID string) (FileRecord, []b
 // reassembled and verified from chunks this node holds (for example chunks
 // pushed by a replica target before the file table arrived). It is a local
 // state change only and does not bump the file's version.
-func (s *Service) markLocalSaved(fileID string) FileRecord {
+func (s *Service) markLocalSavedInGroup(groupID, fileID string) FileRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec, ok := s.files[fileID]
+	key := recordKey(groupID, fileID)
+	rec, ok := s.files[key]
 	if !ok {
 		return FileRecord{}
 	}
 	if !rec.Deleted && !rec.LocalSaved {
 		rec.LocalSaved = true
-		s.files[fileID] = rec
+		s.files[key] = rec
 		_ = s.persistManifestLocked()
 	}
 	return cloneRecord(rec)
@@ -169,7 +188,7 @@ func (s *Service) fetchFileFromConn(ctx context.Context, conn net.Conn, rec File
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.checkQuotaLocked(fileID, int64(len(out))); err != nil {
+	if err := s.checkQuotaLocked(groupID, fileID, int64(len(out))); err != nil {
 		return FileRecord{}, nil, fetched, err
 	}
 	for _, c := range chunks {
@@ -185,7 +204,8 @@ func (s *Service) fetchFileFromConn(ctx context.Context, conn net.Conn, rec File
 		s.grantChunkGroupLocked(groupID, c.SHA256)
 	}
 	s.enforceChunkCapLocked()
-	prev, existed := s.files[fileID]
+	key := recordKey(groupID, fileID)
+	prev, existed := s.files[key]
 	if existed && !prev.Deleted {
 		// Keep local-only state: created time, version and confirmed replicas
 		// belong to this node's manifest, not to the fetched summary.
@@ -206,12 +226,12 @@ func (s *Service) fetchFileFromConn(ctx context.Context, conn net.Conn, rec File
 	if rec.UpdatedAt == 0 {
 		rec.UpdatedAt = time.Now().UnixMilli()
 	}
-	s.files[fileID] = rec
+	s.files[key] = rec
 	if err := s.persistManifestLocked(); err != nil {
 		if existed {
-			s.files[fileID] = prev
+			s.files[key] = prev
 		} else {
-			delete(s.files, fileID)
+			delete(s.files, key)
 		}
 		return FileRecord{}, nil, fetched, err
 	}

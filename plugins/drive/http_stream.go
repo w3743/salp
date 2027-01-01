@@ -454,7 +454,8 @@ func (s *Service) completeStreamUpload(id string) (FileRecord, int, int, string)
 	groupID := normalizeGroupID(sess.GroupID)
 	now := time.Now()
 	s.mu.Lock()
-	if err := s.checkQuotaLocked(fileHash, sess.Size); err != nil {
+	key := recordKey(groupID, fileHash)
+	if err := s.checkQuotaLocked(groupID, fileHash, sess.Size); err != nil {
 		s.mu.Unlock()
 		s.abortUploadLocked(id)
 		return FileRecord{}, 0, http.StatusRequestEntityTooLarge, err.Error()
@@ -481,7 +482,7 @@ func (s *Service) completeStreamUpload(id string) (FileRecord, int, int, string)
 		CreatedAt:   now.Unix(),
 		UpdatedAt:   now.UnixMilli(),
 	}
-	prev, hadPrev := s.files[fileHash]
+	prev, hadPrev := s.files[key]
 	if hadPrev && !prev.Deleted {
 		rec.CreatedAt = prev.CreatedAt
 		rec.ConfirmedPeers = append([]string(nil), prev.ConfirmedPeers...)
@@ -489,13 +490,13 @@ func (s *Service) completeStreamUpload(id string) (FileRecord, int, int, string)
 	for _, h := range hashes {
 		s.grantChunkGroupLocked(groupID, h)
 	}
-	s.files[fileHash] = rec
+	s.files[key] = rec
 	s.enforceChunkCapLocked()
 	if err := s.persistManifestLocked(); err != nil {
 		if hadPrev {
-			s.files[fileHash] = prev
+			s.files[key] = prev
 		} else {
-			delete(s.files, fileHash)
+			delete(s.files, key)
 		}
 		s.mu.Unlock()
 		// Release chunks that the failed commit did not keep referenced.
@@ -581,8 +582,18 @@ func (s *Service) handleDownloadStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reqGroup := strings.TrimSpace(q.Get("group_id"))
-	rec, ok := s.getRecord(fileID)
-	if !ok || rec.Deleted {
+	s.mu.RLock()
+	rec, ok, ambiguous := s.resolveDownloadRecordLocked(fileID, reqGroup)
+	s.mu.RUnlock()
+	if !ok {
+		if ambiguous {
+			http.Error(w, "forbidden: group_id required", http.StatusForbidden)
+			return
+		}
+		http.Error(w, "drive: unknown file "+fileID, http.StatusNotFound)
+		return
+	}
+	if rec.Deleted {
 		http.Error(w, "drive: unknown file "+fileID, http.StatusNotFound)
 		return
 	}
@@ -594,13 +605,13 @@ func (s *Service) handleDownloadStream(w http.ResponseWriter, r *http.Request) {
 		// Pull every missing chunk on demand from same-group peers, then serve
 		// the bytes from local storage. FetchFile verifies the whole SHA-256.
 		fctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
-		_, _, err := s.FetchFile(fctx, fileID)
+		_, _, err := s.FetchFileInGroup(fctx, rec.EffectiveGroup(), fileID)
 		cancel()
 		if err != nil {
 			http.Error(w, "drive: fetch failed: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		rec, ok = s.getRecord(fileID)
+		rec, ok = s.getRecordInGroup(rec.EffectiveGroup(), fileID)
 		if !ok || rec.Deleted {
 			http.Error(w, "drive: file was removed", http.StatusNotFound)
 			return

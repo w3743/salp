@@ -100,9 +100,10 @@ func (s *Service) mergePeerRecordsLocked(records []FileRecord, groupID string) (
 		if !ok {
 			continue
 		}
-		cur, exists := s.files[inc.FileID]
+		key := recordKey(groupID, inc.FileID)
+		cur, exists := s.files[key]
 		if !exists {
-			s.files[inc.FileID] = inc
+			s.files[key] = inc
 			changed = true
 			if inc.Deleted {
 				// A tombstone for a file we never had suppresses future
@@ -122,7 +123,7 @@ func (s *Service) mergePeerRecordsLocked(records []FileRecord, groupID string) (
 			if cur.Deleted {
 				continue
 			}
-			s.files[inc.FileID] = inc
+			s.files[key] = inc
 			s.releaseChunksOnDeleteLocked(cur)
 			st.Deleted++
 			changed = true
@@ -139,7 +140,7 @@ func (s *Service) mergePeerRecordsLocked(records []FileRecord, groupID string) (
 		} else {
 			st.Updated++
 		}
-		s.files[inc.FileID] = merged
+		s.files[key] = merged
 		for _, h := range merged.ChunkHashes {
 			s.grantChunkGroupLocked(groupID, h)
 		}

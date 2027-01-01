@@ -85,10 +85,27 @@ func (s *Service) peerHoldsChunks(conn net.Conn, groupID string, hashes []string
 // and can serve all of them. Returns the peers newly confirmed in this call.
 func (s *Service) ReplicateFile(ctx context.Context, fileID string, replicas int) ([]string, error) {
 	fileID = strings.ToLower(strings.TrimSpace(fileID))
-	rec, ok := s.getRecord(fileID)
+	rec, err := s.soleLiveRecord(fileID)
+	if err != nil {
+		return nil, err
+	}
+	return s.replicateFileRecord(ctx, rec, replicas)
+}
+
+// ReplicateFileInGroup pushes every chunk of groupID's record for fileID to
+// online members of the same group. Identical content in another group is not
+// used to decide candidates or confirmations.
+func (s *Service) ReplicateFileInGroup(ctx context.Context, groupID, fileID string, replicas int) ([]string, error) {
+	fileID = strings.ToLower(strings.TrimSpace(fileID))
+	rec, ok := s.getRecordInGroup(groupID, fileID)
 	if !ok || rec.Deleted {
 		return nil, fmt.Errorf("drive: unknown file %q", fileID)
 	}
+	return s.replicateFileRecord(ctx, rec, replicas)
+}
+
+func (s *Service) replicateFileRecord(ctx context.Context, rec FileRecord, replicas int) ([]string, error) {
+	fileID := rec.FileID
 	groupID := rec.EffectiveGroup()
 	if len(rec.ChunkHashes) == 0 {
 		return nil, errors.New("drive: file has no chunks")
@@ -115,7 +132,7 @@ func (s *Service) ReplicateFile(ctx context.Context, fileID string, replicas int
 
 	confirmed := make(map[string]bool)
 	s.mu.RLock()
-	if cur, ok := s.files[fileID]; ok {
+	if cur, ok := s.files[recordKey(groupID, fileID)]; ok {
 		for _, p := range cur.ConfirmedPeers {
 			confirmed[p] = true
 		}
@@ -180,7 +197,7 @@ func (s *Service) ReplicateFile(ctx context.Context, fileID string, replicas int
 			lastErr = fmt.Errorf("drive: peer %s is missing %d chunks after push", pid, len(stillMissing))
 			continue
 		}
-		if merr := s.MarkReplicaConfirmed(fileID, pid); merr != nil {
+		if merr := s.MarkReplicaConfirmedInGroup(groupID, fileID, pid); merr != nil {
 			lastErr = merr
 			continue
 		}
@@ -209,10 +226,31 @@ func (s *Service) VerifyReplicaPeer(ctx context.Context, fileID, peerID string) 
 	if !isHexSHA256(fileID) || peerID == "" {
 		return errors.New("drive: invalid file_id or peer_id")
 	}
-	rec, ok := s.getRecord(fileID)
+	rec, err := s.soleLiveRecord(fileID)
+	if err != nil {
+		return err
+	}
+	return s.verifyReplicaPeerRecord(ctx, rec, peerID)
+}
+
+// VerifyReplicaPeerInGroup proves that peerID is reachable in groupID and
+// currently holds every chunk of its record for fileID, then records the
+// confirmation on that group's record only.
+func (s *Service) VerifyReplicaPeerInGroup(ctx context.Context, groupID, fileID, peerID string) error {
+	fileID = strings.ToLower(strings.TrimSpace(fileID))
+	peerID = strings.TrimSpace(peerID)
+	if !isHexSHA256(fileID) || peerID == "" {
+		return errors.New("drive: invalid file_id or peer_id")
+	}
+	rec, ok := s.getRecordInGroup(groupID, fileID)
 	if !ok || rec.Deleted {
 		return fmt.Errorf("drive: unknown file %q", fileID)
 	}
+	return s.verifyReplicaPeerRecord(ctx, rec, peerID)
+}
+
+func (s *Service) verifyReplicaPeerRecord(ctx context.Context, rec FileRecord, peerID string) error {
+	fileID := rec.FileID
 	s.mu.RLock()
 	peerStream := s.peerStream
 	s.mu.RUnlock()
@@ -239,7 +277,7 @@ func (s *Service) VerifyReplicaPeer(ctx context.Context, fileID, peerID string) 
 			lastErr = fmt.Errorf("drive: peer %s holds %d of %d chunks", peerID, len(rec.ChunkHashes)-len(missing), len(rec.ChunkHashes))
 			continue
 		}
-		return s.MarkReplicaConfirmed(fileID, peerID)
+		return s.MarkReplicaConfirmedInGroup(groupID, fileID, peerID)
 	}
 	if lastErr != nil {
 		return lastErr
@@ -303,7 +341,7 @@ func (s *Service) CheckReplicaHealthLive(ctx context.Context, targetReplicas int
 	}
 	for i := range out {
 		out[i].LiveChecked = true
-		rec, ok := s.getRecord(out[i].FileID)
+		rec, ok := s.getRecordInGroup(out[i].GroupID, out[i].FileID)
 		if !ok || rec.Deleted {
 			continue
 		}

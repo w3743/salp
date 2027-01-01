@@ -11,6 +11,7 @@ import (
 // count, keeping local persistence separate from confirmed remote replicas.
 type ReplicaHealth struct {
 	FileID          string   `json:"file_id"`
+	GroupID         string   `json:"group_id,omitempty"`
 	Name            string   `json:"name"`
 	LocalSaved      bool     `json:"local_saved"`
 	TargetReplicas  int      `json:"target_replicas"`
@@ -44,6 +45,7 @@ func (s *Service) CheckReplicaHealth(targetReplicas int) []ReplicaHealth {
 		sort.Strings(peers)
 		out = append(out, ReplicaHealth{
 			FileID:          f.FileID,
+			GroupID:         f.EffectiveGroup(),
 			Name:            f.Name,
 			LocalSaved:      f.LocalSaved,
 			TargetReplicas:  targetReplicas,
@@ -52,23 +54,50 @@ func (s *Service) CheckReplicaHealth(targetReplicas int) []ReplicaHealth {
 			UnderReplicated: len(peers) < targetReplicas,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].FileID < out[j].FileID })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].FileID != out[j].FileID {
+			return out[i].FileID < out[j].FileID
+		}
+		return out[i].GroupID < out[j].GroupID
+	})
 	return out
 }
 
-// RevokeReplicaPeer removes remotePeer from fileID's confirmed replica list and
-// persists the updated manifest atomically so share revocation is auditable.
+// RevokeReplicaPeer is the legacy group-less revoke; it refuses to guess when
+// fileID names directory records in more than one group.
 func (s *Service) RevokeReplicaPeer(fileID, remotePeer string) error {
 	fileID = strings.ToLower(strings.TrimSpace(fileID))
 	remotePeer = strings.TrimSpace(remotePeer)
 	if !isHexSHA256(fileID) || remotePeer == "" {
 		return errors.New("drive: invalid file_id or remote peer")
 	}
+	s.mu.RLock()
+	rec, rerr := s.soleRecordLocked(fileID)
+	s.mu.RUnlock()
+	if rerr != nil {
+		return rerr
+	}
+	return s.revokeReplicaPeerAt(recordKey(rec.GroupID, fileID), remotePeer)
+}
+
+// RevokeReplicaPeerInGroup removes remotePeer from the confirmed replica list
+// of groupID's record for fileID, leaving identical content in other groups
+// untouched, and persists the manifest atomically.
+func (s *Service) RevokeReplicaPeerInGroup(groupID, fileID, remotePeer string) error {
+	fileID = strings.ToLower(strings.TrimSpace(fileID))
+	remotePeer = strings.TrimSpace(remotePeer)
+	if !isHexSHA256(fileID) || remotePeer == "" {
+		return errors.New("drive: invalid file_id or remote peer")
+	}
+	return s.revokeReplicaPeerAt(recordKey(groupID, fileID), remotePeer)
+}
+
+func (s *Service) revokeReplicaPeerAt(key fileKey, remotePeer string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec, ok := s.files[fileID]
+	rec, ok := s.files[key]
 	if !ok {
-		return fmt.Errorf("drive: unknown file %q", fileID)
+		return fmt.Errorf("drive: unknown file %q", key.fileID)
 	}
 	filtered := make([]string, 0, len(rec.ConfirmedPeers))
 	removed := false
@@ -84,9 +113,9 @@ func (s *Service) RevokeReplicaPeer(fileID, remotePeer string) error {
 	}
 	prev := rec
 	rec.ConfirmedPeers = filtered
-	s.files[fileID] = rec
+	s.files[key] = rec
 	if err := s.persistManifestLocked(); err != nil {
-		s.files[fileID] = prev
+		s.files[key] = prev
 		return err
 	}
 	return nil
