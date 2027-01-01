@@ -417,6 +417,25 @@ func (s *Service) ListGroupFiles(groupID string) []FileRecord {
 	return out
 }
 
+// listGroupRecordsForSync returns every record of groupID, including
+// tombstones, for the wire file table. Tombstones must be transmitted so a
+// deletion on one node converges on peers instead of being resurrected by the
+// missing record; local listings use ListGroupFiles which hides them.
+func (s *Service) listGroupRecordsForSync(groupID string) []FileRecord {
+	want := normalizeGroupID(groupID)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]FileRecord, 0, len(s.files))
+	for _, f := range s.files {
+		if normalizeGroupID(f.GroupID) != want {
+			continue
+		}
+		out = append(out, cloneRecord(f))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].FileID < out[j].FileID })
+	return out
+}
+
 // releaseChunksOnDeleteLocked drops the deleted record's group claim on each
 // referenced chunk (unless another live record of the same group still needs
 // it) and sweeps chunks that no group can read anymore. Callers must hold
@@ -697,7 +716,7 @@ func (s *Service) handleWireRequest(peerID string, req driveWireRequest) map[str
 		s.mu.RUnlock()
 		return map[string]any{"ok": true, "held": held, "missing": missing}
 	case "list":
-		return map[string]any{"ok": true, "files": s.ListGroupFiles(groupID)}
+		return map[string]any{"ok": true, "files": s.listGroupRecordsForSync(groupID)}
 	}
 	return map[string]any{"ok": false, "error": "unknown op"}
 }
