@@ -17,6 +17,13 @@ type ReplicaHealth struct {
 	ConfirmedCount  int      `json:"confirmed_count"`
 	ConfirmedPeers  []string `json:"confirmed_peers,omitempty"`
 	UnderReplicated bool     `json:"under_replicated"`
+	// LiveChecked is true when the health entry was produced by actually
+	// probing peers (CheckReplicaHealthLive). VerifiedPeers holds confirmed
+	// peers that answered and served every chunk; StalePeers are claimed
+	// replicas that failed the probe.
+	LiveChecked   bool     `json:"live_checked,omitempty"`
+	VerifiedPeers []string `json:"verified_peers,omitempty"`
+	StalePeers    []string `json:"stale_peers,omitempty"`
 }
 
 // CheckReplicaHealth evaluates every stored file against targetReplicas and
@@ -30,6 +37,9 @@ func (s *Service) CheckReplicaHealth(targetReplicas int) []ReplicaHealth {
 	defer s.mu.RUnlock()
 	out := make([]ReplicaHealth, 0, len(s.files))
 	for _, f := range s.files {
+		if f.Deleted {
+			continue
+		}
 		peers := append([]string(nil), f.ConfirmedPeers...)
 		sort.Strings(peers)
 		out = append(out, ReplicaHealth{

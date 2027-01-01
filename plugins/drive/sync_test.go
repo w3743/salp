@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"net"
 	"testing"
 )
 
@@ -38,16 +37,9 @@ func TestFetchFileFromPeerOnDemandAndRestart(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	srvConn, cliConn := net.Pipe()
-	done := make(chan error, 1)
-	go func() {
-		done <- peerA.Serve(ctx, srvConn)
-	}()
-	defer func() {
-		_ = cliConn.Close()
-		cancel()
-		<-done
-	}()
+	peerA.SetWireAuthorizer(groupAuthorizer(map[string]map[string]bool{"team-sync": {"peer-B": true}}))
+	cliConn, done := pipeAs(ctx, peerA, "peer-B", "peer-A")
+	defer done()
 
 	// First fetch downloads every chunk over the wire.
 	gotRec, got1, fetched1, err := peerB.FetchFileFromPeer(cliConn, recA)

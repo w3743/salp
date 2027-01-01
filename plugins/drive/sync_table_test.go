@@ -3,7 +3,6 @@ package drive
 import (
 	"bytes"
 	"context"
-	"net"
 	"testing"
 )
 
@@ -15,11 +14,10 @@ func TestDriveSyncFileTableAndChunkedPull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cA, cB := net.Pipe()
-	defer cA.Close()
-	defer cB.Close()
 	ctx := context.Background()
-	go svcA.Serve(ctx, cA)
+	svcA.SetWireAuthorizer(groupAuthorizer(map[string]map[string]bool{"g1": {"peer-b": true}}))
+	cB, done1 := pipeAs(ctx, svcA, "peer-b", "peer-a")
+	defer done1()
 	added, err := svcB.SyncFileTable(cB, "g1")
 	if err != nil {
 		t.Fatalf("sync: %v", err)
@@ -32,10 +30,8 @@ func TestDriveSyncFileTableAndChunkedPull(t *testing.T) {
 		t.Fatalf("peer table wrong: %+v", peerRecs)
 	}
 	// Chunked pull over a second connection served by A.
-	cA2, cB2 := net.Pipe()
-	defer cA2.Close()
-	defer cB2.Close()
-	go svcA.Serve(ctx, cA2)
+	cB2, done2 := pipeAs(ctx, svcA, "peer-b", "peer-a")
+	defer done2()
 	saved, out, fetched, err := svcB.FetchFileFromPeer(cB2, peerRecs[0])
 	if err != nil {
 		t.Fatalf("pull: %v", err)
@@ -44,10 +40,8 @@ func TestDriveSyncFileTableAndChunkedPull(t *testing.T) {
 		t.Fatalf("pull wrong: saved=%v fetched=%d out=%d", saved.LocalSaved, fetched, len(out))
 	}
 	// Re-sync is idempotent: the record is now local on B.
-	cA3, cB3 := net.Pipe()
-	defer cA3.Close()
-	defer cB3.Close()
-	go svcA.Serve(ctx, cA3)
+	cB3, done3 := pipeAs(ctx, svcA, "peer-b", "peer-a")
+	defer done3()
 	added, err = svcB.SyncFileTable(cB3, "g1")
 	if err != nil {
 		t.Fatalf("re-sync: %v", err)
@@ -62,10 +56,8 @@ func TestDriveSyncFileTableWireAuth(t *testing.T) {
 	svcB := NewService(nil)
 	svcA.SetWireAuthorizer(func(groupID, peerID string) bool { return false })
 	svcA.StoreGroupFile("g1", "a.txt", []byte("payload"), 0)
-	cA, cB := net.Pipe()
-	defer cA.Close()
-	defer cB.Close()
-	go svcA.Serve(context.Background(), cA)
+	cB, done := pipeAs(context.Background(), svcA, "peer-b", "peer-a")
+	defer done()
 	added, err := svcB.SyncFileTable(cB, "g1")
 	if err == nil {
 		t.Fatalf("sync succeeded despite wire auth rejection: added=%d", added)

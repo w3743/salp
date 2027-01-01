@@ -2,8 +2,11 @@ package drive
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -42,7 +45,21 @@ func TestDriveHTTPUploadRestartListConfirmAndDownload(t *testing.T) {
 		t.Fatalf("svc2 ConfigureStore: %v", err)
 	}
 
-	// Confirm remote replica after restart.
+	// Confirm remote replica after restart. The holder must be reachable in
+	// the same group and must actually serve every chunk; a claimed peer_id
+	// alone is not enough. The restart preserved the local record.
+	holder := NewService(nil)
+	holder.SetWireAuthorizer(groupAuthorizer(map[string]map[string]bool{"team-e2e": {"peer-holder": true}}))
+	if _, err := holder.StoreGroupFile("team-e2e", "e2e.txt", payload, 2); err != nil {
+		t.Fatalf("holder store: %v", err)
+	}
+	svc2.SetPeerStream(func(ctx context.Context, groupID string) ([]net.Conn, func(), error) {
+		if groupID != "team-e2e" {
+			return nil, nil, fmt.Errorf("unexpected group %q", groupID)
+		}
+		c, done := pipeAs(ctx, holder, "peer-holder", "peer-r1")
+		return []net.Conn{c}, done, nil
+	})
 	confBody, _ := json.Marshal(map[string]string{"file_id": upResp.File.FileID, "peer_id": "peer-r1"})
 	rr = httptest.NewRecorder()
 	svc2.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/p/drive/api/confirm_replica", bytes.NewReader(confBody)))

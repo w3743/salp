@@ -76,7 +76,8 @@ func TestDriveStore3MiBRestartAndIntegrity(t *testing.T) {
 	}
 
 	// Path traversal hash in wire get_chunk must be rejected.
-	resp := restarted.handleWire(driveWireRequest{Op: "get_chunk", Hash: "../manifest.json"})
+	restarted.SetWireAuthorizer(groupAuthorizer(map[string]map[string]bool{"team-a": {"peer-x": true}}))
+	resp := restarted.handleWire(testPeerConn{peerID: "peer-x"}, driveWireRequest{Op: "get_chunk", GroupID: "team-a", Hash: "../manifest.json"})
 	if resp["ok"] != false {
 		t.Fatalf("expected traversal hash to fail, got %+v", resp)
 	}
@@ -139,16 +140,17 @@ func TestDriveHTTPGroupGuardAndConfirmReplica(t *testing.T) {
 		t.Fatalf("expected 200 with matching group_id, got %d body=%s", rr.Code, rr.Body.String())
 	}
 
-	// Confirm replica via HTTP and verify LocalSaved/ConfirmedPeers separation.
+	// A confirm_replica claim without a reachable holder is refused: nothing
+	// is recorded just because the caller passed a peer_id.
 	body, _ := json.Marshal(map[string]string{"file_id": rec.FileID, "peer_id": "peer-C"})
 	rr = httptest.NewRecorder()
 	svc.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/p/drive/api/confirm_replica", bytes.NewReader(body)))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected 200 on confirm_replica, got %d body=%s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for unverifiable confirm_replica, got %d body=%s", rr.Code, rr.Body.String())
 	}
 	files := svc.ListGroupFiles("priv-group")
-	if len(files) != 1 || !files[0].LocalSaved || len(files[0].ConfirmedPeers) != 1 || files[0].ConfirmedPeers[0] != "peer-C" {
-		t.Fatalf("unexpected file status after confirm_replica: %+v", files)
+	if len(files) != 1 || !files[0].LocalSaved || len(files[0].ConfirmedPeers) != 0 {
+		t.Fatalf("unverified confirm_replica must not record a peer: %+v", files)
 	}
 }
 
@@ -204,19 +206,19 @@ func TestDriveWireAuthorizerAndGroupList(t *testing.T) {
 
 	// Unauthorized peer rejected for list, get_chunk, and put_chunk.
 	for _, op := range []string{"list", "get_chunk", "put_chunk"} {
-		resp := svc.handleWire(driveWireRequest{Op: op, GroupID: "team-auth", PeerID: "peer-bad", Hash: rec.ChunkHashes[0], Data64: "eA=="})
+		resp := svc.handleWire(testPeerConn{peerID: "peer-bad"}, driveWireRequest{Op: op, GroupID: "team-auth", PeerID: "peer-ok", Hash: rec.ChunkHashes[0], Data64: "eA=="})
 		if resp["ok"] != false || resp["error"] != "unauthorized" {
 			t.Fatalf("expected unauthorized for op=%s, got %+v", op, resp)
 		}
 	}
 
 	// Authorized peer sees only team-auth files and can fetch chunk.
-	listResp := svc.handleWire(driveWireRequest{Op: "list", GroupID: "team-auth", PeerID: "peer-ok"})
+	listResp := svc.handleWire(testPeerConn{peerID: "peer-ok"}, driveWireRequest{Op: "list", GroupID: "team-auth"})
 	files, ok := listResp["files"].([]FileRecord)
 	if listResp["ok"] != true || !ok || len(files) != 1 || files[0].FileID != rec.FileID {
 		t.Fatalf("unexpected authorized list response: %+v", listResp)
 	}
-	getResp := svc.handleWire(driveWireRequest{Op: "get_chunk", GroupID: "team-auth", PeerID: "peer-ok", Hash: rec.ChunkHashes[0]})
+	getResp := svc.handleWire(testPeerConn{peerID: "peer-ok"}, driveWireRequest{Op: "get_chunk", GroupID: "team-auth", Hash: rec.ChunkHashes[0]})
 	if getResp["ok"] != true {
 		t.Fatalf("expected authorized get_chunk to succeed, got %+v", getResp)
 	}
