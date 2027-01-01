@@ -106,6 +106,10 @@ type Service struct {
 	// peerStream opens group-stream connections to the online peers; nil
 	// until the node wires it (SALP #107 follow-up).
 	peerStream func(ctx context.Context, groupID string) ([]net.Conn, func(), error)
+	// Periodic background file-table sync state (see background.go).
+	syncCancel context.CancelFunc
+	syncDone   chan struct{}
+	syncGroups func() []string
 }
 
 // SetPeerStream installs the group-stream dialer used by the refresh entry
@@ -830,34 +834,19 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
+		// The same merge path as the background sync loop: dial online
+		// same-group peers, merge with LWW + deletion tombstones.
 		groupID := strings.TrimSpace(req.GroupID)
 		s.mu.RLock()
-		peerStream := s.peerStream
+		hasDialer := s.peerStream != nil
 		s.mu.RUnlock()
-		if peerStream == nil {
+		if !hasDialer {
 			http.Error(w, "drive: no peer connection configured", http.StatusNotImplemented)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		defer cancel()
-		conns, done, err := peerStream(ctx, groupID)
+		total, err := s.SyncGroupFromPeers(r.Context(), groupID)
 		if err != nil {
-			http.Error(w, "drive: no online group peer: "+err.Error(), http.StatusBadGateway)
-			return
-		}
-		defer done()
-		total := MergeStats{}
-		anySucceeded := false
-		for _, conn := range conns {
-			st, serr := s.SyncFileTableStats(conn, groupID)
-			if serr != nil {
-				continue
-			}
-			anySucceeded = true
-			total.Add(st)
-		}
-		if !anySucceeded {
-			http.Error(w, "drive: no peer answered the group file table", http.StatusBadGateway)
+			http.Error(w, "drive: "+err.Error(), http.StatusBadGateway)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

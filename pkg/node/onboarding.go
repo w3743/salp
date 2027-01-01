@@ -496,6 +496,13 @@ func (d *Node) wireDrivePeerStream() {
 			}
 		}, nil
 	})
+	// Background directory sync: every interval poll the remote file tables of
+	// the groups this node is an active member of, so new files on peers show
+	// up in the TUI without a manual refresh. A negative interval disables it.
+	if d.cfg.DriveSyncIntervalSec >= 0 {
+		interval := time.Duration(d.cfg.DriveSyncIntervalSec) * time.Second
+		d.driveSvc.StartPeriodicSync(interval, d.driveGroupLister)
+	}
 }
 
 // Called under privateMu. Only the first admission may change this profile.

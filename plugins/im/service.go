@@ -409,6 +409,33 @@ func (s *Service) IsGroupMember(groupID, peerID string) bool {
 	return false
 }
 
+// GroupIDsForPeer returns the sorted ids of groups in which peerID is an
+// active member. The drive service uses it to pick the groups worth syncing
+// in the background; revoked members drop out immediately because their
+// membership entry is removed from GroupState.Members.
+func (s *Service) GroupIDsForPeer(peerID string) []string {
+	peerID = strings.TrimSpace(peerID)
+	if peerID == "" {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	for gid, g := range s.groups {
+		if g == nil {
+			continue
+		}
+		for id, active := range g.Members {
+			if active && memberIDsEquivalent(id, peerID) {
+				out = append(out, gid)
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (s *Service) Manifest() *pb.PluginManifest { return Manifest() }
 
 // InitRatchetPair establishes an authenticated bidirectional Double Ratchet

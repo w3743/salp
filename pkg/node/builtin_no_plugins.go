@@ -11,6 +11,7 @@ import (
 	"github.com/w3743/salp/pkg/pluginhost"
 	"github.com/w3743/salp/pkg/routing"
 	"github.com/w3743/salp/plugins/drive"
+	"github.com/w3743/salp/plugins/im"
 	"github.com/w3743/salp/plugins/ledger"
 	"github.com/w3743/salp/plugins/voice"
 )
@@ -25,6 +26,9 @@ type builtinBundle struct {
 	// Drive is nil in the default (non-official-plugins) build; the refresh
 	// entry guards on it.
 	Drive *drive.Service
+	// IM is nil in the default (non-official-plugins) build; the background
+	// drive directory sync has no group source then.
+	IM *im.Service
 }
 
 func buildBuiltinBundle(ident *identity.NodeIdentity, _ *mailbox.Store, rtr *routing.Router) *builtinBundle {

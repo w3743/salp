@@ -113,6 +113,9 @@ type Config struct {
 	// local chunk cache the same way.
 	DriveStorageMaxBytes int64 `json:"drive_storage_max_bytes,omitempty"`
 	DriveChunkMaxBytes   int64 `json:"drive_chunk_max_bytes,omitempty"`
+	// DriveSyncIntervalSec is the background drive file-table sync period in
+	// seconds (0 = default 30s, negative = disabled). Manual refresh still works.
+	DriveSyncIntervalSec int `json:"drive_sync_interval_sec,omitempty"`
 	// Tunnel configures Phase 1 userspace TCP/UDP port forwarding and directed
 	// discovery-broadcast relay bound to private network membership.
 	Tunnel TunnelConfig `json:"tunnel,omitempty"`
@@ -180,6 +183,7 @@ type Node struct {
 	ledger                  *ledger.Service
 	voiceRoom               *voice.Service
 	driveSvc                *drive.Service
+	driveGroupLister        func() []string
 	fallback                *updater.FallbackClient
 	trust                   *identity.TrustStore
 	community               *updater.IndexStore
@@ -200,6 +204,7 @@ func LoadConfig(path string) (Config, error) {
 		FallbackMirrors:      append([]string(nil), DefaultFallbackMirrors...),
 		DriveStorageMaxBytes: 4 << 30,
 		DriveChunkMaxBytes:   256 << 20,
+		DriveSyncIntervalSec: 30,
 	}
 	if path != "" {
 		raw, err := os.ReadFile(path)
@@ -400,6 +405,11 @@ func New(cfg Config) (*Node, error) {
 		chunks:      chunkStore,
 		slots:       slotStore,
 		started:     time.Now(),
+	}
+	if bundle.IM != nil && ident != nil {
+		imSvc := bundle.IM
+		selfPeerID := ident.PeerID
+		m.driveGroupLister = func() []string { return imSvc.GroupIDsForPeer(selfPeerID) }
 	}
 	if m.startupUpdater != nil {
 		m.startupUpdater.PeerSources = m.peerUpdateSources
@@ -656,6 +666,11 @@ func (d *Node) Close(ctx context.Context) error {
 	d.lanOnboardConn = nil
 	d.lanOnboardNotify = nil
 	d.privateMu.Unlock()
+	// Stop the background drive file-table sync before the stream mux goes
+	// away so the loop never dials through a torn-down transport.
+	if d.driveSvc != nil {
+		d.driveSvc.StopPeriodicSync()
+	}
 	if publicGossipLn != nil {
 		_ = publicGossipLn.Close()
 	}
