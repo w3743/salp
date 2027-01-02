@@ -493,10 +493,15 @@ func (s *Service) listGroupRecordsForSync(groupID string) []FileRecord {
 
 // releaseChunksOnDeleteLocked drops the deleted record's group claim on each
 // referenced chunk (unless another live record of the same group still needs
-// it) and sweeps chunks that no group can read anymore. Callers must hold
-// s.mu for writing.
-func (s *Service) releaseChunksOnDeleteLocked(rec FileRecord) {
+// it) and detaches orphaned chunks from the in-memory cache. It returns the
+// orphaned hashes instead of deleting their files so the caller can persist
+// the tombstone and updated chunk grants first; a failed manifest write can
+// then be rolled back without losing chunk bytes. Callers must hold s.mu for
+// writing.
+func (s *Service) releaseChunksOnDeleteLocked(rec FileRecord) []string {
 	g := normalizeGroupID(rec.GroupID)
+	var orphans []string
+	queued := make(map[string]bool)
 	for _, raw := range rec.ChunkHashes {
 		h := strings.ToLower(strings.TrimSpace(raw))
 		if !isHexSHA256(h) {
@@ -556,10 +561,56 @@ func (s *Service) releaseChunksOnDeleteLocked(rec FileRecord) {
 			}
 		}
 		s.chunkOrder = kept
-		if s.storeDir != "" {
-			_ = os.Remove(filepath.Join(s.storeDir, driveChunksDir, h))
+		if !queued[h] {
+			queued[h] = true
+			orphans = append(orphans, h)
 		}
 	}
+	return orphans
+}
+
+// removeOrphanChunkFilesLocked removes the on-disk payloads of chunks that
+// releaseChunksOnDeleteLocked already detached from memory. It must only be
+// called after the manifest carrying the tombstone and the updated grants has
+// been persisted. Callers must hold s.mu for writing.
+func (s *Service) removeOrphanChunkFilesLocked(orphans []string) {
+	if s.storeDir == "" {
+		return
+	}
+	for _, h := range orphans {
+		_ = os.Remove(filepath.Join(s.storeDir, driveChunksDir, h))
+	}
+}
+
+// driveChunkState is a rollback snapshot of the in-memory chunk cache and
+// group grants taken before a destructive directory mutation.
+type driveChunkState struct {
+	chunks map[string][]byte
+	order  []string
+	groups map[string]map[string]bool
+}
+
+func (s *Service) snapshotChunkStateLocked() driveChunkState {
+	chunks := make(map[string][]byte, len(s.chunks))
+	for h, d := range s.chunks {
+		chunks[h] = d
+	}
+	order := append([]string(nil), s.chunkOrder...)
+	groups := make(map[string]map[string]bool, len(s.chunkGroups))
+	for h, m := range s.chunkGroups {
+		cp := make(map[string]bool, len(m))
+		for g, ok := range m {
+			cp[g] = ok
+		}
+		groups[h] = cp
+	}
+	return driveChunkState{chunks: chunks, order: order, groups: groups}
+}
+
+func (s *Service) restoreChunkStateLocked(snap driveChunkState) {
+	s.chunks = snap.chunks
+	s.chunkOrder = snap.order
+	s.chunkGroups = snap.groups
 }
 
 // DeleteFileInGroup tombstones groupID's record for fileID so the deletion
@@ -585,6 +636,7 @@ func (s *Service) DeleteFileInGroup(groupID, fileID string) bool {
 // group's claims. Callers must hold s.mu for writing.
 func (s *Service) deleteRecordLocked(key fileKey, rec FileRecord) bool {
 	prev := rec
+	chunkSnap := s.snapshotChunkStateLocked()
 	now := time.Now().UnixMilli()
 	rec.Deleted = true
 	rec.DeletedAt = now
@@ -593,11 +645,18 @@ func (s *Service) deleteRecordLocked(key fileKey, rec FileRecord) bool {
 	rec.ConfirmedPeers = nil
 	rec.Replicas = nil
 	s.files[key] = rec
-	s.releaseChunksOnDeleteLocked(prev)
+	orphans := s.releaseChunksOnDeleteLocked(prev)
 	if err := s.persistManifestLocked(); err != nil {
+		// The manifest still holds the live record and old chunk grants; the
+		// chunk files were not removed yet. Restore the full in-memory state
+		// so the failed delete is a no-op.
 		s.files[key] = prev
+		s.restoreChunkStateLocked(chunkSnap)
 		return false
 	}
+	// The tombstone and updated chunk references are durable now; only then
+	// reclaim payloads no live record or group can reference anymore.
+	s.removeOrphanChunkFilesLocked(orphans)
 	return true
 }
 

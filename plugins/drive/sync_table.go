@@ -93,7 +93,16 @@ func (s *Service) localChunksPresentLocked(hashes []string) bool {
 // over the peer's records. Local-only fields (LocalSaved, ConfirmedPeers) are
 // never overwritten by peer claims. Callers must hold s.mu for writing.
 func (s *Service) mergePeerRecordsLocked(records []FileRecord, groupID string) (MergeStats, bool) {
+	st, changed, _ := s.mergePeerRecordsWithOrphansLocked(records, groupID)
+	return st, changed
+}
+
+// mergePeerRecordsWithOrphansLocked is mergePeerRecordsLocked plus the list of
+// chunk hashes orphaned by applied tombstones. The caller persists the merged
+// state first and only then removes those chunk files from disk.
+func (s *Service) mergePeerRecordsWithOrphansLocked(records []FileRecord, groupID string) (MergeStats, bool, []string) {
 	var st MergeStats
+	var orphans []string
 	changed := false
 	for _, raw := range records {
 		inc, ok := validPeerRecord(raw, groupID)
@@ -124,7 +133,7 @@ func (s *Service) mergePeerRecordsLocked(records []FileRecord, groupID string) (
 				continue
 			}
 			s.files[key] = inc
-			s.releaseChunksOnDeleteLocked(cur)
+			orphans = append(orphans, s.releaseChunksOnDeleteLocked(cur)...)
 			st.Deleted++
 			changed = true
 			continue
@@ -146,7 +155,7 @@ func (s *Service) mergePeerRecordsLocked(records []FileRecord, groupID string) (
 		}
 		changed = true
 	}
-	return st, changed
+	return st, changed, orphans
 }
 
 // SyncFileTableStats pulls the peer's group file table over conn and merges it
@@ -177,10 +186,25 @@ func (s *Service) SyncFileTableStats(conn net.Conn, groupID string) (MergeStats,
 		return st, err
 	}
 	s.mu.Lock()
-	st, changed := s.mergePeerRecordsLocked(peerRecords, groupID)
+	filesSnap := make(map[fileKey]FileRecord, len(s.files))
+	for k, v := range s.files {
+		filesSnap[k] = v
+	}
+	chunkSnap := s.snapshotChunkStateLocked()
+	st, changed, orphans := s.mergePeerRecordsWithOrphansLocked(peerRecords, groupID)
 	var perr error
 	if changed {
 		perr = s.persistManifestLocked()
+		if perr != nil {
+			// The manifest on disk still describes the pre-merge state. Roll
+			// back the in-memory index and grants so a failed sync cannot
+			// hide records or drop chunk access until the next restart.
+			s.files = filesSnap
+			s.restoreChunkStateLocked(chunkSnap)
+			st = MergeStats{}
+		} else {
+			s.removeOrphanChunkFilesLocked(orphans)
+		}
 	}
 	s.mu.Unlock()
 	return st, perr
