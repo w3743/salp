@@ -762,13 +762,24 @@ func renderExplorerDrive(app *App, c *Conversation, mainW, avail, leftCol int, m
 		fmt.Sprintf(" %d items · Total %s", len(files), formatBytes(totalBytes)))
 	if len(files) > 0 && app.driveSel >= 0 && app.driveSel < len(files) {
 		selFile := files[app.driveSel]
-		localTag := pickStr(m, "内存", "memory")
+		// Three distinct states: catalog-only (known but not held here), saved
+		// locally, and confirmed replicas on other peers. Never fold them into
+		// one label: a catalog entry without LocalSaved has no local chunks, and
+		// ConfirmedPeers only counts holders that acknowledged receipt.
+		zhTag := "仅目录可见"
+		enTag := "catalog only"
 		if selFile.LocalSaved {
-			localTag = pickStr(m, "本地已存", "local")
+			zhTag = "本机已保存"
+			enTag = "saved locally"
 		}
-		remoteTag := pickStr(m,
-			fmt.Sprintf("对端确认 %d", len(selFile.ConfirmedPeers)),
-			fmt.Sprintf("%d remote", len(selFile.ConfirmedPeers)))
+		zhRemote := "远端未确认"
+		enRemote := "unconfirmed"
+		if n := len(selFile.ConfirmedPeers); n > 0 {
+			zhRemote = fmt.Sprintf("远端已确认 %d", n)
+			enRemote = fmt.Sprintf("remote x%d", n)
+		}
+		localTag := pickStr(m, zhTag, enTag)
+		remoteTag := pickStr(m, zhRemote, enRemote)
 		status += "  │  " + pickStr(m,
 			fmt.Sprintf("已选: %s (%s · %d 块 · %s · %s)", truncate(selFile.Name, 18), formatBytes(selFile.Size), len(selFile.ChunkHashes), localTag, remoteTag),
 			fmt.Sprintf("Selected: %s (%s · %d chunks · %s · %s)", truncate(selFile.Name, 18), formatBytes(selFile.Size), len(selFile.ChunkHashes), localTag, remoteTag))

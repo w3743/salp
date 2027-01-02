@@ -412,28 +412,70 @@ func (d *Node) wireDrivePeerStream() {
 		return
 	}
 	d.driveSvc.SetPeerStream(func(ctx context.Context, groupID string) ([]net.Conn, func(), error) {
+		groupID = strings.TrimSpace(groupID)
+		if groupID == "" {
+			return nil, nil, errors.New("drive: group_id required")
+		}
 		// The refresh/download handlers run without privateMu, so use the
 		// locking entry point rather than activeMuxLocked.
 		mux := d.activeMux()
 		if mux == nil {
 			return nil, nil, errors.New("drive: private network not active")
 		}
-		candidates := mux.Peers()
-		if d.publicRoster != nil {
-			candidates = append(candidates, d.publicRoster.publicPeerEndpoints()...)
+		selfID := ""
+		if d.ident != nil {
+			selfID = d.ident.PeerID
 		}
-		if len(candidates) == 0 && d.privateNet != nil && d.privateNet.SeedPublic != "" {
+		// Only online peers that are active members of the requested group
+		// are candidates. The drive wire authorizer (IM group membership) is
+		// the single source of truth, so peers from other groups and revoked
+		// members are never dialed for this group's drive traffic.
+		allowed := func(pid string) bool {
+			pid = strings.TrimSpace(pid)
+			if pid == "" || pid == selfID {
+				return false
+			}
+			return d.driveSvc.WireAllows(groupID, pid)
+		}
+		type driveDialTarget struct{ dial, pid string }
+		seen := make(map[string]bool)
+		var targets []driveDialTarget
+		addTarget := func(dial, pid string) {
+			dial = strings.TrimSpace(dial)
+			pid = strings.TrimSpace(pid)
+			if dial == "" || !allowed(pid) || seen[pid] {
+				return
+			}
+			seen[pid] = true
+			targets = append(targets, driveDialTarget{dial: dial, pid: pid})
+		}
+		// The public group additionally uses trusted public-roster endpoints
+		// as dial pins; every other group is restricted to established mux
+		// peers that belong to that group.
+		if groupID == "public" && d.publicRoster != nil {
+			for _, ep := range d.publicRoster.publicPeerEndpoints() {
+				if pid, _, ok := strings.Cut(ep, "@"); ok {
+					addTarget(ep, pid)
+				}
+			}
+		}
+		for _, pid := range mux.Peers() {
+			addTarget(pid, pid)
+		}
+		if len(targets) == 0 && d.privateNet != nil && d.privateNet.SeedPublic != "" {
 			// The dialing side tracks its own outbound streams only after a
 			// stream exists; fall back to the owner seed peer so a guest node
-			// can still reach the network on a cold roster.
+			// can still reach the network on a cold roster. The seed is still
+			// subject to the same group-membership check.
 			if p, perr := decode32(d.privateNet.SeedPublic); perr == nil {
-				candidates = []string{identity.PeerIDFromPublic(p[:])}
+				seed := identity.PeerIDFromPublic(p[:])
+				addTarget(seed, seed)
 			}
 		}
 		var conns []net.Conn
 		var firstErr error
-		for _, pid := range candidates {
-			stream, err := mux.OpenStream(ctx, pid, driveStreamProtocolID)
+		for _, t := range targets {
+			stream, err := mux.OpenStream(ctx, t.dial, driveStreamProtocolID)
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
@@ -454,6 +496,13 @@ func (d *Node) wireDrivePeerStream() {
 			}
 		}, nil
 	})
+	// Background directory sync: every interval poll the remote file tables of
+	// the groups this node is an active member of, so new files on peers show
+	// up in the TUI without a manual refresh. A negative interval disables it.
+	if d.cfg.DriveSyncIntervalSec >= 0 {
+		interval := time.Duration(d.cfg.DriveSyncIntervalSec) * time.Second
+		d.driveSvc.StartPeriodicSync(interval, d.driveGroupLister)
+	}
 }
 
 // Called under privateMu. Only the first admission may change this profile.

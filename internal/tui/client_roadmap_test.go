@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +13,7 @@ import (
 func TestClientRoadmapEndpoints(t *testing.T) {
 	var lastDownloadGroup string
 	var lastReplicaOp, lastReplicaPeer string
+	var lastDeleteGroup, lastDeleteFile string
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, _ *http.Request) {
@@ -98,13 +98,11 @@ func TestClientRoadmapEndpoints(t *testing.T) {
 			}},
 		})
 	})
-	mux.HandleFunc("/api/desktop/drive/api/download", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/desktop/drive/api/download/stream", func(w http.ResponseWriter, r *http.Request) {
 		lastDownloadGroup = r.URL.Query().Get("group_id")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":          true,
-			"file":        DriveFile{FileID: r.URL.Query().Get("file_id"), GroupID: lastDownloadGroup, LocalSaved: true},
-			"data_base64": base64.StdEncoding.EncodeToString([]byte("group-secret")),
-		})
+		_ = r.URL.Query().Get("file_id")
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write([]byte("group-secret"))
 	})
 	mux.HandleFunc("/api/desktop/drive/api/confirm_replica", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -122,6 +120,15 @@ func TestClientRoadmapEndpoints(t *testing.T) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		lastReplicaOp, lastReplicaPeer = "revoke", body.PeerID
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+	mux.HandleFunc("/api/desktop/drive/api/delete", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			FileID  string `json:"file_id"`
+			GroupID string `json:"group_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		lastDeleteGroup, lastDeleteFile = body.GroupID, body.FileID
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	})
 
@@ -166,6 +173,9 @@ func TestClientRoadmapEndpoints(t *testing.T) {
 	}
 	if err := cli.DriveRevokeReplica(ctx, "f1", "peer-c"); err != nil || lastReplicaOp != "revoke" || lastReplicaPeer != "peer-c" {
 		t.Fatalf("DriveRevokeReplica failed: op=%s peer=%s err=%v", lastReplicaOp, lastReplicaPeer, err)
+	}
+	if err := cli.DriveDeleteInGroup(ctx, "team-2", "f2"); err != nil || lastDeleteGroup != "team-2" || lastDeleteFile != "f2" {
+		t.Fatalf("DriveDeleteInGroup failed: file=%q group=%q err=%v", lastDeleteFile, lastDeleteGroup, err)
 	}
 
 	pathSt, err := cli.NetworkPath(ctx)

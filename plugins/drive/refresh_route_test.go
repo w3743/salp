@@ -21,10 +21,10 @@ func TestDriveRefreshRouteMergesOnceAndPullsOnDemand(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	svcA.SetWireAuthorizer(groupAuthorizer(map[string]map[string]bool{"g1": {"peer-b": true}}))
 	dial := func(groupID string) ([]net.Conn, func(), error) {
-		cA, cB := net.Pipe()
-		go svcA.Serve(ctx, cA)
-		return []net.Conn{cB}, func() { cA.Close(); cB.Close() }, nil
+		cB, done := pipeAs(ctx, svcA, "peer-b", "peer-a")
+		return []net.Conn{cB}, done, nil
 	}
 	svcB.SetPeerStream(func(ctx context.Context, groupID string) ([]net.Conn, func(), error) {
 		return dial(groupID)
@@ -99,17 +99,12 @@ func TestDriveRefreshSkipsWrongGroupPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	cAw, cBw := net.Pipe()
-	go svcWrong.Serve(ctx, cAw)
-	cA, cB := net.Pipe()
-	go svcA.Serve(ctx, cA)
+	svcWrong.SetWireAuthorizer(groupAuthorizer(map[string]map[string]bool{"g1": {"peer-b": true}}))
+	svcA.SetWireAuthorizer(groupAuthorizer(map[string]map[string]bool{"g1": {"peer-b": true}}))
+	cBw, doneW := pipeAs(ctx, svcWrong, "peer-b", "peer-wrong")
+	cB, doneA := pipeAs(ctx, svcA, "peer-b", "peer-a")
 	svcB.SetPeerStream(func(ctx context.Context, groupID string) ([]net.Conn, func(), error) {
-		return []net.Conn{cBw, cB}, func() {
-			cAw.Close()
-			cBw.Close()
-			cA.Close()
-			cB.Close()
-		}, nil
+		return []net.Conn{cBw, cB}, func() { doneW(); doneA() }, nil
 	})
 	r := httptest.NewRequest(http.MethodPost, "/p/drive/api/refresh", strings.NewReader(`{"group_id":"g1"}`))
 	w := httptest.NewRecorder()

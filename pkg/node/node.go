@@ -108,6 +108,14 @@ type Config struct {
 	SyncIntervalSec int      `json:"sync_interval_sec,omitempty"`
 	// BridgeDestinations opts an edge relay in to exact public IPv6 host:port targets.
 	BridgeDestinations []string `json:"bridge_destinations,omitempty"`
+	// DriveStorageMaxBytes caps the total size of live drive files (0 = use
+	// the built-in default, negative = unlimited). DriveChunkMaxBytes caps the
+	// local chunk cache the same way.
+	DriveStorageMaxBytes int64 `json:"drive_storage_max_bytes,omitempty"`
+	DriveChunkMaxBytes   int64 `json:"drive_chunk_max_bytes,omitempty"`
+	// DriveSyncIntervalSec is the background drive file-table sync period in
+	// seconds (0 = default 30s, negative = disabled). Manual refresh still works.
+	DriveSyncIntervalSec int `json:"drive_sync_interval_sec,omitempty"`
 	// Tunnel configures Phase 1 userspace TCP/UDP port forwarding and directed
 	// discovery-broadcast relay bound to private network membership.
 	Tunnel TunnelConfig `json:"tunnel,omitempty"`
@@ -175,6 +183,7 @@ type Node struct {
 	ledger                  *ledger.Service
 	voiceRoom               *voice.Service
 	driveSvc                *drive.Service
+	driveGroupLister        func() []string
 	fallback                *updater.FallbackClient
 	trust                   *identity.TrustStore
 	community               *updater.IndexStore
@@ -188,11 +197,14 @@ type Node struct {
 
 func LoadConfig(path string) (Config, error) {
 	cfg := Config{
-		Role:            "auto",
-		OverlayPort:     8800,
-		APIPort:         8848,
-		MaxRelayRatio:   0.30,
-		FallbackMirrors: append([]string(nil), DefaultFallbackMirrors...),
+		Role:                 "auto",
+		OverlayPort:          8800,
+		APIPort:              8848,
+		MaxRelayRatio:        0.30,
+		FallbackMirrors:      append([]string(nil), DefaultFallbackMirrors...),
+		DriveStorageMaxBytes: 4 << 30,
+		DriveChunkMaxBytes:   256 << 20,
+		DriveSyncIntervalSec: 30,
 	}
 	if path != "" {
 		raw, err := os.ReadFile(path)
@@ -349,6 +361,11 @@ func New(cfg Config) (*Node, error) {
 	if err := bundle.configureStores(cfg.DataDir); err != nil {
 		return nil, fmt.Errorf("configure builtin plugin stores: %w", err)
 	}
+	if bundle.Drive != nil {
+		bundle.Drive.SetStorageQuota(cfg.DriveStorageMaxBytes)
+		bundle.Drive.SetChunkQuota(cfg.DriveChunkMaxBytes)
+		bundle.Drive.SetRelays(driveRelaysFromPeers(cfg.Peers))
+	}
 	mirrors := cfg.FallbackMirrors
 	if len(mirrors) == 0 {
 		mirrors = append([]string(nil), DefaultFallbackMirrors...)
@@ -388,6 +405,11 @@ func New(cfg Config) (*Node, error) {
 		chunks:      chunkStore,
 		slots:       slotStore,
 		started:     time.Now(),
+	}
+	if bundle.IM != nil && ident != nil {
+		imSvc := bundle.IM
+		selfPeerID := ident.PeerID
+		m.driveGroupLister = func() []string { return imSvc.GroupIDsForPeer(selfPeerID) }
 	}
 	if m.startupUpdater != nil {
 		m.startupUpdater.PeerSources = m.peerUpdateSources
@@ -520,6 +542,28 @@ func New(cfg Config) (*Node, error) {
 // activeMux returns the mux currently carrying node traffic. A restored or
 // joined private network takes precedence over a manually configured overlay
 // mux. Callers must not hold privateMu.
+// driveRelaysFromPeers turns configured overlay peers ("peerID@host:port" or
+// plain addresses) into the relay labels used by the drive replica plan.
+func driveRelaysFromPeers(peers []string) []string {
+	out := make([]string, 0, len(peers))
+	seen := make(map[string]bool, len(peers))
+	for _, p := range peers {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if id, _, ok := strings.Cut(p, "@"); ok && id != "" {
+			p = id
+		}
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out
+}
+
 func (d *Node) activeMux() *transport.Mux {
 	d.privateMu.Lock()
 	defer d.privateMu.Unlock()
@@ -622,6 +666,11 @@ func (d *Node) Close(ctx context.Context) error {
 	d.lanOnboardConn = nil
 	d.lanOnboardNotify = nil
 	d.privateMu.Unlock()
+	// Stop the background drive file-table sync before the stream mux goes
+	// away so the loop never dials through a torn-down transport.
+	if d.driveSvc != nil {
+		d.driveSvc.StopPeriodicSync()
+	}
 	if publicGossipLn != nil {
 		_ = publicGossipLn.Close()
 	}

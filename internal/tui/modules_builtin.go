@@ -133,7 +133,13 @@ func (*chatModule) Actions(app *App) []Action {
 					return nil
 				}
 				app.deleteConfirmID = ""
-				if err := app.client.DriveDelete(ctx, sel.FileID); err != nil {
+				groupID := strings.TrimSpace(sel.GroupID)
+				if groupID == "" {
+					if c := app.activeConv(); c != nil {
+						groupID = c.ID
+					}
+				}
+				if err := app.client.DriveDeleteInGroup(ctx, groupID, sel.FileID); err != nil {
 					return err
 				}
 				app.Refresh(ctx)
@@ -147,8 +153,8 @@ func (*chatModule) Actions(app *App) []Action {
 			Label: func(m Messages) string { return m.DriveActRefresh },
 			Desc: func(m Messages) string {
 				return pickStr(m,
-					"拉取对端群网盘文件列表并单向合并（内容仍按点击拉取）",
-					"Fetch peer group drive file list and merge (contents download on demand)",
+					"立即拉取同群对端文件表（后台也会周期同步；内容仍按点击拉取）",
+					"Fetch peer group drive file list now (also synced in background; contents download on demand)",
 				)
 			},
 			Slash: "/drive-refresh", Usage: "/drive-refresh",

@@ -385,6 +385,57 @@ func (s *Service) PublicGroupMembers() []string {
 	return out
 }
 
+// IsGroupMember reports whether peerID is an active member of groupID. The
+// built-in public group is checked against its own member list, which the
+// public roster keeps up to date. Revoked members disappear from Members, so
+// they fail this check immediately.
+func (s *Service) IsGroupMember(groupID, peerID string) bool {
+	groupID = strings.TrimSpace(groupID)
+	peerID = strings.TrimSpace(peerID)
+	if groupID == "" || peerID == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	g, ok := s.groups[groupID]
+	if !ok || g == nil {
+		return false
+	}
+	for id, active := range g.Members {
+		if active && memberIDsEquivalent(id, peerID) {
+			return true
+		}
+	}
+	return false
+}
+
+// GroupIDsForPeer returns the sorted ids of groups in which peerID is an
+// active member. The drive service uses it to pick the groups worth syncing
+// in the background; revoked members drop out immediately because their
+// membership entry is removed from GroupState.Members.
+func (s *Service) GroupIDsForPeer(peerID string) []string {
+	peerID = strings.TrimSpace(peerID)
+	if peerID == "" {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	for gid, g := range s.groups {
+		if g == nil {
+			continue
+		}
+		for id, active := range g.Members {
+			if active && memberIDsEquivalent(id, peerID) {
+				out = append(out, gid)
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (s *Service) Manifest() *pb.PluginManifest { return Manifest() }
 
 // InitRatchetPair establishes an authenticated bidirectional Double Ratchet

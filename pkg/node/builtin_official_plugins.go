@@ -33,6 +33,12 @@ func buildBuiltinBundle(ident *identity.NodeIdentity, _ *mailbox.Store, rtr *rou
 	imSvc := im.NewService(ident)
 	voiceSvc := voice.NewService(peerID, peerID, imSvc.GroupEpochKey)
 	driveSvc := drive.NewService(nil)
+	// Every drive wire op (list / get_chunk / put_chunk / has_chunks) is
+	// authorized against the live IM group membership: a peer must be an
+	// active member of the group carrying the request. Revoked members are
+	// removed from GroupState.Members, so they fail here immediately. Without
+	// this authorizer the drive service rejects all wire traffic.
+	driveSvc.SetWireAuthorizer(imSvc.IsGroupMember)
 	ledgerSvc := ledger.NewService(ledger.NewLedger())
 	if ident != nil && ident.SignPublic != "" && ident.SignPrivate != "" {
 		ledgerSvc.ConfigureAckSigner(ident.SignPublic, func(msg []byte) (string, error) {
